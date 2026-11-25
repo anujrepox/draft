@@ -1,0 +1,977 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "A published website project with HTML, CSS, and JavaScript source code available for live preview, modification, purchase, and personal-use download.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Project display title",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe project identifier",
+          "minLength": 2,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise description of the website project",
+          "minLength": 10,
+          "maxLength": 320
+        },
+        "category": {
+          "type": "string",
+          "description": "Project category",
+          "enum": ["Landing Page", "Portfolio", "Dashboard", "Storefront", "Editorial"]
+        },
+        "priceCents": {
+          "type": "number",
+          "description": "Price in US cents (0 for free)"
+        },
+        "stackLabel": {
+          "type": "string",
+          "description": "Technology summary label",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "coverImage": {
+          "type": "string",
+          "description": "Optional preview asset path",
+          "maxLength": 300
+        },
+        "htmlCode": {
+          "type": "string",
+          "description": "HTML source code",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "cssCode": {
+          "type": "string",
+          "description": "CSS stylesheet code",
+          "maxLength": 100000
+        },
+        "jsCode": {
+          "type": "string",
+          "description": "JavaScript source code",
+          "maxLength": 100000
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the creator who published the project",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of the author",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "licenseType": {
+          "type": "string",
+          "description": "License scope",
+          "enum": ["Personal Use", "Personal & Client"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "slug",
+        "summary",
+        "category",
+        "priceCents",
+        "stackLabel",
+        "coverImage",
+        "htmlCode",
+        "cssCode",
+        "jsCode",
+        "ownerId",
+        "authorName",
+        "licenseType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "A personal-use license acquisition record linking a verified buyer to a published project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "ID of the purchased project",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "projectTitle": {
+          "type": "string",
+          "description": "Title of the purchased project at time of acquisition",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "buyerId": {
+          "type": "string",
+          "description": "UID of the verified buyer",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "buyerEmail": {
+          "type": "string",
+          "description": "Verified email of the buyer",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "amountCents": {
+          "type": "number",
+          "description": "Paid amount in US cents"
+        },
+        "licenseKey": {
+          "type": "string",
+          "description": "Personal license identifier",
+          "minLength": 6,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of purchase"
+        }
+      },
+      "required": [
+        "projectId",
+        "projectTitle",
+        "buyerId",
+        "buyerEmail",
+        "amountCents",
+        "licenseKey",
+        "createdAt"
+      ]
+    },
+    "Inquiry": {
+      "title": "Inquiry",
+      "description": "A custom modification request sent to the studio creator by a verified user.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of the requester",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Requester full name",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "senderEmail": {
+          "type": "string",
+          "description": "Requester contact email",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Referenced project ID or custom",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "projectTitle": {
+          "type": "string",
+          "description": "Referenced project title",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "budgetRange": {
+          "type": "string",
+          "description": "Estimated budget bracket",
+          "enum": ["Under $150", "$150 - $400", "$400 - $800", "$800+"]
+        },
+        "timeline": {
+          "type": "string",
+          "description": "Requested delivery window",
+          "enum": ["Within 3 days", "1 - 2 weeks", "Flexible"]
+        },
+        "details": {
+          "type": "string",
+          "description": "Detailed modification requirements",
+          "minLength": 15,
+          "maxLength": 2000
+        },
+        "customCodeSnippet": {
+          "type": "string",
+          "description": "Optional modified code snapshot",
+          "maxLength": 50000
+        },
+        "status": {
+          "type": "string",
+          "description": "Workflow state",
+          "enum": ["New", "In Review", "Quoted", "Completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "senderId",
+        "senderName",
+        "senderEmail",
+        "projectId",
+        "projectTitle",
+        "budgetRange",
+        "timeline",
+        "details",
+        "customCodeSnippet",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectVersion": {
+      "title": "ProjectVersion",
+      "description": "An immutable code snapshot stored whenever a project modification is saved or rolled back in the Workbench.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the parent project owner",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the editor who saved this snapshot",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "label": {
+          "type": "string",
+          "description": "Short note describing the saved snapshot or rollback",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "versionNumber": {
+          "type": "number",
+          "description": "Sequential version number starting at 1"
+        },
+        "htmlCode": {
+          "type": "string",
+          "description": "HTML source snapshot",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "cssCode": {
+          "type": "string",
+          "description": "CSS source snapshot",
+          "maxLength": 100000
+        },
+        "jsCode": {
+          "type": "string",
+          "description": "JavaScript source snapshot",
+          "maxLength": 100000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server snapshot creation timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "authorName",
+        "label",
+        "versionNumber",
+        "htmlCode",
+        "cssCode",
+        "jsCode",
+        "createdAt"
+      ]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "A shared browser IDE workspace supporting real-time multi-user editing, folder structure, and invite access control.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Workspace display title",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe workspace slug",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the workspace owner",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Public display name of the workspace owner",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "folders": {
+          "type": "array",
+          "description": "List of custom empty or populated folder paths in the workspace"
+        },
+        "customDomain": {
+          "type": "string",
+          "description": "Optional CNAME custom domain configured in workspace",
+          "maxLength": 160
+        },
+        "defaultAccess": {
+          "type": "string",
+          "description": "Collaboration access mode (approval required by default)",
+          "enum": ["approval", "restricted", "link_editor", "link_viewer"]
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Secret room invite code required when joining via collaboration link",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "lastEditedBy": {
+          "type": "string",
+          "description": "Display name of the most recent collaborator who edited the workspace",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "slug",
+        "ownerId",
+        "ownerName",
+        "folders",
+        "customDomain",
+        "defaultAccess",
+        "inviteCode",
+        "lastEditedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Role-based collaborator membership record inside a shared workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the collaborator",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name of the collaborator",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "description": "Collaborator permission role",
+          "enum": ["owner", "editor", "viewer"]
+        },
+        "inviteCodeProvided": {
+          "type": "string",
+          "description": "Invite code supplied upon joining",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server join timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "userId",
+        "displayName",
+        "role",
+        "inviteCodeProvided",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceFile": {
+      "title": "WorkspaceFile",
+      "description": "A synchronized source or asset file inside a collaborative workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "path": {
+          "type": "string",
+          "description": "Normalized POSIX file path inside workspace",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "content": {
+          "type": "string",
+          "description": "UTF-8 source file content",
+          "maxLength": 300000
+        },
+        "isBinary": {
+          "type": "boolean",
+          "description": "Whether file is a binary asset"
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Optional MIME type for binary files",
+          "maxLength": 100
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Optional base64 data URL for small binary assets",
+          "maxLength": 400000
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the collaborator who last updated this file",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Display name of last editor",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "path",
+        "content",
+        "isBinary",
+        "mimeType",
+        "dataUrl",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspacePresence": {
+      "title": "WorkspacePresence",
+      "description": "Active collaborator presence and currently open file indicator inside a shared workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the active collaborator",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in live collaborator roster",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "description": "Hex accent color assigned to collaborator cursor badge",
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "activeFilePath": {
+          "type": "string",
+          "description": "Path of the file currently focused by this collaborator",
+          "maxLength": 240
+        },
+        "isEditing": {
+          "type": "boolean",
+          "description": "Whether collaborator has recently typed in the focused file"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "userId",
+        "displayName",
+        "color",
+        "activeFilePath",
+        "isEditing",
+        "lastSeenAt"
+      ]
+    },
+    "WorkspaceCollabRef": {
+      "title": "WorkspaceCollabRef",
+      "description": "Per-user index referencing collaborative workspaces the user owns or joined.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Referenced workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Workspace title snapshot",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "description": "User role in workspace",
+          "enum": ["owner", "editor", "viewer"]
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Workspace owner display name",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when reference was saved"
+        }
+      },
+      "required": ["workspaceId", "title", "role", "ownerName", "updatedAt"]
+    },
+    "CollabCode": {
+      "title": "CollabCode",
+      "description": "Short uppercase lookup code mapping a collaboration code to its workspace room.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Uppercase alphanumeric collaboration code",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Target collaborative workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "workspaceTitle": {
+          "type": "string",
+          "description": "Title of the shared workspace",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the workspace owner/admin",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Public display name of the workspace owner",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": [
+        "code",
+        "workspaceId",
+        "workspaceTitle",
+        "ownerId",
+        "ownerName",
+        "createdAt"
+      ]
+    },
+    "WorkspaceJoinRequest": {
+      "title": "WorkspaceJoinRequest",
+      "description": "Code-verified collaboration join request awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the requesting collaborator",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the workspace owner/admin",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name of the requester",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "codeProvided": {
+          "type": "string",
+          "description": "Collaboration code entered by the requester",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Approval state of the join request",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "assignedRole": {
+          "type": "string",
+          "description": "Role granted upon admin acceptance",
+          "enum": ["none", "editor", "viewer"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "userId",
+        "ownerId",
+        "displayName",
+        "codeProvided",
+        "status",
+        "assignedRole",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedWorkspaceProject": {
+      "title": "SavedWorkspaceProject",
+      "description": "A user's personal saved workspace project metadata persisted to Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "siteTitle": {
+          "type": "string",
+          "description": "Saved project display title",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional project description",
+          "maxLength": 500
+        },
+        "folders": {
+          "type": "array",
+          "description": "List of folder paths in the project"
+        },
+        "sourceOrigin": {
+          "type": "string",
+          "description": "Project origin label",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "customDomain": {
+          "type": "string",
+          "description": "Optional CNAME custom domain",
+          "maxLength": 160
+        },
+        "activeFilePath": {
+          "type": "string",
+          "description": "Last active file path in editor",
+          "maxLength": 240
+        },
+        "fileCount": {
+          "type": "number",
+          "description": "Number of files in this saved project"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "siteTitle",
+        "description",
+        "folders",
+        "sourceOrigin",
+        "customDomain",
+        "activeFilePath",
+        "fileCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedWorkspaceFile": {
+      "title": "SavedWorkspaceFile",
+      "description": "A source or binary asset file inside a user's personal saved workspace project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "Parent saved project ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "path": {
+          "type": "string",
+          "description": "Normalized POSIX file path",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "content": {
+          "type": "string",
+          "description": "UTF-8 file content",
+          "maxLength": 300000
+        },
+        "isBinary": {
+          "type": "boolean",
+          "description": "Whether file is a binary asset"
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Optional MIME type for binary files",
+          "maxLength": 100
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Optional base64 data URL for binary assets",
+          "maxLength": 400000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "path",
+        "content",
+        "isBinary",
+        "mimeType",
+        "dataUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Publicly browsable website templates and source code bundles."
+    },
+    "/projects/{projectId}/versions/{versionId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectVersion"
+      },
+      "description": "Saved Workbench code snapshots enabling version history inspection and rollback."
+    },
+    "/purchases/{purchaseId}": {
+      "schema": {
+        "$ref": "#/entities/Purchase"
+      },
+      "description": "Private buyer personal-use license acquisition records."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": {
+        "$ref": "#/entities/Inquiry"
+      },
+      "description": "Private custom modification inquiries visible to sender and studio admin."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/Workspace"
+      },
+      "description": "Collaborative browser IDE workspace rooms."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceMember"
+      },
+      "description": "Role-based collaborator membership records."
+    },
+    "/workspaces/{workspaceId}/files/{fileId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceFile"
+      },
+      "description": "Real-time synchronized workspace files."
+    },
+    "/workspaces/{workspaceId}/presence/{presenceId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspacePresence"
+      },
+      "description": "Live collaborator presence and active file awareness."
+    },
+    "/users/{userId}/collabRefs/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceCollabRef"
+      },
+      "description": "User index of joined and owned collaborative workspaces."
+    },
+    "/collabCodes/{codeId}": {
+      "schema": {
+        "$ref": "#/entities/CollabCode"
+      },
+      "description": "Short uppercase collaboration code directory resolving a code to its workspace."
+    },
+    "/workspaces/{workspaceId}/requests/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceJoinRequest"
+      },
+      "description": "Pending and resolved join requests submitted with a valid collaboration code."
+    },
+    "/users/{userId}/savedProjects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/SavedWorkspaceProject"
+      },
+      "description": "Personal workspace project metadata saved to Firebase by the signed-in user."
+    },
+    "/users/{userId}/savedProjects/{projectId}/files/{fileId}": {
+      "schema": {
+        "$ref": "#/entities/SavedWorkspaceFile"
+      },
+      "description": "Source and asset files belonging to a user's personal saved workspace project."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Draftline",
+  "description": "Independent web template studio where creators publish website source code for visitors to preview, live-modify, buy, download for personal use, or commission custom changes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6140 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Upload,
+  FolderArchive,
+  FolderUp,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  FilePlus,
+  Plus,
+  Rocket,
+  Download,
+  Monitor,
+  Tablet,
+  Smartphone,
+  RotateCcw,
+  Check,
+  ExternalLink,
+  RefreshCw,
+  X,
+  Globe,
+  BookmarkPlus,
+  ChevronRight,
+  ChevronDown,
+  ChevronLeft,
+  ArrowLeft,
+  Layers,
+  Eye,
+  Code2,
+  Columns2,
+  Maximize2,
+  Minimize2,
+  Terminal,
+  Search,
+  Pencil,
+  Trash2,
+  History,
+  Save,
+  Users,
+  UserPlus,
+  Lock,
+  FileDiff,
+  AlertTriangle,
+  Cloud,
+  LogOut,
+} from 'lucide-react';
+import { User } from 'firebase/auth';
+import {
+  DeployProvider,
+  DeployResult,
+  DeployStatusResponse,
+  FileLiveDiffState,
+  GitHubRepoItem,
+  GitHubStatus,
+  GitHubSyncResult,
+  LicenseType,
+  PendingOutgoingCollabRequest,
+  ProjectCategory,
+  ProjectItem,
+  SharedWorkspaceDoc,
+  WorkspaceAccessMode,
+  WorkspaceCollabRef,
+  WorkspaceFile,
+  WorkspaceJoinRequestRecord,
+  WorkspaceMemberRecord,
+  WorkspaceMemberRole,
+  WorkspacePresenceRecord,
+} from '../types';
+import {
+  buildBundledErrorPreviewHtml,
+  buildBundledPreviewHtml,
+  buildPreviewFromFiles,
+  buildPublishableSitePayload,
+  derivePrimaryCodeFromFiles,
+  downloadCleanWorkspaceZip,
+  downloadFolderAsZip,
+  downloadHostingerZip,
+  downloadProjectZip,
+  downloadSingleFile,
+  downloadSingleFileAsZip,
+  extractWorkspaceZipFile,
+  needsPreviewBundle,
+  normalizeWorkspacePath,
+  PreviewBundleSuccessPayload,
+  readBrowserFileList,
+  resolveHtmlTargetFromFiles,
+  slugify,
+} from '../utils/zipDownload';
+import { formatLanguageLabel, languageFromFilePath } from '../utils/syntaxHighlight';
+import { importFromGitHubRepo, syncProjectToGitHub } from '../utils/githubApi';
+import {
+  mergeRemoteDiffHighlights,
+  remapDiffHighlightsOnLocalEdit,
+  summarizeFileLiveDiff,
+} from '../utils/lineDiff';
+import {
+  approveWorkspaceJoinRequest,
+  batchSyncNewFilesToCloud,
+  cancelOwnJoinRequest,
+  clearWorkspacePresence,
+  createSharedWorkspace,
+  declineWorkspaceJoinRequest,
+  deleteSharedWorkspaceFromCloud,
+  deleteWorkspaceFilesInCloud,
+  formatCollabCodeDisplay,
+  joinSharedWorkspace,
+  leaveSharedWorkspace,
+  pickCollaboratorColor,
+  regenerateWorkspaceCollabCode,
+  removeMemberFromCloud,
+  renameWorkspaceFileInCloud,
+  submitCodeJoinRequest,
+  subscribeToOwnJoinRequest,
+  subscribeToSharedWorkspace,
+  subscribeToUserCollabRefs,
+  subscribeToWorkspaceJoinRequests,
+  syncWorkspaceFileToCloud,
+  syncWorkspaceMetadataToCloud,
+  updateMemberRoleInCloud,
+  updateWorkspacePresence,
+} from '../utils/workspaceCollab';
+import {
+  CloudSavedWorkspaceProjectMeta,
+  deleteUserSavedProjectFromCloud,
+  loadUserSavedProjectFilesFromCloud,
+  saveUserWorkspaceProjectToCloud,
+  subscribeToUserSavedProjects,
+} from '../utils/workspaceCloudStorage';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { CodeEditor } from './CodeEditor';
+import { CollaborateModal } from './CollaborateModal';
+import { DeployModal } from './DeployModal';
+import { GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
+
+interface WorkspacePageProps {
+  templates: ProjectItem[];
+  initialProject?: ProjectItem | null;
+  onConsumeInitialProject?: () => void;
+  collabWorkspaceId?: string | null;
+  collabInviteCode?: string | null;
+  onUpdateCollabRoute?: (workspaceId: string | null, inviteCode?: string | null) => void;
+  user?: User | null;
+  onSignIn?: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
+  githubStatus: GitHubStatus | null;
+  githubRepos: GitHubRepoItem[];
+  deployStatus: DeployStatusResponse | null;
+  onConnectGitHub: () => Promise<void>;
+  onRefreshGitHubRepos: () => Promise<void>;
+  onRefreshDeployStatus: () => Promise<void>;
+  onPublishToSite?: (payload: {
+    title: string;
+    summary: string;
+    category: ProjectCategory;
+    priceCents: number;
+    stackLabel: string;
+    licenseType: LicenseType;
+    htmlCode: string;
+    cssCode: string;
+    jsCode: string;
+  }) => Promise<void>;
+  onSaveToCatalog: (draft: {
+    title: string;
+    htmlCode: string;
+    cssCode: string;
+    jsCode: string;
+  }) => void;
+  onBackToProjects?: () => void;
+  onToggleLibrary?: () => void;
+  onNotify: (message: string) => void;
+}
+
+type ViewMode = 'preview' | 'code' | 'split';
+type ViewportSize = 'desktop' | 'tablet' | 'mobile';
+
+const HOST_PROVIDERS: Array<{ id: DeployProvider; name: string }> = [
+  { id: 'netlify', name: 'Netlify' },
+  { id: 'vercel', name: 'Vercel' },
+  { id: 'cloudflare', name: 'Cloudflare Pages' },
+  { id: 'firebase', name: 'Firebase Hosting' },
+  { id: 'hostinger', name: 'Hostinger' },
+];
+
+interface FileTreeNode {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  file?: WorkspaceFile;
+  children: FileTreeNode[];
+}
+
+function buildFileTree(files: WorkspaceFile[], folders: string[] = []): FileTreeNode[] {
+  const root: FileTreeNode[] = [];
+
+  const ensureDir = (list: FileTreeNode[], name: string, fullPath: string): FileTreeNode => {
+    let existing = list.find((n) => n.type === 'dir' && n.name === name);
+    if (!existing) {
+      existing = { name, path: fullPath, type: 'dir', children: [] };
+      list.push(existing);
+    }
+    return existing;
+  };
+
+  for (const folderPath of folders) {
+    const parts = folderPath.split('/').filter(Boolean);
+    if (parts.length === 0) continue;
+    let currentList = root;
+    let accumPath = '';
+    for (const part of parts) {
+      accumPath = accumPath ? `${accumPath}/${part}` : part;
+      const dirNode = ensureDir(currentList, part, accumPath);
+      currentList = dirNode.children;
+    }
+  }
+
+  for (const file of files) {
+    const parts = file.path.split('/').filter(Boolean);
+    if (parts.length === 0) continue;
+    let currentList = root;
+    let accumPath = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      accumPath = accumPath ? `${accumPath}/${part}` : part;
+      const isLeaf = i === parts.length - 1;
+      if (isLeaf) {
+        currentList.push({
+          name: part,
+          path: file.path,
+          type: 'file',
+          file,
+          children: [],
+        });
+      } else {
+        const dirNode = ensureDir(currentList, part, accumPath);
+        currentList = dirNode.children;
+      }
+    }
+  }
+
+  const sortTree = (nodes: FileTreeNode[]): FileTreeNode[] => {
+    nodes.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    });
+    for (const node of nodes) {
+      if (node.type === 'dir') sortTree(node.children);
+    }
+    return nodes;
+  };
+
+  return sortTree(root);
+}
+
+
+function getFileExtensionBadge(filename: string): string {
+  const base = filename.split('/').pop() || filename;
+  if (!base.includes('.')) return '';
+  return (base.split('.').pop() || '').toUpperCase().slice(0, 5);
+}
+
+interface PreviewConsoleEntry {
+  id: number;
+  level: 'log' | 'info' | 'warn' | 'error';
+  message: string;
+  time: string;
+}
+
+interface WorkspaceSnapshot {
+  id: string;
+  label: string;
+  siteTitle: string;
+  createdAtMs: number;
+  files: WorkspaceFile[];
+}
+
+interface SavedWorkspaceProject {
+  id: string;
+  siteTitle: string;
+  description?: string;
+  files: WorkspaceFile[];
+  folders: string[];
+  sourceOrigin: string;
+  customDomain: string;
+  activeFilePath: string | null;
+  updatedAtMs: number;
+}
+
+const WORKSPACE_DRAFT_KEY = 'draftline_workspace_draft_v1';
+const WORKSPACE_SNAPSHOTS_KEY = 'draftline_workspace_snapshots_v1';
+const WORKSPACE_PROJECTS_KEY = 'draftline_workspace_projects_v1';
+
+function pickInitialEntryPath(files: WorkspaceFile[]): string | null {
+  if (files.length === 0) return null;
+  const entryHtml =
+    files.find((f) => f.path.toLowerCase() === 'index.html') ||
+    files.find((f) => f.path.toLowerCase().endsWith('/index.html')) ||
+    files.find((f) => /\.html?$/i.test(f.path)) ||
+    files.find((f) => !f.isBinary);
+  return entryHtml?.path || files[0].path;
+}
+
+function readInitialWorkspaceDraft(): {
+  activeProjectId: string | null;
+  siteTitle: string;
+  description: string;
+  files: WorkspaceFile[];
+  folders: string[];
+  sourceOrigin: string;
+  activeFilePath: string | null;
+  customDomain: string;
+} | null {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      activeProjectId?: string | null;
+      siteTitle?: string;
+      description?: string;
+      files?: WorkspaceFile[];
+      folders?: string[];
+      sourceOrigin?: string;
+      activeFilePath?: string | null;
+      customDomain?: string;
+    };
+    const hasSavedFiles = Array.isArray(parsed.files) && parsed.files.length > 0;
+    const hasSavedFolders = Array.isArray(parsed.folders) && parsed.folders.length > 0;
+    if (!hasSavedFiles && !hasSavedFolders) return null;
+    return {
+      activeProjectId: typeof parsed.activeProjectId === 'string' ? parsed.activeProjectId : null,
+      siteTitle: typeof parsed.siteTitle === 'string' && parsed.siteTitle ? parsed.siteTitle : 'Untitled Site',
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      files: Array.isArray(parsed.files) ? parsed.files : [],
+      folders: Array.isArray(parsed.folders)
+        ? parsed.folders.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : [],
+      sourceOrigin: typeof parsed.sourceOrigin === 'string' ? parsed.sourceOrigin : 'Saved draft',
+      activeFilePath: typeof parsed.activeFilePath === 'string' ? parsed.activeFilePath : null,
+      customDomain: typeof parsed.customDomain === 'string' ? parsed.customDomain : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readInitialSavedProjects(): SavedWorkspaceProject[] {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as SavedWorkspaceProject[];
+    return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readInitialSnapshots(): WorkspaceSnapshot[] {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_SNAPSHOTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as WorkspaceSnapshot[];
+    return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+export const WorkspacePage: React.FC<WorkspacePageProps> = ({
+  templates,
+  initialProject,
+  onConsumeInitialProject,
+  collabWorkspaceId = null,
+  collabInviteCode = null,
+  onUpdateCollabRoute,
+  user = null,
+  onSignIn,
+  onSignOut,
+  githubStatus,
+  githubRepos,
+  deployStatus,
+  onConnectGitHub,
+  onRefreshGitHubRepos,
+  onRefreshDeployStatus,
+  onPublishToSite,
+  onSaveToCatalog,
+  onBackToProjects,
+  onToggleLibrary,
+  onNotify,
+}) => {
+  const initialDraft = useMemo(() => readInitialWorkspaceDraft(), []);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(
+    () => initialDraft?.activeProjectId || null,
+  );
+  const [savedProjects, setSavedProjects] = useState<SavedWorkspaceProject[]>(
+    () => readInitialSavedProjects(),
+  );
+  const [cloudSavedProjects, setCloudSavedProjects] = useState<CloudSavedWorkspaceProjectMeta[]>([]);
+  const [loadingCloudProjectId, setLoadingCloudProjectId] = useState<string | null>(null);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
+
+  // Real-Time Multi-User Collaboration State
+  const [activeCollabId, setActiveCollabId] = useState<string | null>(null);
+  const [collabWorkspace, setCollabWorkspace] = useState<SharedWorkspaceDoc | null>(null);
+  const [collabMembers, setCollabMembers] = useState<WorkspaceMemberRecord[]>([]);
+  const [collabPresence, setCollabPresence] = useState<WorkspacePresenceRecord[]>([]);
+  const [collabRefs, setCollabRefs] = useState<WorkspaceCollabRef[]>([]);
+  const [collabJoinRequests, setCollabJoinRequests] = useState<WorkspaceJoinRequestRecord[]>([]);
+  const [pendingOutgoingRequest, setPendingOutgoingRequest] =
+    useState<PendingOutgoingCollabRequest | null>(null);
+  const [collabModalOpen, setCollabModalOpen] = useState(false);
+  const [collabModalTab, setCollabModalTab] = useState<'share' | 'join' | 'changes'>('share');
+  const [joiningCollab, setJoiningCollab] = useState(false);
+  const [collabErrorBanner, setCollabErrorBanner] = useState<string | null>(null);
+  const [liveDiffsByPath, setLiveDiffsByPath] = useState<Record<string, FileLiveDiffState>>({});
+  const [focusLineRequest, setFocusLineRequest] = useState<{
+    path: string;
+    line: number;
+    nonce: number;
+  } | null>(null);
+  const cloudFilePathsRef = useRef<Set<string>>(new Set());
+  const lastCloudContentRef = useRef<Record<string, string>>({});
+  const hasInitializedCloudBaselineRef = useRef(false);
+  const lastLocalTypedAtRef = useRef<Record<string, number>>({});
+  const fileSyncTimersRef = useRef<Record<string, number>>({});
+  const editingIdleTimerRef = useRef<number | null>(null);
+  const isEditingLocalRef = useRef(false);
+  const autoJoinedRouteRef = useRef<string | null>(null);
+  const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
+
+  const [siteTitle, setSiteTitle] = useState(() => initialDraft?.siteTitle || 'Untitled Site');
+  const [siteDescription, setSiteDescription] = useState(() => initialDraft?.description || '');
+  const [files, setFiles] = useState<WorkspaceFile[]>(() => initialDraft?.files || []);
+  const [openTabs, setOpenTabs] = useState<string[]>(() => {
+    if (!initialDraft?.files?.length) return [];
+    const textPaths = initialDraft.files.filter((f) => !f.isBinary).slice(0, 4).map((f) => f.path);
+    if (initialDraft.activeFilePath && !textPaths.includes(initialDraft.activeFilePath)) {
+      textPaths.unshift(initialDraft.activeFilePath);
+    }
+    return textPaths;
+  });
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(
+    () => initialDraft?.activeFilePath || (initialDraft?.files ? pickInitialEntryPath(initialDraft.files) : null),
+  );
+  const [customFolders, setCustomFolders] = useState<string[]>(() => initialDraft?.folders || []);
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const [sourceOrigin, setSourceOrigin] = useState(() => initialDraft?.sourceOrigin || '');
+  const [customDomain, setCustomDomain] = useState(() => initialDraft?.customDomain || '');
+
+  const [creatingFile, setCreatingFile] = useState(false);
+  const [newFilename, setNewFilename] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [addFilesTargetDir, setAddFilesTargetDir] = useState<string>('');
+  const [explorerFilter, setExplorerFilter] = useState('');
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renamingTabPath, setRenamingTabPath] = useState<string | null>(null);
+  const [tabRenameValue, setTabRenameValue] = useState('');
+  const [unsavedPaths, setUnsavedPaths] = useState<string[]>([]);
+  const [sessionTouchedPaths, setSessionTouchedPaths] = useState<string[]>([]);
+
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [quickOpenQuery, setQuickOpenQuery] = useState('');
+  const [quickOpenIndex, setQuickOpenIndex] = useState(0);
+
+  const [snapshots, setSnapshots] = useState<WorkspaceSnapshot[]>(() => readInitialSnapshots());
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [snapshotLabel, setSnapshotLabel] = useState('');
+
+  const [viewMode, setViewMode] = useState<ViewMode>('preview');
+  const [viewport, setViewport] = useState<ViewportSize>('desktop');
+  const [previewFullscreen, setPreviewFullscreen] = useState(false);
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const [accentColor, setAccentColor] = useState('#1d4ed8');
+  const [previewEntryPath, setPreviewEntryPath] = useState<string | null>(null);
+  const [previewHash, setPreviewHash] = useState('');
+  const [previewHistory, setPreviewHistory] = useState<string[]>([]);
+  const [isBundlingPreview, setIsBundlingPreview] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleLogs, setConsoleLogs] = useState<PreviewConsoleEntry[]>([]);
+  const [debouncedDoc, setDebouncedDoc] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [newProjectTitleInput, setNewProjectTitleInput] = useState('');
+  const [newProjectDescInput, setNewProjectDescInput] = useState('');
+  const [newProjectMode, setNewProjectMode] = useState<'fresh' | 'upload'>('fresh');
+  const [newProjectFreshKind, setNewProjectFreshKind] = useState<'starter' | 'blank'>('starter');
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<
+    | { kind: 'new_project'; defaultMode: 'fresh' | 'upload' }
+    | { kind: 'close_project' }
+    | { kind: 'open_saved'; project: SavedWorkspaceProject }
+    | { kind: 'open_templates' }
+    | { kind: 'open_import_github' }
+    | { kind: 'back_to_projects' }
+    | null
+  >(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const addFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const addFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const newProjFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const newProjFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const newProjZipInputRef = useRef<HTMLInputElement | null>(null);
+  const projectMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const consoleIdRef = useRef(1);
+
+  // Import GitHub dialog
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importRepoTarget, setImportRepoTarget] = useState('');
+  const [importingRepo, setImportingRepo] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // GitHub Setup & Pages Sync modal
+  const [githubSetupOpen, setGithubSetupOpen] = useState(false);
+  const [syncMode, setSyncMode] = useState<'new' | 'existing'>('new');
+  const [selectedRepo, setSelectedRepo] = useState('');
+  const [newRepoName, setNewRepoName] = useState('untitled-site');
+  const [syncPrivate, setSyncPrivate] = useState(false);
+  const [syncBranch, setSyncBranch] = useState('main');
+  const [syncFolder, setSyncFolder] = useState('');
+  const [commitMessage, setCommitMessage] = useState('Deploy site setup from Draftline Workspace');
+  const [includeHostingConfigs, setIncludeHostingConfigs] = useState(true);
+  const [enableGitHubPages, setEnableGitHubPages] = useState(true);
+  const [syncingGitHub, setSyncingGitHub] = useState(false);
+  const [refreshingRepos, setRefreshingRepos] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncResult, setSyncResult] = useState<GitHubSyncResult | null>(null);
+
+  // Multi-Host Deploy modal + session deployment ledger
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [deployProvider, setDeployProvider] = useState<DeployProvider>('netlify');
+  const [deployments, setDeployments] = useState<
+    Partial<Record<DeployProvider, DeployResult>>
+  >({});
+
+  // Direct Publish Modal (publish straight to Draftline site OR choose external host)
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [publishTab, setPublishTab] = useState<'site' | 'hosting'>('site');
+  const [pubTitle, setPubTitle] = useState('');
+  const [pubSummary, setPubSummary] = useState('');
+  const [pubCategory, setPubCategory] = useState<ProjectCategory>('Landing Page');
+  const [pubPriceDollars, setPubPriceDollars] = useState('0');
+  const [pubStackLabel, setPubStackLabel] = useState('HTML · CSS · JS');
+  const [pubLicense, setPubLicense] = useState<LicenseType>('Personal Use');
+  const [publishingToSite, setPublishingToSite] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [publishSuccessTitle, setPublishSuccessTitle] = useState<string | null>(null);
+
+  const hasFiles = files.length > 0;
+  const hasTreeEntries = files.length > 0 || customFolders.length > 0;
+  const myCollabRole: WorkspaceMemberRole | null = useMemo(() => {
+    if (!activeCollabId || !user) return null;
+    if (collabWorkspace?.ownerId === user.uid) return 'owner';
+    return collabMembers.find((m) => m.userId === user.uid)?.role || null;
+  }, [activeCollabId, user, collabWorkspace, collabMembers]);
+  const isCollabOwner = Boolean(
+    activeCollabId && user && (collabWorkspace?.ownerId === user.uid || myCollabRole === 'owner'),
+  );
+  const pendingJoinRequestsCount = useMemo(
+    () => (isCollabOwner ? collabJoinRequests.filter((r) => r.status === 'pending').length : 0),
+    [isCollabOwner, collabJoinRequests],
+  );
+  const isCollabReadOnly = Boolean(activeCollabId && myCollabRole === 'viewer');
+  const otherOnlinePresence = useMemo(() => {
+    const now = Date.now();
+    return collabPresence.filter(
+      (p) => p.userId !== user?.uid && now - p.lastSeenAtMs <= 65_000,
+    );
+  }, [collabPresence, user?.uid]);
+  const liveDiffTotals = useMemo(() => {
+    let filesChanged = 0;
+    let added = 0;
+    let modified = 0;
+    let deleted = 0;
+    for (const state of Object.values(liveDiffsByPath)) {
+      const sum = summarizeFileLiveDiff(state);
+      if (sum.totalLinesHighlighted > 0 || sum.deletedLineCount > 0) {
+        filesChanged++;
+        added += sum.addedCount;
+        modified += sum.modifiedCount;
+        deleted += sum.deletedLineCount;
+      }
+    }
+    return { filesChanged, added, modified, deleted };
+  }, [liveDiffsByPath]);
+  const derivedCode = useMemo(() => derivePrimaryCodeFromFiles(files), [files]);
+  const visibleFiles = useMemo(() => {
+    const q = explorerFilter.trim().toLowerCase();
+    if (!q) return files;
+    return files.filter((f) => f.path.toLowerCase().includes(q));
+  }, [files, explorerFilter]);
+  const visibleFolders = useMemo(() => {
+    const q = explorerFilter.trim().toLowerCase();
+    if (!q) return customFolders;
+    return customFolders.filter((folder) => folder.toLowerCase().includes(q));
+  }, [customFolders, explorerFilter]);
+  const fileTree = useMemo(
+    () => buildFileTree(visibleFiles, visibleFolders),
+    [visibleFiles, visibleFolders],
+  );
+  const htmlPages = useMemo(
+    () =>
+      files
+        .filter((f) => !f.isBinary && /\.html?$/i.test(f.path))
+        .sort((a, b) => a.path.localeCompare(b.path)),
+    [files],
+  );
+  const activePreviewPath = useMemo(() => {
+    if (previewEntryPath && htmlPages.some((f) => f.path === previewEntryPath)) {
+      return previewEntryPath;
+    }
+    return (
+      htmlPages.find((f) => f.path.toLowerCase() === 'index.html')?.path ||
+      htmlPages.find((f) => f.path.toLowerCase().endsWith('/index.html'))?.path ||
+      htmlPages[0]?.path ||
+      null
+    );
+  }, [previewEntryPath, htmlPages]);
+  const mergedSavedProjects = useMemo(() => {
+    const localMap = new Map(savedProjects.map((p) => [p.id, p]));
+    const combined: Array<
+      SavedWorkspaceProject & { fileCount: number; isCloudSaved: boolean }
+    > = [];
+    const seen = new Set<string>();
+
+    for (const cloud of cloudSavedProjects) {
+      seen.add(cloud.id);
+      const localMatch = localMap.get(cloud.id);
+      combined.push({
+        id: cloud.id,
+        siteTitle: cloud.siteTitle,
+        description: cloud.description,
+        files: localMatch?.files || [],
+        folders: cloud.folders,
+        sourceOrigin: cloud.sourceOrigin,
+        customDomain: cloud.customDomain,
+        activeFilePath: cloud.activeFilePath,
+        updatedAtMs: cloud.updatedAtMs,
+        fileCount: cloud.fileCount,
+        isCloudSaved: true,
+      });
+    }
+
+    for (const local of savedProjects) {
+      if (seen.has(local.id)) continue;
+      combined.push({
+        ...local,
+        fileCount: local.files.length,
+        isCloudSaved: false,
+      });
+    }
+
+    return combined.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }, [cloudSavedProjects, savedProjects]);
+
+  // Subscribe to personal workspace projects saved in Firebase Firestore for signed-in user
+  useEffect(() => {
+    if (!user) {
+      setCloudSavedProjects([]);
+      return;
+    }
+    return subscribeToUserSavedProjects(user.uid, (list) => {
+      setCloudSavedProjects(list);
+    });
+  }, [user]);
+
+  const activeFile = useMemo(
+    () => files.find((f) => f.path === activeFilePath) || null,
+    [files, activeFilePath],
+  );
+
+  // Subscribe to user's shared workspace refs when signed in
+  useEffect(() => {
+    if (!user) {
+      setCollabRefs([]);
+      return;
+    }
+    return subscribeToUserCollabRefs(user.uid, setCollabRefs);
+  }, [user]);
+
+  const handleJoinCollabRoom = async (targetWsId: string, code: string | null) => {
+    if (!user) {
+      onNotify('Sign in with Google to join a shared workspace.');
+      return;
+    }
+    setJoiningCollab(true);
+    setCollabErrorBanner(null);
+    try {
+      const joined = await joinSharedWorkspace({
+        user,
+        workspaceId: targetWsId,
+        inviteCode: code,
+      });
+      cloudFilePathsRef.current = new Set();
+      lastCloudContentRef.current = {};
+      hasInitializedCloudBaselineRef.current = false;
+      setLiveDiffsByPath({});
+      setFocusLineRequest(null);
+      setFiles([]);
+      setCustomFolders([]);
+      setOpenTabs([]);
+      setActiveFilePath(null);
+      setUnsavedPaths([]);
+      setActiveProjectId(null);
+      setActiveCollabId(joined.workspaceId);
+      onUpdateCollabRoute?.(joined.workspaceId, code || null);
+      onNotify(`Joined "${joined.title}" (${joined.role})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to join shared workspace.';
+      setCollabErrorBanner(msg);
+      throw err;
+    } finally {
+      setJoiningCollab(false);
+    }
+  };
+
+  // Subscribe to incoming code-verified join requests when admin owns the active room
+  useEffect(() => {
+    if (!activeCollabId || !user || !isCollabOwner) {
+      setCollabJoinRequests([]);
+      seenPendingReqIdsRef.current = new Set();
+      return;
+    }
+    return subscribeToWorkspaceJoinRequests({
+      workspaceId: activeCollabId,
+      ownerId: user.uid,
+      onUpdate: (reqs) => {
+        const nextPending = reqs.filter((r) => r.status === 'pending');
+        for (const req of nextPending) {
+          if (!seenPendingReqIdsRef.current.has(req.userId)) {
+            onNotify(`${req.displayName} entered your code & sent a join request.`);
+          }
+        }
+        seenPendingReqIdsRef.current = new Set(nextPending.map((r) => r.userId));
+        setCollabJoinRequests(reqs);
+      },
+    });
+  }, [activeCollabId, user, isCollabOwner]);
+
+  // Subscribe to own pending join request so accepted collaborator auto-opens the workspace immediately
+  useEffect(() => {
+    if (!pendingOutgoingRequest || !user) return;
+    const { workspaceId, workspaceTitle, code } = pendingOutgoingRequest;
+    return subscribeToOwnJoinRequest({
+      workspaceId,
+      userId: user.uid,
+      onUpdate: (req) => {
+        if (!req) return;
+        if (req.status === 'accepted') {
+          setPendingOutgoingRequest(null);
+          setCollabModalOpen(false);
+          handleJoinCollabRoom(workspaceId, req.codeProvided || code)
+            .then(() => {
+              onNotify(`Accepted! Starting collaboration on "${workspaceTitle}".`);
+            })
+            .catch(() => {});
+        } else if (req.status === 'declined') {
+          setPendingOutgoingRequest((prev) =>
+            prev && prev.workspaceId === workspaceId ? { ...prev, status: 'declined' } : prev,
+          );
+          onNotify(`Request to join "${workspaceTitle}" was declined by the admin.`);
+        }
+      },
+    });
+  }, [pendingOutgoingRequest?.workspaceId, user]);
+
+  // Auto-join shared workspace when URL contains #/workspace?collab=...
+  useEffect(() => {
+    if (!collabWorkspaceId) return;
+    if (!user) return;
+    const routeKey = `${collabWorkspaceId}:${collabInviteCode || ''}:${user.uid}`;
+    if (activeCollabId === collabWorkspaceId || autoJoinedRouteRef.current === routeKey) {
+      return;
+    }
+    autoJoinedRouteRef.current = routeKey;
+    handleJoinCollabRoom(collabWorkspaceId, collabInviteCode || null).catch(async () => {
+      if (!collabInviteCode) return;
+      try {
+        const res = await submitCodeJoinRequest({ user, rawCodeInput: collabInviteCode });
+        if (res.kind === 'already_member') {
+          await handleJoinCollabRoom(res.workspaceId, res.code);
+        } else {
+          setPendingOutgoingRequest({
+            workspaceId: res.workspaceId,
+            workspaceTitle: res.workspaceTitle,
+            ownerName: res.ownerName,
+            code: res.code,
+            status: 'pending',
+            assignedRole: 'none',
+          });
+          setCollabModalTab('join');
+          setCollabModalOpen(true);
+        }
+      } catch {
+        // Invalid or expired code
+      }
+    });
+  }, [collabWorkspaceId, collabInviteCode, user, activeCollabId]);
+
+  // Real-time subscription to active shared workspace
+  useEffect(() => {
+    if (!activeCollabId || !user) {
+      setCollabWorkspace(null);
+      setCollabMembers([]);
+      setCollabPresence([]);
+      cloudFilePathsRef.current = new Set();
+      lastCloudContentRef.current = {};
+      hasInitializedCloudBaselineRef.current = false;
+      setLiveDiffsByPath({});
+      return;
+    }
+
+    const unsub = subscribeToSharedWorkspace({
+      workspaceId: activeCollabId,
+      userId: user.uid,
+      onWorkspaceDoc: (wsDoc) => {
+        if (!wsDoc) return;
+        setCollabWorkspace(wsDoc);
+        setSiteTitle((prev) => (prev === wsDoc.title ? prev : wsDoc.title));
+        setCustomFolders(wsDoc.folders);
+        setCustomDomain(wsDoc.customDomain || '');
+        if (wsDoc.inviteCode) {
+          onUpdateCollabRoute?.(wsDoc.id, wsDoc.inviteCode);
+        }
+      },
+      onMembers: (members) => {
+        setCollabMembers(members);
+      },
+      onFiles: (remoteEvents) => {
+        const remotePaths = new Set(remoteEvents.map((ev) => ev.file.path));
+        cloudFilePathsRef.current = remotePaths;
+        const now = Date.now();
+
+        if (!hasInitializedCloudBaselineRef.current) {
+          const initialBaseline: Record<string, string> = {};
+          for (const ev of remoteEvents) {
+            if (!ev.file.isBinary) {
+              initialBaseline[ev.file.path] = ev.file.content;
+            }
+          }
+          lastCloudContentRef.current = initialBaseline;
+          hasInitializedCloudBaselineRef.current = true;
+        } else {
+          const remoteChangedFiles: Array<{
+            path: string;
+            prevCloudText: string;
+            nextCloudText: string;
+            authorUid: string;
+            authorName: string;
+            color: string;
+            updatedAtMs: number;
+          }> = [];
+          const removedPaths: string[] = [];
+
+          for (const existingPath of Object.keys(lastCloudContentRef.current)) {
+            if (!remotePaths.has(existingPath)) {
+              delete lastCloudContentRef.current[existingPath];
+              removedPaths.push(existingPath);
+            }
+          }
+
+          for (const ev of remoteEvents) {
+            if (ev.file.isBinary) continue;
+            const filePath = ev.file.path;
+            const lastTyped = lastLocalTypedAtRef.current[filePath] || 0;
+            // Do not fight active local typing within 1.2s
+            if (now - lastTyped < 1200) continue;
+
+            const prevCloudText = lastCloudContentRef.current[filePath] ?? '';
+            const nextCloudText = ev.file.content;
+            if (prevCloudText !== nextCloudText) {
+              lastCloudContentRef.current[filePath] = nextCloudText;
+              if (ev.updatedByUid && ev.updatedByUid !== user.uid) {
+                remoteChangedFiles.push({
+                  path: filePath,
+                  prevCloudText,
+                  nextCloudText,
+                  authorUid: ev.updatedByUid,
+                  authorName: ev.updatedByName || 'Collaborator',
+                  color: pickCollaboratorColor(ev.updatedByUid),
+                  updatedAtMs: ev.updatedAtMs || now,
+                });
+              }
+            }
+          }
+
+          if (remoteChangedFiles.length > 0 || removedPaths.length > 0) {
+            setLiveDiffsByPath((prevDiffs) => {
+              const nextDiffs: Record<string, FileLiveDiffState> = { ...prevDiffs };
+              for (const rm of removedPaths) {
+                delete nextDiffs[rm];
+              }
+              for (const change of remoteChangedFiles) {
+                const updated = mergeRemoteDiffHighlights({
+                  prevState: nextDiffs[change.path],
+                  oldText: change.prevCloudText,
+                  newText: change.nextCloudText,
+                  author: {
+                    uid: change.authorUid,
+                    name: change.authorName,
+                    color: change.color,
+                    updatedAtMs: change.updatedAtMs,
+                  },
+                });
+                const summary = summarizeFileLiveDiff(updated);
+                if (summary.totalLinesHighlighted > 0 || summary.deletedLineCount > 0) {
+                  nextDiffs[change.path] = updated;
+                } else {
+                  delete nextDiffs[change.path];
+                }
+              }
+              return nextDiffs;
+            });
+          }
+        }
+
+        setFiles((prevFiles) => {
+          const prevMap = new Map(prevFiles.map((f) => [f.path, f]));
+          const merged: WorkspaceFile[] = [];
+
+          for (const ev of remoteEvents) {
+            const localExisting = prevMap.get(ev.file.path);
+            const lastTyped = lastLocalTypedAtRef.current[ev.file.path] || 0;
+            // Preserve local buffer if user typed in this exact file in the last 1.2s
+            if (localExisting && now - lastTyped < 1200) {
+              merged.push(localExisting);
+            } else {
+              merged.push(ev.file);
+            }
+          }
+
+          // Keep any brand-new local file created within the last 1.5s while first write is in flight
+          for (const lf of prevFiles) {
+            if (!remotePaths.has(lf.path)) {
+              const lastTyped = lastLocalTypedAtRef.current[lf.path] || 0;
+              if (now - lastTyped < 1500) {
+                merged.push(lf);
+              }
+            }
+          }
+
+          return merged;
+        });
+
+        // Open initial file/tab when entering an active room with empty local view
+        setActiveFilePath((prevActive) => {
+          if (prevActive && remotePaths.has(prevActive)) return prevActive;
+          const nextPick = pickInitialEntryPath(remoteEvents.map((e) => e.file));
+          return nextPick || null;
+        });
+        setOpenTabs((prevTabs) => {
+          const validTabs = prevTabs.filter((p) => remotePaths.has(p));
+          if (validTabs.length > 0) return validTabs;
+          return remoteEvents
+            .map((e) => e.file)
+            .filter((f) => !f.isBinary)
+            .slice(0, 4)
+            .map((f) => f.path);
+        });
+      },
+      onPresence: (list) => {
+        setCollabPresence(list);
+      },
+      onAccessRevoked: (reason) => {
+        setActiveCollabId(null);
+        setCollabWorkspace(null);
+        setCollabMembers([]);
+        setCollabPresence([]);
+        lastCloudContentRef.current = {};
+        hasInitializedCloudBaselineRef.current = false;
+        setLiveDiffsByPath({});
+        onUpdateCollabRoute?.(null);
+        onNotify(reason);
+      },
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [activeCollabId, user]);
+
+  // Collaborator live presence heartbeat + cleanup
+  useEffect(() => {
+    if (!activeCollabId || !user) return;
+    const sendPresence = () => {
+      updateWorkspacePresence({
+        workspaceId: activeCollabId,
+        user,
+        activeFilePath,
+        isEditing: isEditingLocalRef.current,
+      });
+    };
+    sendPresence();
+    const interval = window.setInterval(sendPresence, 25000);
+    return () => {
+      window.clearInterval(interval);
+      if (editingIdleTimerRef.current) {
+        window.clearTimeout(editingIdleTimerRef.current);
+        editingIdleTimerRef.current = null;
+      }
+      for (const key of Object.keys(fileSyncTimersRef.current)) {
+        window.clearTimeout(fileSyncTimersRef.current[key]);
+        delete fileSyncTimersRef.current[key];
+      }
+      isEditingLocalRef.current = false;
+      clearWorkspacePresence(activeCollabId, user.uid);
+    };
+  }, [activeCollabId, user, activeFilePath]);
+
+  const handleStartLiveCollab = async (defaultAccess: WorkspaceAccessMode) => {
+    if (!user) {
+      throw new Error('Sign in with Google first to create a collaborative workspace.');
+    }
+    const result = await createSharedWorkspace({
+      user,
+      title: siteTitle,
+      folders: customFolders,
+      files,
+      customDomain,
+      defaultAccess,
+    });
+    cloudFilePathsRef.current = new Set(files.map((f) => f.path));
+    const initialBaseline: Record<string, string> = {};
+    for (const f of files) {
+      if (!f.isBinary) initialBaseline[f.path] = f.content;
+    }
+    lastCloudContentRef.current = initialBaseline;
+    hasInitializedCloudBaselineRef.current = true;
+    setLiveDiffsByPath({});
+    setFocusLineRequest(null);
+    setCollabWorkspace(result.workspaceDoc);
+    setCollabMembers([result.ownerMember]);
+    setActiveCollabId(result.workspaceId);
+    onUpdateCollabRoute?.(result.workspaceId, result.inviteCode);
+    const displayCode = formatCollabCodeDisplay(result.inviteCode);
+    try {
+      await navigator.clipboard.writeText(displayCode);
+      onNotify(
+        result.skippedBinaryCount > 0
+          ? `Collaboration code ${displayCode} copied (${result.skippedBinaryCount} large binary skipped)`
+          : `Collaboration code ${displayCode} generated & copied.`,
+      );
+    } catch {
+      onNotify(`Collaboration code generated: ${displayCode}`);
+    }
+  };
+
+  const handleDetachFromCollab = () => {
+    if (activeCollabId && user) {
+      clearWorkspacePresence(activeCollabId, user.uid);
+    }
+    setActiveCollabId(null);
+    setCollabWorkspace(null);
+    setCollabMembers([]);
+    setCollabPresence([]);
+    lastCloudContentRef.current = {};
+    hasInitializedCloudBaselineRef.current = false;
+    setLiveDiffsByPath({});
+    setFocusLineRequest(null);
+    autoJoinedRouteRef.current = null;
+    onUpdateCollabRoute?.(null);
+    onNotify('Switched to a local workspace copy.');
+  };
+
+  const appendConsoleLog = (level: PreviewConsoleEntry['level'], message: string) => {
+    const time = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const nextEntry: PreviewConsoleEntry = {
+      id: consoleIdRef.current++,
+      level,
+      message,
+      time,
+    };
+    setConsoleLogs((prev) => [...prev.slice(-99), nextEntry]);
+  };
+
+  useEffect(() => {
+    if (!hasFiles) {
+      setDebouncedDoc('');
+      setIsBundlingPreview(false);
+      return;
+    }
+
+    const useServerBundler = needsPreviewBundle(files);
+    if (!useServerBundler) {
+      setIsBundlingPreview(false);
+      const timer = window.setTimeout(() => {
+        setDebouncedDoc(buildPreviewFromFiles(files, activePreviewPath, previewHash));
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+
+    const abortController = new AbortController();
+    setIsBundlingPreview(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/preview/bundle', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'Draftline',
+          },
+          body: JSON.stringify({
+            files: files.map((f) => ({
+              path: f.path,
+              content: f.content,
+              isBinary: f.isBinary,
+              dataUrl: f.dataUrl,
+            })),
+            entryPath: activePreviewPath,
+          }),
+          signal: abortController.signal,
+        });
+
+        const payload = (await res.json()) as
+          | PreviewBundleSuccessPayload
+          | { ok: false; errors?: Array<{ file: string; line: number; column: number; text: string }> };
+
+        if (abortController.signal.aborted) return;
+
+        if (payload.ok) {
+          if (payload.warnings.length > 0) {
+            payload.warnings.slice(0, 3).forEach((w) => appendConsoleLog('warn', w));
+          }
+          setDebouncedDoc(buildBundledPreviewHtml(files, payload, previewHash));
+        } else {
+          const errs = payload.errors?.length
+            ? payload.errors
+            : [{ file: 'bundler', line: 1, column: 1, text: 'Unable to compile TSX/JS preview.' }];
+          errs.forEach((er) => appendConsoleLog('error', `${er.file}:${er.line}:${er.column} — ${er.text}`));
+          setDebouncedDoc(buildBundledErrorPreviewHtml(errs));
+        }
+      } catch (err) {
+        if (abortController.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : 'Preview bundling request failed.';
+        appendConsoleLog('error', msg);
+        setDebouncedDoc(
+          buildBundledErrorPreviewHtml([{ file: 'bundler', line: 1, column: 1, text: msg }]),
+        );
+      } finally {
+        if (!abortController.signal.aborted) {
+          setIsBundlingPreview(false);
+        }
+      }
+    }, 240);
+
+    return () => {
+      abortController.abort();
+      window.clearTimeout(timer);
+    };
+  }, [hasFiles, files, activePreviewPath, previewHash]);
+
+  useEffect(() => {
+    const handlePreviewMessage = (e: MessageEvent) => {
+      if (previewIframeRef.current && e.source !== previewIframeRef.current.contentWindow) {
+        return;
+      }
+      const data = e.data;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'draftline-preview-console') {
+        const level =
+          data.level === 'warn' || data.level === 'error' || data.level === 'info'
+            ? data.level
+            : 'log';
+        const message = typeof data.message === 'string' ? data.message : '';
+        if (message) appendConsoleLog(level, message);
+      } else if (data.type === 'draftline-preview-navigate') {
+        const href = typeof data.href === 'string' ? data.href : '';
+        const basePath =
+          typeof data.basePath === 'string'
+            ? data.basePath
+            : activePreviewPath || 'index.html';
+        const { file: targetFile, hash } = resolveHtmlTargetFromFiles(files, basePath, href);
+        if (targetFile) {
+          if (targetFile.path !== activePreviewPath) {
+            setPreviewHistory((prev) =>
+              activePreviewPath ? [...prev, activePreviewPath] : prev,
+            );
+            setPreviewEntryPath(targetFile.path);
+          }
+          setPreviewHash(hash || '');
+        } else {
+          onNotify(`Page "${href}" is not included in your uploaded workspace files.`);
+        }
+      } else if (data.type === 'draftline-preview-external') {
+        const href = typeof data.href === 'string' ? data.href : '';
+        if (href) {
+          onNotify(`External link (${href}) kept paused inside sandboxed preview.`);
+        }
+      }
+    };
+
+    window.addEventListener('message', handlePreviewMessage);
+    return () => window.removeEventListener('message', handlePreviewMessage);
+  }, [files, activePreviewPath, onNotify]);
+
+  // Persist workspace draft cleanly to localStorage
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        if (files.length === 0 && customFolders.length === 0) {
+          window.localStorage.removeItem(WORKSPACE_DRAFT_KEY);
+          return;
+        }
+        const compactFiles = files.map((f) =>
+          f.isBinary && f.dataUrl && f.dataUrl.length > 180000
+            ? { ...f, dataUrl: undefined }
+            : f,
+        );
+        window.localStorage.setItem(
+          WORKSPACE_DRAFT_KEY,
+          JSON.stringify({
+            activeProjectId,
+            siteTitle,
+            description: siteDescription,
+            files: compactFiles,
+            folders: customFolders,
+            sourceOrigin,
+            activeFilePath,
+            customDomain,
+          }),
+        );
+      } catch {
+        // Ignore storage quota limits gracefully
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeProjectId, siteTitle, siteDescription, files, customFolders, sourceOrigin, activeFilePath, customDomain]);
+
+  // Global workspace keyboard shortcuts (Cmd/Ctrl+S save, Cmd/Ctrl+Enter deploy, Cmd/Ctrl+B library, Cmd/Ctrl+P quick-open)
+  useKeyboardShortcuts({
+    enabled: true,
+    onSave: () => {
+      handleSaveProject();
+      return true;
+    },
+    onDeploy: () => {
+      if (
+        deployOpen ||
+        publishModalOpen ||
+        newProjectModalOpen ||
+        pendingSwitchAction ||
+        collabModalOpen ||
+        importModalOpen ||
+        githubSetupOpen ||
+        templatesModalOpen ||
+        snapshotsOpen
+      ) {
+        return false;
+      }
+      openDeployFor(deployProvider);
+      return true;
+    },
+    onToggleLibrary: () => {
+      if (!onToggleLibrary) return false;
+      onToggleLibrary();
+      return true;
+    },
+    onQuickOpen: () => {
+      if (!hasFiles) return false;
+      setQuickOpenQuery('');
+      setQuickOpenIndex(0);
+      setQuickOpenVisible((v) => !v);
+      return true;
+    },
+  });
+
+  useEffect(() => {
+    if (githubRepos.length > 0 && !selectedRepo) {
+      setSelectedRepo(githubRepos[0].fullName);
+      setSyncBranch(githubRepos[0].defaultBranch || 'main');
+    }
+  }, [githubRepos, selectedRepo]);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (exportMenuRef.current && !exportMenuRef.current.contains(target)) {
+        setExportMenuOpen(false);
+      }
+      if (projectMenuRef.current && !projectMenuRef.current.contains(target)) {
+        setProjectMenuOpen(false);
+        setConfirmDeleteActive(false);
+      }
+      if (accountMenuRef.current && !accountMenuRef.current.contains(target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  useEffect(() => {
+    if (!previewFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [previewFullscreen]);
+
+  useEffect(() => {
+    if (!pendingSwitchAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingSwitchAction(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingSwitchAction]);
+
+  const workspaceProject: ProjectItem = useMemo(
+    () => ({
+      id: `workspace-${slugify(siteTitle)}`,
+      title: siteTitle.trim() || 'Workspace Site',
+      slug: slugify(siteTitle),
+      summary: 'Uploaded in Draftline Workspace',
+      category: 'Landing Page',
+      priceCents: 0,
+      stackLabel: 'HTML · CSS · JS',
+      coverImage: '',
+      htmlCode: derivedCode.htmlCode,
+      cssCode: derivedCode.cssCode,
+      jsCode: derivedCode.jsCode,
+      ownerId: 'workspace',
+      authorName: 'Workspace User',
+      licenseType: 'Personal Use',
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    }),
+    [siteTitle, derivedCode],
+  );
+
+  const loadWorkspaceFiles = (
+    nextFiles: WorkspaceFile[],
+    projectName: string,
+    originLabel: string,
+    mergeExisting = false,
+  ) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to modify files.');
+      return;
+    }
+    let finalFiles = nextFiles;
+    if (mergeExisting && files.length > 0) {
+      const map = new Map<string, WorkspaceFile>();
+      for (const f of files) map.set(f.path, f);
+      for (const f of nextFiles) map.set(f.path, f);
+      finalFiles = Array.from(map.values());
+    }
+
+    const nowTs = Date.now();
+    for (const f of nextFiles) {
+      lastLocalTypedAtRef.current[f.path] = nowTs;
+    }
+    setFiles(finalFiles);
+    if (!mergeExisting) {
+      setActiveProjectId(null);
+      setCustomFolders([]);
+      setUnsavedPaths([]);
+      setSessionTouchedPaths([]);
+    } else {
+      const addedPaths = nextFiles.map((f) => f.path);
+      setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...addedPaths])));
+    }
+    setCollapsedDirs({});
+    setCreatingFile(false);
+    setCreatingFolder(false);
+    const firstPath = pickInitialEntryPath(mergeExisting ? nextFiles : finalFiles);
+    if (!mergeExisting) {
+      const initialHtml =
+        finalFiles.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html')?.path ||
+        finalFiles.find((f) => !f.isBinary && f.path.toLowerCase().endsWith('/index.html'))
+          ?.path ||
+        finalFiles.find((f) => !f.isBinary && /\.html?$/i.test(f.path))?.path ||
+        null;
+      setPreviewEntryPath(initialHtml);
+      setPreviewHash('');
+      setPreviewHistory([]);
+    }
+    if (firstPath) {
+      setActiveFilePath(firstPath);
+      setOpenTabs((prev) => {
+        if (mergeExisting) {
+          return prev.includes(firstPath) ? prev : [...prev, firstPath];
+        }
+        const initialTabs = finalFiles
+          .filter((f) => !f.isBinary)
+          .slice(0, 4)
+          .map((f) => f.path);
+        if (!initialTabs.includes(firstPath)) initialTabs.unshift(firstPath);
+        return initialTabs;
+      });
+    }
+
+    if (!mergeExisting || siteTitle === 'Untitled Site') {
+      setSiteTitle(projectName);
+      setNewRepoName(slugify(projectName));
+    }
+    setSourceOrigin(originLabel);
+
+    if (activeCollabId && user && !isCollabReadOnly) {
+      batchSyncNewFilesToCloud({
+        workspaceId: activeCollabId,
+        user,
+        files: nextFiles,
+        existingCloudPaths: cloudFilePathsRef.current,
+      }).catch(() => {});
+      if (!mergeExisting) {
+        const nextSet = new Set(nextFiles.map((f) => f.path));
+        const removed = Array.from(cloudFilePathsRef.current).filter((p) => !nextSet.has(p));
+        if (removed.length > 0) {
+          deleteWorkspaceFilesInCloud({ workspaceId: activeCollabId, paths: removed }).catch(() => {});
+        }
+      }
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        title: !mergeExisting && isCollabOwner ? projectName : undefined,
+        folders: !mergeExisting ? [] : undefined,
+      }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (!initialProject) return;
+    const tplFiles: WorkspaceFile[] = [
+      { path: 'index.html', content: initialProject.htmlCode },
+      ...(initialProject.cssCode.trim()
+        ? [{ path: 'styles.css', content: initialProject.cssCode }]
+        : []),
+      ...(initialProject.jsCode.trim()
+        ? [{ path: 'script.js', content: initialProject.jsCode }]
+        : []),
+    ];
+    loadWorkspaceFiles(tplFiles, initialProject.title, 'Catalog', false);
+    setViewMode('split');
+    onConsumeInitialProject?.();
+  }, [initialProject]);
+
+  const processUploadedFiles = async (
+    fileList: FileList | File[],
+    mergeIntoExisting = false,
+    targetDirPrefix = '',
+    titleOverride?: string,
+    descriptionOverride?: string,
+  ): Promise<boolean> => {
+    const rawFiles = Array.from(fileList);
+    if (rawFiles.length === 0) return false;
+
+    const cleanOverrideTitle = titleOverride?.trim() || '';
+    const cleanOverrideDesc = descriptionOverride?.trim() || '';
+
+    const zipFile = rawFiles.find((f) => f.name.toLowerCase().endsWith('.zip'));
+    if (zipFile) {
+      try {
+        const extracted = await extractWorkspaceZipFile(zipFile);
+        const resolvedTitle = cleanOverrideTitle || extracted.projectName;
+        loadWorkspaceFiles(
+          extracted.files,
+          resolvedTitle,
+          `ZIP · ${extracted.files.length} files`,
+          mergeIntoExisting,
+        );
+        if (!mergeIntoExisting) {
+          setSiteDescription(cleanOverrideDesc);
+        }
+        onNotify(
+          mergeIntoExisting
+            ? `Added ${extracted.files.length} files from ${zipFile.name} to current project`
+            : `Opened "${resolvedTitle}" (${extracted.files.length} files from ${zipFile.name})`,
+        );
+        return true;
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Unable to unpack ZIP file.');
+        return false;
+      }
+    }
+
+    try {
+      const result = await readBrowserFileList(rawFiles);
+      const isFolder = rawFiles.some((f) =>
+        Boolean((f as File & { webkitRelativePath?: string }).webkitRelativePath),
+      );
+      const cleanPrefix = normalizeWorkspacePath(targetDirPrefix);
+      const prefixedFiles = cleanPrefix
+        ? result.files.map((f) => ({
+            ...f,
+            path: isFolder
+              ? `${cleanPrefix}/${f.path}`
+              : `${cleanPrefix}/${f.path.split('/').pop() || f.path}`,
+          }))
+        : result.files;
+
+      const resolvedTitle = cleanOverrideTitle || result.projectName;
+      loadWorkspaceFiles(
+        prefixedFiles,
+        resolvedTitle,
+        isFolder
+          ? `Folder · ${prefixedFiles.length} files`
+          : `${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'}`,
+        mergeIntoExisting,
+      );
+      if (!mergeIntoExisting) {
+        setSiteDescription(cleanOverrideDesc);
+      }
+      if (mergeIntoExisting) {
+        onNotify(
+          cleanPrefix
+            ? `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to ${cleanPrefix}/`
+            : `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to current project.`,
+        );
+      } else {
+        onNotify(
+          `Opened "${resolvedTitle}" (${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'})`,
+        );
+      }
+      return true;
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to read uploaded files.');
+      return false;
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+
+    const items = e.dataTransfer.items;
+    if (items && items.length > 0) {
+      const entries = Array.from(items)
+        .map((item) => item.webkitGetAsEntry?.() ?? null)
+        .filter((ent): ent is FileSystemEntry => ent !== null);
+
+      const hasDir = entries.some((ent) => ent.isDirectory);
+      if (hasDir) {
+        const collected: File[] = [];
+        const walk = async (entry: FileSystemEntry): Promise<void> => {
+          if (entry.isFile) {
+            const fileEntry = entry as FileSystemFileEntry;
+            const file = await new Promise<File>((resolve, reject) =>
+              fileEntry.file(resolve, reject),
+            );
+            const rel = entry.fullPath.replace(/^\/+/, '');
+            Object.defineProperty(file, 'webkitRelativePath', { value: rel });
+            collected.push(file);
+          } else if (entry.isDirectory) {
+            const dirEntry = entry as FileSystemDirectoryEntry;
+            const reader = dirEntry.createReader();
+            const children = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+              reader.readEntries(resolve, reject),
+            );
+            for (const child of children) {
+              await walk(child);
+            }
+          }
+        };
+        for (const entry of entries) {
+          await walk(entry);
+        }
+        if (collected.length > 0) {
+          await processUploadedFiles(collected, false);
+          return;
+        }
+      }
+    }
+
+    if (e.dataTransfer.files?.length) {
+      processUploadedFiles(e.dataTransfer.files, false);
+    }
+  };
+
+  const handleLoadTemplate = (tpl: ProjectItem) => {
+    const tplFiles: WorkspaceFile[] = [
+      { path: 'index.html', content: tpl.htmlCode },
+      ...(tpl.cssCode.trim() ? [{ path: 'styles.css', content: tpl.cssCode }] : []),
+      ...(tpl.jsCode.trim() ? [{ path: 'script.js', content: tpl.jsCode }] : []),
+    ];
+    loadWorkspaceFiles(tplFiles, tpl.title, 'Template', false);
+    setTemplatesModalOpen(false);
+    onNotify(`Loaded "${tpl.title}" into Workspace.`);
+  };
+
+  const clearActiveWorkspaceState = () => {
+    setActiveProjectId(null);
+    setSiteTitle('Untitled Site');
+    setSiteDescription('');
+    setFiles([]);
+    setCustomFolders([]);
+    setOpenTabs([]);
+    setActiveFilePath(null);
+    setPreviewEntryPath(null);
+    setPreviewHash('');
+    setPreviewHistory([]);
+    setPreviewFullscreen(false);
+    setConsoleLogs([]);
+    setCollapsedDirs({});
+    setCreatingFile(false);
+    setCreatingFolder(false);
+    setRenamingPath(null);
+    setNewFilename('');
+    setNewFolderName('');
+    setNewRepoName('untitled-site');
+    setSourceOrigin('');
+    setCustomDomain('');
+    setDeployments({});
+    setSyncResult(null);
+    setConfirmDeleteActive(false);
+    setUnsavedPaths([]);
+    setSessionTouchedPaths([]);
+    setLiveDiffsByPath({});
+    setFocusLineRequest(null);
+    lastCloudContentRef.current = {};
+    hasInitializedCloudBaselineRef.current = false;
+    if (editingIdleTimerRef.current) {
+      window.clearTimeout(editingIdleTimerRef.current);
+      editingIdleTimerRef.current = null;
+    }
+    for (const key of Object.keys(fileSyncTimersRef.current)) {
+      window.clearTimeout(fileSyncTimersRef.current[key]);
+      delete fileSyncTimersRef.current[key];
+    }
+    try {
+      window.localStorage.removeItem(WORKSPACE_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const persistSavedProjects = (nextList: SavedWorkspaceProject[]) => {
+    setSavedProjects(nextList);
+    try {
+      window.localStorage.setItem(WORKSPACE_PROJECTS_KEY, JSON.stringify(nextList));
+    } catch {
+      onNotify('Saved in memory (browser storage limit reached for large images).');
+    }
+  };
+
+  const handleSaveProject = (): boolean => {
+    if (!hasTreeEntries && (!siteTitle.trim() || siteTitle.trim() === 'Untitled Site')) {
+      onNotify('Add at least one file, folder, or project name before saving.');
+      return false;
+    }
+    const cleanTitle = siteTitle.trim() || 'Untitled Site';
+
+    if (activeCollabId && user) {
+      if (!isCollabReadOnly) {
+        for (const fPath of Object.keys(fileSyncTimersRef.current)) {
+          window.clearTimeout(fileSyncTimersRef.current[fPath]);
+          delete fileSyncTimersRef.current[fPath];
+          const target = files.find((f) => f.path === fPath);
+          if (target) {
+            syncWorkspaceFileToCloud({
+              workspaceId: activeCollabId,
+              user,
+              file: target,
+              existsInCloud: cloudFilePathsRef.current.has(target.path),
+            }).catch(() => {});
+          }
+        }
+        syncWorkspaceMetadataToCloud({
+          workspaceId: activeCollabId,
+          user,
+          isOwner: isCollabOwner,
+          title: isCollabOwner ? cleanTitle : undefined,
+          folders: customFolders,
+          customDomain: isCollabOwner ? customDomain : undefined,
+        }).catch(() => {});
+      }
+      setUnsavedPaths([]);
+      setProjectMenuOpen(false);
+      onNotify(`Synced shared workspace "${cleanTitle}"`);
+      return true;
+    }
+
+    const targetId =
+      activeProjectId || `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const compactFiles = files.map((f) =>
+      f.isBinary && f.dataUrl && f.dataUrl.length > 180000
+        ? { ...f, dataUrl: undefined }
+        : f,
+    );
+    const snapshotOrigin = sourceOrigin || 'Saved project';
+    const record: SavedWorkspaceProject = {
+      id: targetId,
+      siteTitle: cleanTitle,
+      description: siteDescription.trim() || undefined,
+      files: compactFiles,
+      folders: [...customFolders],
+      sourceOrigin: snapshotOrigin,
+      customDomain,
+      activeFilePath,
+      updatedAtMs: Date.now(),
+    };
+    const nextList = [record, ...savedProjects.filter((p) => p.id !== targetId)].slice(0, 20);
+    persistSavedProjects(nextList);
+    setActiveProjectId(targetId);
+    setUnsavedPaths([]);
+    setProjectMenuOpen(false);
+
+    if (user) {
+      const snapshotFiles = [...files];
+      const snapshotFolders = [...customFolders];
+      const snapshotDesc = siteDescription.trim();
+      const snapshotDomain = customDomain;
+      const snapshotActiveFile = activeFilePath;
+      saveUserWorkspaceProjectToCloud({
+        user,
+        projectId: targetId,
+        siteTitle: cleanTitle,
+        description: snapshotDesc,
+        folders: snapshotFolders,
+        files: snapshotFiles,
+        sourceOrigin: snapshotOrigin,
+        customDomain: snapshotDomain,
+        activeFilePath: snapshotActiveFile,
+      })
+        .then(({ skippedBinaryCount }) => {
+          onNotify(
+            skippedBinaryCount > 0
+              ? `Saved "${cleanTitle}" to Firebase (${skippedBinaryCount} large binary skipped)`
+              : `Saved "${cleanTitle}" to Firebase.`,
+          );
+        })
+        .catch(() => {
+          onNotify(`Saved "${cleanTitle}" locally (Firebase sync unavailable).`);
+        });
+      return true;
+    }
+
+    const activeLangInfo =
+      activeFilePath && !files.find((f) => f.path === activeFilePath)?.isBinary
+        ? languageFromFilePath(activeFilePath)
+        : null;
+    if (activeLangInfo?.hasKnownExtension && activeFilePath) {
+      const baseName = activeFilePath.split('/').pop() || activeFilePath;
+      onNotify(
+        `Saved "${cleanTitle}" · ${baseName} (${formatLanguageLabel(activeLangInfo.language)})`,
+      );
+    } else {
+      onNotify(`Saved "${cleanTitle}" locally — sign in with Google to save to Firebase.`);
+    }
+    return true;
+  };
+
+  const launchNewProjectModal = (defaultMode: 'fresh' | 'upload' = 'fresh') => {
+    setProjectMenuOpen(false);
+    setNewProjectTitleInput('');
+    setNewProjectDescInput('');
+    setNewProjectMode(defaultMode);
+    setNewProjectFreshKind('starter');
+    setNewProjectModalOpen(true);
+  };
+
+  const executeWorkspaceSwitchAction = (
+    action: NonNullable<typeof pendingSwitchAction>,
+  ) => {
+    switch (action.kind) {
+      case 'new_project':
+        launchNewProjectModal(action.defaultMode);
+        break;
+      case 'close_project':
+        if (activeCollabId) handleDetachFromCollab();
+        handleCloseProject();
+        break;
+      case 'open_saved':
+        if (activeCollabId) handleDetachFromCollab();
+        handleOpenSavedProject(action.project);
+        break;
+      case 'open_templates':
+        setProjectMenuOpen(false);
+        setTemplatesModalOpen(true);
+        break;
+      case 'open_import_github':
+        setProjectMenuOpen(false);
+        setImportError(null);
+        setImportModalOpen(true);
+        break;
+      case 'back_to_projects':
+        onBackToProjects?.();
+        break;
+    }
+  };
+
+  const openNewProjectModal = (defaultMode: 'fresh' | 'upload' = 'fresh') => {
+    setProjectMenuOpen(false);
+    const hasOpenWorkspace =
+      unsavedPaths.length > 0 ||
+      hasTreeEntries ||
+      Boolean(activeProjectId) ||
+      Boolean(activeCollabId) ||
+      (siteTitle.trim() !== '' && siteTitle.trim() !== 'Untitled Site');
+    if (hasOpenWorkspace) {
+      setPendingSwitchAction({ kind: 'new_project', defaultMode });
+      return;
+    }
+    launchNewProjectModal(defaultMode);
+  };
+
+  const guardUnsavedAction = (action: NonNullable<typeof pendingSwitchAction>) => {
+    setProjectMenuOpen(false);
+    if (unsavedPaths.length > 0) {
+      setPendingSwitchAction(action);
+      return;
+    }
+    executeWorkspaceSwitchAction(action);
+  };
+
+  const handleNewProject = (
+    withStarter = false,
+    customTitle?: string,
+    customDescription?: string,
+  ) => {
+    if (activeCollabId) {
+      handleDetachFromCollab();
+    }
+    clearActiveWorkspaceState();
+    setProjectMenuOpen(false);
+    const resolvedTitle = customTitle?.trim() || 'New Project';
+    const resolvedDescription = customDescription?.trim() || '';
+    if (resolvedDescription) {
+      setSiteDescription(resolvedDescription);
+    }
+    if (withStarter) {
+      const escapedTitle = resolvedTitle.replace(/[<>&"]/g, '');
+      const escapedDesc = (
+        resolvedDescription || 'Start editing index.html, styles.css, or add folders and files.'
+      ).replace(/[<>&"]/g, '');
+      const starterFiles: WorkspaceFile[] = [
+        {
+          path: 'index.html',
+          content: `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>${escapedTitle}</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n  <main class="page">\n    <h1>${escapedTitle}</h1>\n    <p>${escapedDesc}</p>\n  </main>\n  <script src="script.js"></script>\n</body>\n</html>\n`,
+        },
+        {
+          path: 'styles.css',
+          content: `body {\n  margin: 0;\n  font-family: system-ui, sans-serif;\n  background: #fafafa;\n  color: #18181b;\n}\n.page {\n  max-width: 720px;\n  margin: 80px auto;\n  padding: 0 24px;\n}\n`,
+        },
+        {
+          path: 'script.js',
+          content: `console.log('Project ready');\n`,
+        },
+      ];
+      setSiteTitle(resolvedTitle);
+      setNewRepoName(slugify(resolvedTitle));
+      setFiles(starterFiles);
+      setOpenTabs(['index.html', 'styles.css', 'script.js']);
+      setActiveFilePath('index.html');
+      setPreviewEntryPath('index.html');
+      setSourceOrigin('New Project');
+      setViewMode('split');
+    } else {
+      setSiteTitle(customTitle?.trim() || 'Untitled Site');
+      setNewRepoName(slugify(customTitle?.trim() || 'untitled-site'));
+      setSourceOrigin('New Project');
+      setCreatingFile(true);
+      setNewFilename('index.html');
+    }
+    onNotify(`Created project "${resolvedTitle}".`);
+  };
+
+  const handleCreateFreshFromModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    handleNewProject(
+      newProjectFreshKind === 'starter',
+      newProjectTitleInput,
+      newProjectDescInput,
+    );
+    setNewProjectModalOpen(false);
+  };
+
+  const handleUploadFromNewProjectModal = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    if (activeCollabId) {
+      handleDetachFromCollab();
+    }
+    const ok = await processUploadedFiles(
+      fileList,
+      false,
+      '',
+      newProjectTitleInput,
+      newProjectDescInput,
+    );
+    if (ok) {
+      setNewProjectModalOpen(false);
+    }
+  };
+
+  const handleCloseProject = () => {
+    const prevTitle = siteTitle.trim();
+    clearActiveWorkspaceState();
+    setProjectMenuOpen(false);
+    onNotify(prevTitle && prevTitle !== 'Untitled Site' ? `Closed "${prevTitle}".` : 'Closed project.');
+  };
+
+  const handleOpenSavedProject = async (proj: SavedWorkspaceProject) => {
+    let resolvedFiles = proj.files;
+    if (resolvedFiles.length === 0 && user) {
+      setLoadingCloudProjectId(proj.id);
+      try {
+        resolvedFiles = await loadUserSavedProjectFilesFromCloud({
+          userId: user.uid,
+          projectId: proj.id,
+        });
+      } catch {
+        onNotify(`Unable to load files for "${proj.siteTitle}" from Firebase.`);
+        setLoadingCloudProjectId(null);
+        return;
+      } finally {
+        setLoadingCloudProjectId(null);
+      }
+    }
+
+    loadWorkspaceFiles(resolvedFiles, proj.siteTitle, proj.sourceOrigin || 'Saved project', false);
+    setSiteDescription(proj.description || '');
+    setCustomFolders(proj.folders || []);
+    setCustomDomain(proj.customDomain || '');
+    if (proj.activeFilePath && resolvedFiles.some((f) => f.path === proj.activeFilePath)) {
+      setActiveFilePath(proj.activeFilePath);
+    }
+    setActiveProjectId(proj.id);
+    setProjectMenuOpen(false);
+    setConfirmDeleteActive(false);
+    onNotify(`Opened "${proj.siteTitle}"`);
+  };
+
+  const handleDeleteProject = (targetId?: string) => {
+    const idToDelete = targetId ?? activeProjectId;
+    if (idToDelete) {
+      const nextList = savedProjects.filter((p) => p.id !== idToDelete);
+      persistSavedProjects(nextList);
+      if (user) {
+        deleteUserSavedProjectFromCloud({
+          userId: user.uid,
+          projectId: idToDelete,
+        }).catch(() => {});
+      }
+    }
+    if (!targetId || targetId === activeProjectId) {
+      clearActiveWorkspaceState();
+      setProjectMenuOpen(false);
+    }
+    setConfirmDeleteActive(false);
+    onNotify('Project deleted.');
+  };
+
+  const handleResetWorkspace = () => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to clear files.');
+      return;
+    }
+    if (activeCollabId) {
+      handleDetachFromCollab();
+    }
+    clearActiveWorkspaceState();
+    onNotify('Workspace cleared.');
+  };
+
+  const handleOpenFile = (filePath: string) => {
+    setActiveFilePath(filePath);
+    setOpenTabs((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+    if (/\.html?$/i.test(filePath)) {
+      setPreviewEntryPath(filePath);
+      setPreviewHash('');
+    }
+    if (viewMode === 'preview') setViewMode('code');
+  };
+
+  const handleDeleteFile = (targetPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to delete files.');
+      return;
+    }
+    const nextFiles = files.filter((f) => f.path !== targetPath);
+    setFiles(nextFiles);
+    setOpenTabs((prev) => prev.filter((p) => p !== targetPath));
+    setUnsavedPaths((prev) => prev.filter((p) => p !== targetPath));
+    setSessionTouchedPaths((prev) => prev.filter((p) => p !== targetPath));
+    if (activeFilePath === targetPath) {
+      const remaining = nextFiles.filter((f) => !f.isBinary);
+      setActiveFilePath(remaining[0]?.path || nextFiles[0]?.path || null);
+    }
+    if (previewEntryPath === targetPath) {
+      setPreviewEntryPath(pickInitialEntryPath(nextFiles));
+    }
+    delete lastCloudContentRef.current[targetPath];
+    setLiveDiffsByPath((prev) => {
+      if (!(targetPath in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetPath];
+      return next;
+    });
+    if (activeCollabId && user) {
+      deleteWorkspaceFilesInCloud({ workspaceId: activeCollabId, paths: [targetPath] }).catch(() => {});
+    }
+    onNotify(`Deleted ${targetPath}`);
+  };
+
+  const handleStartRename = (targetPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to rename files.');
+      return;
+    }
+    setRenamingPath(targetPath);
+    setRenameValue(targetPath);
+  };
+
+  const handleConfirmRename = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingPath) return;
+    if (isCollabReadOnly) {
+      setRenamingPath(null);
+      return;
+    }
+    const cleanNext = normalizeWorkspacePath(renameValue.trim());
+    if (!cleanNext || cleanNext === renamingPath) {
+      setRenamingPath(null);
+      return;
+    }
+    if (files.some((f) => f.path.toLowerCase() === cleanNext.toLowerCase())) {
+      onNotify(`A file named "${cleanNext}" already exists.`);
+      return;
+    }
+    const oldFile = files.find((f) => f.path === renamingPath);
+    lastLocalTypedAtRef.current[cleanNext] = Date.now();
+    setFiles((prev) => prev.map((f) => (f.path === renamingPath ? { ...f, path: cleanNext } : f)));
+    setOpenTabs((prev) => prev.map((p) => (p === renamingPath ? cleanNext : p)));
+    setUnsavedPaths((prev) => Array.from(new Set([...prev.filter((p) => p !== renamingPath), cleanNext])));
+    setSessionTouchedPaths((prev) =>
+      Array.from(new Set([...prev.filter((p) => p !== renamingPath), cleanNext])),
+    );
+    if (activeFilePath === renamingPath) setActiveFilePath(cleanNext);
+    if (previewEntryPath === renamingPath) setPreviewEntryPath(cleanNext);
+    if (renamingPath in lastCloudContentRef.current) {
+      lastCloudContentRef.current[cleanNext] = lastCloudContentRef.current[renamingPath];
+      delete lastCloudContentRef.current[renamingPath];
+    }
+    setLiveDiffsByPath((prev) => {
+      if (!(renamingPath in prev)) return prev;
+      const next = { ...prev, [cleanNext]: prev[renamingPath] };
+      delete next[renamingPath];
+      return next;
+    });
+    if (activeCollabId && user && oldFile) {
+      renameWorkspaceFileInCloud({
+        workspaceId: activeCollabId,
+        user,
+        oldPath: renamingPath,
+        newFile: { ...oldFile, path: cleanNext },
+      }).catch(() => {});
+    }
+    setRenamingPath(null);
+    const nextLang = languageFromFilePath(cleanNext);
+    onNotify(
+      nextLang.hasKnownExtension
+        ? `Saved as ${cleanNext} (${formatLanguageLabel(nextLang.language)})`
+        : `Renamed to ${cleanNext}`,
+    );
+  };
+
+  const handleConfirmTabRename = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingTabPath) return;
+    if (isCollabReadOnly) {
+      setRenamingTabPath(null);
+      return;
+    }
+    const rawTrimmed = tabRenameValue.trim();
+    if (!rawTrimmed) {
+      setRenamingTabPath(null);
+      return;
+    }
+    const dirPrefix = renamingTabPath.includes('/')
+      ? renamingTabPath.slice(0, renamingTabPath.lastIndexOf('/') + 1)
+      : '';
+    const candidate = rawTrimmed.includes('/') ? rawTrimmed : `${dirPrefix}${rawTrimmed}`;
+    const cleanNext = normalizeWorkspacePath(candidate);
+    if (!cleanNext || cleanNext === renamingTabPath) {
+      setRenamingTabPath(null);
+      return;
+    }
+    if (files.some((f) => f.path.toLowerCase() === cleanNext.toLowerCase())) {
+      onNotify(`A file named "${cleanNext}" already exists.`);
+      return;
+    }
+    const oldFile = files.find((f) => f.path === renamingTabPath);
+    lastLocalTypedAtRef.current[cleanNext] = Date.now();
+    setFiles((prev) => prev.map((f) => (f.path === renamingTabPath ? { ...f, path: cleanNext } : f)));
+    setOpenTabs((prev) => prev.map((p) => (p === renamingTabPath ? cleanNext : p)));
+    setUnsavedPaths((prev) =>
+      Array.from(new Set([...prev.filter((p) => p !== renamingTabPath), cleanNext])),
+    );
+    setSessionTouchedPaths((prev) =>
+      Array.from(new Set([...prev.filter((p) => p !== renamingTabPath), cleanNext])),
+    );
+    if (activeFilePath === renamingTabPath) setActiveFilePath(cleanNext);
+    if (previewEntryPath === renamingTabPath) setPreviewEntryPath(cleanNext);
+    if (renamingTabPath in lastCloudContentRef.current) {
+      lastCloudContentRef.current[cleanNext] = lastCloudContentRef.current[renamingTabPath];
+      delete lastCloudContentRef.current[renamingTabPath];
+    }
+    setLiveDiffsByPath((prev) => {
+      if (!(renamingTabPath in prev)) return prev;
+      const next = { ...prev, [cleanNext]: prev[renamingTabPath] };
+      delete next[renamingTabPath];
+      return next;
+    });
+    if (activeCollabId && user && oldFile) {
+      renameWorkspaceFileInCloud({
+        workspaceId: activeCollabId,
+        user,
+        oldPath: renamingTabPath,
+        newFile: { ...oldFile, path: cleanNext },
+      }).catch(() => {});
+    }
+    setRenamingTabPath(null);
+    const nextLang = languageFromFilePath(cleanNext);
+    onNotify(
+      nextLang.hasKnownExtension
+        ? `Saved ${cleanNext} (${formatLanguageLabel(nextLang.language)})`
+        : `Renamed to ${cleanNext}`,
+    );
+  };
+
+  const handleSaveSnapshot = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasFiles) return;
+    const label =
+      snapshotLabel.trim() || `Checkpoint ${snapshots.length + 1} (${files.length} files)`;
+    const nextSnap: WorkspaceSnapshot = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      siteTitle,
+      createdAtMs: Date.now(),
+      files: files.map((f) => ({ ...f })),
+    };
+    const nextList = [nextSnap, ...snapshots].slice(0, 8);
+    setSnapshots(nextList);
+    setSnapshotLabel('');
+    try {
+      window.localStorage.setItem(WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(nextList));
+    } catch {
+      onNotify('Saved snapshot in memory (storage quota limit reached for older images).');
+    }
+    onNotify(`Saved checkpoint "${label}"`);
+  };
+
+  const handleRestoreSnapshot = (snap: WorkspaceSnapshot) => {
+    loadWorkspaceFiles(snap.files, snap.siteTitle, `Checkpoint · ${snap.label}`, false);
+    setSnapshotsOpen(false);
+    onNotify(`Restored checkpoint "${snap.label}"`);
+  };
+
+  const handleDeleteSnapshot = (snapId: string) => {
+    const nextList = snapshots.filter((s) => s.id !== snapId);
+    setSnapshots(nextList);
+    try {
+      window.localStorage.setItem(WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCloseTab = (filePath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setOpenTabs((prev) => {
+      const next = prev.filter((p) => p !== filePath);
+      if (activeFilePath === filePath) {
+        setActiveFilePath(next[next.length - 1] || null);
+      }
+      return next;
+    });
+  };
+
+  const handleCreateNewFile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to create files.');
+      return;
+    }
+    const cleanPath = normalizeWorkspacePath(newFilename.trim());
+    if (!cleanPath) return;
+
+    const existing = files.find((f) => f.path.toLowerCase() === cleanPath.toLowerCase());
+    if (existing) {
+      handleOpenFile(existing.path);
+      setCreatingFile(false);
+      setNewFilename('');
+      return;
+    }
+
+    // Auto-expand parent folders when creating a nested file
+    const parts = cleanPath.split('/').slice(0, -1);
+    if (parts.length > 0) {
+      setCollapsedDirs((prev) => {
+        const next = { ...prev };
+        let accum = '';
+        for (const part of parts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+        return next;
+      });
+    }
+
+    const nextFile: WorkspaceFile = { path: cleanPath, content: '', isBinary: false };
+    lastLocalTypedAtRef.current[cleanPath] = Date.now();
+    setFiles((prev) => [...prev, nextFile]);
+    setOpenTabs((prev) => [...prev, cleanPath]);
+    setActiveFilePath(cleanPath);
+    setUnsavedPaths((prev) => Array.from(new Set([...prev, cleanPath])));
+    setSessionTouchedPaths((prev) => Array.from(new Set([...prev, cleanPath])));
+    setCreatingFile(false);
+    setNewFilename('');
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (viewMode === 'preview') setViewMode('code');
+    if (activeCollabId && user) {
+      syncWorkspaceFileToCloud({
+        workspaceId: activeCollabId,
+        user,
+        file: nextFile,
+        existsInCloud: cloudFilePathsRef.current.has(cleanPath),
+      })
+        .then((ok) => {
+          if (ok) cloudFilePathsRef.current.add(cleanPath);
+        })
+        .catch(() => {});
+    }
+    const createdLang = languageFromFilePath(cleanPath);
+    if (createdLang.hasKnownExtension) {
+      onNotify(`Created ${cleanPath} (${formatLanguageLabel(createdLang.language)})`);
+    }
+  };
+
+  const handleCreateNewFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to create folders.');
+      return;
+    }
+    const cleanFolder = normalizeWorkspacePath(newFolderName.trim());
+    if (!cleanFolder) return;
+
+    const nextFolders = customFolders.some((f) => f.toLowerCase() === cleanFolder.toLowerCase())
+      ? customFolders
+      : [...customFolders, cleanFolder];
+    setCustomFolders(nextFolders);
+
+    const parts = cleanFolder.split('/').filter(Boolean);
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      let accum = '';
+      for (const part of parts) {
+        accum = accum ? `${accum}/${part}` : part;
+        next[accum] = false;
+      }
+      return next;
+    });
+
+    setCreatingFolder(false);
+    setNewFolderName('');
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (activeCollabId && user) {
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        folders: nextFolders,
+      }).catch(() => {});
+    }
+    onNotify(`Created folder ${cleanFolder}/`);
+  };
+
+  const handleDeleteFolder = (folderPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to delete folders.');
+      return;
+    }
+    const prefix = `${folderPath.toLowerCase()}/`;
+    const removedPaths = new Set(
+      files.filter((f) => f.path.toLowerCase().startsWith(prefix)).map((f) => f.path),
+    );
+    const nextFiles = files.filter((f) => !removedPaths.has(f.path));
+    const nextFolders = customFolders.filter((d) => {
+      const low = d.toLowerCase();
+      return low !== folderPath.toLowerCase() && !low.startsWith(prefix);
+    });
+    setFiles(nextFiles);
+    setCustomFolders(nextFolders);
+    if (removedPaths.size > 0) {
+      setOpenTabs((prev) => prev.filter((p) => !removedPaths.has(p)));
+      setUnsavedPaths((prev) => prev.filter((p) => !removedPaths.has(p)));
+      setSessionTouchedPaths((prev) => prev.filter((p) => !removedPaths.has(p)));
+      removedPaths.forEach((p) => {
+        delete lastCloudContentRef.current[p];
+      });
+      setLiveDiffsByPath((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        removedPaths.forEach((p) => {
+          if (p in next) {
+            delete next[p];
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+      if (activeFilePath && removedPaths.has(activeFilePath)) {
+        const remaining = nextFiles.filter((f) => !f.isBinary);
+        setActiveFilePath(remaining[0]?.path || nextFiles[0]?.path || null);
+      }
+      if (previewEntryPath && removedPaths.has(previewEntryPath)) {
+        setPreviewEntryPath(pickInitialEntryPath(nextFiles));
+      }
+    }
+    if (activeCollabId && user) {
+      if (removedPaths.size > 0) {
+        deleteWorkspaceFilesInCloud({
+          workspaceId: activeCollabId,
+          paths: Array.from(removedPaths),
+        }).catch(() => {});
+      }
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        folders: nextFolders,
+      }).catch(() => {});
+    }
+    onNotify(`Removed folder ${folderPath}/`);
+  };
+
+  const handleUpdateActiveFileContent = (nextContent: string) => {
+    if (!activeFilePath || isCollabReadOnly) return;
+    const targetPath = activeFilePath;
+    const prevLocalText = files.find((f) => f.path === targetPath)?.content ?? '';
+    lastLocalTypedAtRef.current[targetPath] = Date.now();
+    lastCloudContentRef.current[targetPath] = nextContent;
+    setLiveDiffsByPath((prev) => {
+      const existing = prev[targetPath];
+      if (!existing) return prev;
+      const remapped = remapDiffHighlightsOnLocalEdit({
+        prevState: existing,
+        prevLocalText,
+        nextLocalText: nextContent,
+      });
+      const next = { ...prev };
+      if (remapped) {
+        next[targetPath] = remapped;
+      } else {
+        delete next[targetPath];
+      }
+      return next;
+    });
+    setFiles((prev) =>
+      prev.map((f) => (f.path === targetPath ? { ...f, content: nextContent } : f)),
+    );
+    setUnsavedPaths((prev) => (prev.includes(targetPath) ? prev : [...prev, targetPath]));
+    setSessionTouchedPaths((prev) =>
+      prev.includes(targetPath) ? prev : [...prev, targetPath],
+    );
+
+    if (activeCollabId && user) {
+      if (!isEditingLocalRef.current) {
+        isEditingLocalRef.current = true;
+        updateWorkspacePresence({
+          workspaceId: activeCollabId,
+          user,
+          activeFilePath: targetPath,
+          isEditing: true,
+        });
+      }
+      if (editingIdleTimerRef.current) {
+        window.clearTimeout(editingIdleTimerRef.current);
+      }
+      editingIdleTimerRef.current = window.setTimeout(() => {
+        isEditingLocalRef.current = false;
+        if (activeCollabId && user) {
+          updateWorkspacePresence({
+            workspaceId: activeCollabId,
+            user,
+            activeFilePath: targetPath,
+            isEditing: false,
+          });
+        }
+      }, 2500);
+
+      if (fileSyncTimersRef.current[targetPath]) {
+        window.clearTimeout(fileSyncTimersRef.current[targetPath]);
+      }
+      const existingFile = files.find((f) => f.path === targetPath);
+      const filePayload: WorkspaceFile = {
+        path: targetPath,
+        content: nextContent,
+        isBinary: Boolean(existingFile?.isBinary),
+        mimeType: existingFile?.mimeType,
+        dataUrl: existingFile?.dataUrl,
+      };
+      fileSyncTimersRef.current[targetPath] = window.setTimeout(() => {
+        delete fileSyncTimersRef.current[targetPath];
+        syncWorkspaceFileToCloud({
+          workspaceId: activeCollabId,
+          user,
+          file: filePayload,
+          existsInCloud: cloudFilePathsRef.current.has(targetPath),
+        })
+          .then((ok) => {
+            if (ok) {
+              cloudFilePathsRef.current.add(targetPath);
+              setUnsavedPaths((prev) => prev.filter((p) => p !== targetPath));
+            }
+          })
+          .catch(() => {});
+      }, 450);
+    }
+  };
+
+  const applyAccent = (hex: string) => {
+    if (isCollabReadOnly) return;
+    setAccentColor(hex);
+    const targetCssFile =
+      (activeFile && !activeFile.isBinary && /\.css$/i.test(activeFile.path)
+        ? activeFile
+        : files.find((f) => !f.isBinary && /\.css$/i.test(f.path))) || null;
+
+    if (!targetCssFile) {
+      const newCssPath = 'styles.css';
+      const cssBody = `:root {\n  --accent: ${hex};\n}\n`;
+      const createdCss: WorkspaceFile = { path: newCssPath, content: cssBody };
+      lastLocalTypedAtRef.current[newCssPath] = Date.now();
+      setFiles((prev) => [...prev, createdCss]);
+      setOpenTabs((prev) => (prev.includes(newCssPath) ? prev : [...prev, newCssPath]));
+      if (activeCollabId && user) {
+        syncWorkspaceFileToCloud({
+          workspaceId: activeCollabId,
+          user,
+          file: createdCss,
+          existsInCloud: cloudFilePathsRef.current.has(newCssPath),
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const current = targetCssFile.content;
+    let updated = current;
+    if (!current.trim()) {
+      updated = `:root {\n  --accent: ${hex};\n}\n`;
+    } else if (/--accent:\s*#[0-9a-fA-F]{3,8}/.test(current)) {
+      updated = current.replace(/(--accent:\s*)#[0-9a-fA-F]{3,8}/g, `$1${hex}`);
+    } else if (/#1d4ed8/i.test(current)) {
+      updated = current.replace(/#1d4ed8/gi, hex);
+    } else {
+      updated = `${current}\n/* Workspace Accent */\n:root { --accent: ${hex}; }`;
+    }
+
+    lastLocalTypedAtRef.current[targetCssFile.path] = Date.now();
+    setFiles((prev) =>
+      prev.map((f) => (f.path === targetCssFile.path ? { ...f, content: updated } : f)),
+    );
+    if (activeCollabId && user) {
+      syncWorkspaceFileToCloud({
+        workspaceId: activeCollabId,
+        user,
+        file: { ...targetCssFile, content: updated },
+        existsInCloud: cloudFilePathsRef.current.has(targetCssFile.path),
+      }).catch(() => {});
+    }
+  };
+
+  const handleImportGitHub = async (repoTarget?: string) => {
+    const target = (repoTarget ?? importRepoTarget).trim();
+    if (!target) {
+      setImportError('Enter owner/repo or pick a repository.');
+      return;
+    }
+    setImportError(null);
+    setImportingRepo(true);
+    try {
+      const res = await importFromGitHubRepo(target);
+      const cleanTitle = res.repoName.replace(/[-_]+/g, ' ');
+      const importedFiles: WorkspaceFile[] =
+        res.files && res.files.length > 0
+          ? res.files.map((f) => ({ path: f.path, content: f.content, isBinary: false }))
+          : [
+              { path: 'index.html', content: res.htmlCode },
+              ...(res.cssCode.trim() ? [{ path: 'styles.css', content: res.cssCode }] : []),
+              ...(res.jsCode.trim() ? [{ path: 'script.js', content: res.jsCode }] : []),
+            ];
+
+      loadWorkspaceFiles(importedFiles, cleanTitle, `GitHub · ${res.repoName}`, false);
+      setImportModalOpen(false);
+      onNotify(`Imported ${importedFiles.length} files from ${target}`);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Unable to import repository.');
+    } finally {
+      setImportingRepo(false);
+    }
+  };
+
+  const openGitHubSetup = () => {
+    if (!hasFiles) {
+      onNotify('Upload files, a folder, or add code before setting up GitHub.');
+      return;
+    }
+    setSyncError(null);
+    setSyncResult(null);
+    setNewRepoName(slugify(siteTitle));
+    setCommitMessage(`Deploy ${siteTitle || 'site'} from Draftline Workspace`);
+    if (githubRepos.length > 0 && !selectedRepo) {
+      setSelectedRepo(githubRepos[0].fullName);
+      setSyncBranch(githubRepos[0].defaultBranch || 'main');
+    }
+    setGithubSetupOpen(true);
+  };
+
+  const handleSyncGitHub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSyncError(null);
+    setSyncResult(null);
+    setSyncingGitHub(true);
+    try {
+      const res = await syncProjectToGitHub({
+        mode: syncMode,
+        repoFullName: syncMode === 'existing' ? selectedRepo.trim() : undefined,
+        newRepoName: syncMode === 'new' ? newRepoName.trim() : undefined,
+        isPrivate: syncPrivate,
+        branch: syncBranch.trim() || 'main',
+        targetDir: syncFolder.trim() || undefined,
+        commitMessage: commitMessage.trim() || undefined,
+        includeHostingConfigs,
+        enableGitHubPages,
+        title: siteTitle.trim() || 'Workspace Site',
+        htmlCode: derivedCode.htmlCode,
+        cssCode: derivedCode.cssCode,
+        jsCode: derivedCode.jsCode,
+        files: files
+          .filter((f) => !f.isBinary)
+          .map((f) => ({ path: f.path, content: f.content })),
+      });
+      setSyncResult(res);
+      onNotify(
+        res.pagesUrl
+          ? `Pushed to ${res.repoFullName} and enabled GitHub Pages`
+          : `Pushed to ${res.repoFullName} (${res.shortSha})`,
+      );
+      if (syncMode === 'new') {
+        onRefreshGitHubRepos().catch(() => undefined);
+      }
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'GitHub setup failed.');
+    } finally {
+      setSyncingGitHub(false);
+    }
+  };
+
+  const openDeployFor = (target: DeployProvider) => {
+    if (!hasFiles) {
+      onNotify('Upload files, a folder, or add code before deploying.');
+      return;
+    }
+    setDeployProvider(target);
+    setDeployOpen(true);
+  };
+
+  const isHostConnected = (id: DeployProvider): boolean => {
+    if (!deployStatus) return false;
+    if (id === 'netlify') return deployStatus.netlify.connected;
+    if (id === 'vercel') return deployStatus.vercel?.connected;
+    if (id === 'cloudflare') return deployStatus.cloudflare.connected;
+    if (id === 'firebase') return deployStatus.firebase.connected;
+    return Boolean(deployStatus.hostinger?.connected);
+  };
+
+  const openPublishModal = (tab: 'site' | 'hosting' = 'site') => {
+    if (!hasFiles) {
+      onNotify('Create or upload at least one file before publishing.');
+      return;
+    }
+    const cleanTitle = siteTitle.trim() || 'Workspace Site';
+    const prepared = buildPublishableSitePayload(files, cleanTitle);
+    setPubTitle(cleanTitle);
+    setPubSummary((prev) => {
+      if (prev.trim().length >= 10) return prev;
+      if (siteDescription.trim().length >= 10) return siteDescription.trim().slice(0, 320);
+      if (siteDescription.trim().length > 0) {
+        return `${siteDescription.trim()} — ${cleanTitle}`.slice(0, 320);
+      }
+      return `${cleanTitle} — built in Draftline Workspace with ${files.length} ${
+        files.length === 1 ? 'file' : 'files'
+      }.`.slice(0, 320);
+    });
+    setPubStackLabel(prepared.stackLabel);
+    setPublishError(null);
+    setPublishSuccessTitle(null);
+    setPublishTab(tab);
+    setPublishModalOpen(true);
+  };
+
+  const handleDirectPublishSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasFiles) {
+      setPublishError('Create or upload at least one file before publishing.');
+      return;
+    }
+    if (!user) {
+      setPublishError('Sign in with Google first to publish to the site.');
+      return;
+    }
+    const cleanTitle = pubTitle.trim();
+    const cleanSummary = pubSummary.trim();
+    if (cleanTitle.length < 2 || cleanTitle.length > 100) {
+      setPublishError('Project title must be between 2 and 100 characters.');
+      return;
+    }
+    if (cleanSummary.length < 10 || cleanSummary.length > 320) {
+      setPublishError('Short description must be between 10 and 320 characters.');
+      return;
+    }
+    const numericPrice = Number(pubPriceDollars);
+    if (Number.isNaN(numericPrice) || numericPrice < 0 || numericPrice > 1000) {
+      setPublishError('Price must be between $0 (Free) and $1,000.');
+      return;
+    }
+    const prepared = buildPublishableSitePayload(files, cleanTitle);
+    if (!onPublishToSite) {
+      setPublishModalOpen(false);
+      onSaveToCatalog({
+        title: cleanTitle,
+        htmlCode: prepared.htmlCode,
+        cssCode: prepared.cssCode,
+        jsCode: prepared.jsCode,
+      });
+      return;
+    }
+
+    setPublishError(null);
+    setPublishingToSite(true);
+    try {
+      await onPublishToSite({
+        title: cleanTitle,
+        summary: cleanSummary,
+        category: pubCategory,
+        priceCents: Math.round(numericPrice * 100),
+        stackLabel: (pubStackLabel.trim() || prepared.stackLabel).slice(0, 40),
+        licenseType: pubLicense,
+        htmlCode: prepared.htmlCode,
+        cssCode: prepared.cssCode,
+        jsCode: prepared.jsCode,
+      });
+      setSiteTitle(cleanTitle);
+      setUnsavedPaths([]);
+      setPublishSuccessTitle(cleanTitle);
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : 'Unable to publish project.');
+    } finally {
+      setPublishingToSite(false);
+    }
+  };
+
+  const viewportWidthClass =
+    viewport === 'desktop'
+      ? 'w-full'
+      : viewport === 'tablet'
+        ? 'w-[768px] max-w-full'
+        : 'w-[375px] max-w-full';
+
+  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.type === 'dir') {
+        const isCollapsed = Boolean(collapsedDirs[node.path]) && !explorerFilter.trim();
+        return (
+          <div key={`dir-${node.path}`}>
+            <div className="group/dir flex items-center justify-between rounded-md hover:bg-zinc-200/50 dark:hover:bg-zinc-900 pr-1 transition-colors">
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedDirs((prev) => ({ ...prev, [node.path]: !prev[node.path] }))
+                }
+                style={{ paddingLeft: `${8 + depth * 12}px` }}
+                className="flex-1 min-w-0 py-1 text-left text-xs flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 cursor-pointer"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                )}
+                {isCollapsed ? (
+                  <Folder className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
+                ) : (
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
+                )}
+                <span className="truncate font-medium">{node.name}</span>
+              </button>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                    setCreatingFolder(false);
+                    setCreatingFile(true);
+                    setNewFilename(`${node.path}/`);
+                  }}
+                  title={`New file inside ${node.path}`}
+                  aria-label={`New file inside ${node.name}`}
+                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                >
+                  <FilePlus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                    setCreatingFile(false);
+                    setCreatingFolder(true);
+                    setNewFolderName(`${node.path}/`);
+                  }}
+                  title={`New subfolder inside ${node.path}`}
+                  aria-label={`New subfolder inside ${node.name}`}
+                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                    setAddFilesTargetDir(node.path);
+                    addFilesInputRef.current?.click();
+                  }}
+                  title={`Add files into ${node.path}`}
+                  aria-label={`Add files into ${node.name}`}
+                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                >
+                  <Upload className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    const count = await downloadFolderAsZip({
+                      folderPath: node.path,
+                      files,
+                      folders: customFolders,
+                    });
+                    onNotify(`Exported ${node.name}.zip (${count} ${count === 1 ? 'file' : 'files'})`);
+                  }}
+                  title={`Export folder ${node.name} as .zip`}
+                  aria-label={`Export folder ${node.name} as zip`}
+                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-blue-700 dark:hover:text-blue-400 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                >
+                  <FolderArchive className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteFolder(node.path, e)}
+                  title={`Delete folder ${node.name}`}
+                  aria-label={`Delete folder ${node.name}`}
+                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-950/60 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+            {!isCollapsed && (
+              <div className="ml-3 pl-1 border-l border-zinc-200/70 dark:border-zinc-800/70">
+                {renderTreeNodes(node.children, depth + 1)}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const isActive = activeFilePath === node.path && viewMode !== 'preview';
+      const isUnsaved = unsavedPaths.includes(node.path);
+      const extBadge = getFileExtensionBadge(node.name);
+      if (renamingPath === node.path) {
+        return (
+          <form
+            key={`rename-${node.path}`}
+            onSubmit={handleConfirmRename}
+            style={{ paddingLeft: `${8 + depth * 12 + 8}px` }}
+            className="pr-1 py-0.5 flex items-center gap-1"
+          >
+            <input
+              type="text"
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onBlur={() => setRenamingPath(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setRenamingPath(null);
+              }}
+              className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-blue-600 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none"
+            />
+          </form>
+        );
+      }
+
+      return (
+        <div
+          key={`file-${node.path}`}
+          style={{ paddingLeft: `${8 + depth * 12 + 12}px` }}
+          title={node.path}
+          onClick={() => handleOpenFile(node.path)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleOpenFile(node.path);
+            }
+          }}
+          className={`group w-full pr-1.5 py-1.5 text-left text-xs font-mono rounded-md flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
+            isActive
+              ? 'bg-zinc-200/75 dark:bg-zinc-800/90 text-zinc-950 dark:text-zinc-50 font-medium'
+              : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/40 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <LanguageFileIcon language={node.name} className="w-4 h-4 shrink-0" />
+            <span className="truncate">{node.name}</span>
+            {isUnsaved && (
+              <span
+                title="Unsaved changes"
+                aria-label="Unsaved changes"
+                className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+              />
+            )}
+            {otherOnlinePresence
+              .filter((p) => p.activeFilePath === node.path)
+              .slice(0, 2)
+              .map((p) => (
+                <span
+                  key={`tree-presence-${p.userId}`}
+                  title={`${p.displayName} is ${p.isEditing ? 'editing' : 'viewing'} ${node.name}`}
+                  style={{ backgroundColor: p.color }}
+                  className="w-2 h-2 rounded-full shrink-0 ring-1 ring-white dark:ring-zinc-950"
+                />
+              ))}
+          </span>
+          <span className="flex items-center gap-1 shrink-0">
+            {(() => {
+              const fileDiff = summarizeFileLiveDiff(liveDiffsByPath[node.path]);
+              if (fileDiff.totalLinesHighlighted === 0 && fileDiff.deletedLineCount === 0) {
+                return null;
+              }
+              const primaryColor = fileDiff.authors[0]?.color || '#2563eb';
+              const authorList = fileDiff.authors.map((a) => a.name).join(', ');
+              return (
+                <span
+                  title={`Live changes by ${authorList || 'collaborator'}: +${fileDiff.addedCount} ~${fileDiff.modifiedCount} -${fileDiff.deletedLineCount}`}
+                  className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums shrink-0 group-hover:hidden"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-xs shrink-0"
+                    style={{ backgroundColor: primaryColor }}
+                  />
+                  {fileDiff.addedCount > 0 && (
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      +{fileDiff.addedCount}
+                    </span>
+                  )}
+                  {fileDiff.modifiedCount > 0 && (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      ~{fileDiff.modifiedCount}
+                    </span>
+                  )}
+                  {fileDiff.deletedLineCount > 0 && (
+                    <span className="text-rose-600 dark:text-rose-400">
+                      -{fileDiff.deletedLineCount}
+                    </span>
+                  )}
+                </span>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={async (e) => {
+                e.stopPropagation();
+                if (!node.file) return;
+                await downloadSingleFileAsZip(node.file);
+                onNotify(`Exported ${node.name}.zip`);
+              }}
+              aria-label={`Export ${node.name} as zip`}
+              title="Export file as .zip"
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-blue-700 dark:hover:text-blue-400 transition-opacity cursor-pointer"
+            >
+              <FolderArchive className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => handleStartRename(node.path, e)}
+              aria-label={`Rename ${node.name}`}
+              title="Rename file"
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-opacity cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => handleDeleteFile(node.path, e)}
+              aria-label={`Delete ${node.name}`}
+              title="Delete file"
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-950/60 text-zinc-500 hover:text-red-600 transition-opacity cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+            {extBadge && (
+              <span className="group-hover:hidden text-[10px] font-sans font-normal text-zinc-400 dark:text-zinc-500">
+                {extBadge}
+              </span>
+            )}
+          </span>
+        </div>
+      );
+    });
+
+  return (
+    <section
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDragging(false);
+        }
+      }}
+      onDrop={handleDrop}
+      className="relative w-full flex flex-col min-h-screen lg:h-dvh lg:overflow-hidden bg-white dark:bg-zinc-950"
+    >
+      {/* Drag Overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-6 pointer-events-none">
+          <div className="max-w-md w-full p-8 bg-white dark:bg-zinc-900 border-2 border-dashed border-blue-600 rounded-xl text-center space-y-2 shadow-xl">
+            <Upload className="w-7 h-7 text-blue-600 mx-auto" />
+            <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+              Drop files or .zip archive
+            </h3>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Loads your original files and folder layout directly into Workspace.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Hidden File & Folder Inputs */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        onChange={(e) => {
+          if (e.target.files) processUploadedFiles(e.target.files, true);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={addFilesInputRef}
+        type="file"
+        multiple
+        onChange={(e) => {
+          if (e.target.files) processUploadedFiles(e.target.files, true, addFilesTargetDir);
+          setAddFilesTargetDir('');
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={addFolderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          if (e.target.files) processUploadedFiles(e.target.files, true, addFilesTargetDir);
+          setAddFilesTargetDir('');
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          if (e.target.files) processUploadedFiles(e.target.files, false);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        onChange={(e) => {
+          if (e.target.files) processUploadedFiles(e.target.files, false);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={newProjFilesInputRef}
+        type="file"
+        multiple
+        onChange={(e) => {
+          handleUploadFromNewProjectModal(e.target.files);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={newProjFolderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          handleUploadFromNewProjectModal(e.target.files);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={newProjZipInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        onChange={(e) => {
+          handleUploadFromNewProjectModal(e.target.files);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
+      {/* Studio Top Bar */}
+      <div className="h-12 px-4 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-950 flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {onBackToProjects && (
+            <>
+              <button
+                type="button"
+                onClick={() => guardUnsavedAction({ kind: 'back_to_projects' })}
+                title="Back to Projects"
+                className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Projects</span>
+              </button>
+              <span className="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+            </>
+          )}
+
+          {/* Unified Project Title & Actions Menu */}
+          <div ref={projectMenuRef} className="relative flex items-center gap-0.5 min-w-0">
+            <input
+              type="text"
+              value={siteTitle}
+              readOnly={Boolean(activeCollabId && !isCollabOwner)}
+              onChange={(e) => setSiteTitle(e.target.value)}
+              onBlur={() => {
+                if (activeCollabId && user && isCollabOwner) {
+                  syncWorkspaceMetadataToCloud({
+                    workspaceId: activeCollabId,
+                    user,
+                    isOwner: true,
+                    title: siteTitle,
+                  }).catch(() => {});
+                }
+              }}
+              placeholder="Untitled Site"
+              aria-label="Workspace project title"
+              className="px-1.5 py-1 text-sm font-semibold tracking-tight bg-transparent text-zinc-950 dark:text-zinc-100 rounded-md hover:bg-zinc-100/80 dark:hover:bg-zinc-900 focus:bg-zinc-100 dark:focus:bg-zinc-900 focus:outline-none min-w-[90px] max-w-[180px] truncate transition-colors"
+            />
+            {activeCollabId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCollabModalTab('share');
+                  setCollabModalOpen(true);
+                }}
+                title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded cursor-pointer shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeleteActive(false);
+                setProjectMenuOpen((v) => !v);
+              }}
+              title="Project options & saved projects"
+              aria-label="Project options"
+              className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors shrink-0 cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+
+            {projectMenuOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-72 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-1.5 z-50">
+                <button
+                  type="button"
+                  onClick={() => openNewProjectModal('fresh')}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <Plus className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span>New Project</span>
+                  </span>
+                  <span className="text-[10px] text-zinc-400">Fresh or upload</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveProject}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <Save className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span>{activeCollabId ? 'Sync Shared Room' : 'Save Project'}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400">Ctrl/Cmd+S</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hasLocalProject =
+                      hasTreeEntries || Boolean(activeProjectId) || sourceOrigin === 'New Project';
+                    setProjectMenuOpen(false);
+                    setCollabModalTab(activeCollabId || hasLocalProject ? 'share' : 'join');
+                    setCollabModalOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    {activeCollabId ? (
+                      <>
+                        <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>Collaborators &amp; Access</span>
+                      </>
+                    ) : hasTreeEntries || Boolean(activeProjectId) || sourceOrigin === 'New Project' ? (
+                      <>
+                        <UserPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>Add Collaboration</span>
+                      </>
+                    ) : (
+                      <>
+                        <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>Join with Code</span>
+                      </>
+                    )}
+                  </span>
+                  {collabRefs.length > 0 && (
+                    <span className="text-[10px] font-mono text-zinc-400">{collabRefs.length}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasTreeEntries && siteTitle.trim() === 'Untitled Site' && !activeProjectId}
+                  onClick={() => guardUnsavedAction({ kind: 'close_project' })}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <X className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span>Close Project</span>
+                  </span>
+                  <span className="text-[10px] text-zinc-400">Clear view</span>
+                </button>
+
+                {!confirmDeleteActive ? (
+                  <button
+                    type="button"
+                    disabled={!hasTreeEntries && !activeProjectId && siteTitle.trim() === 'Untitled Site'}
+                    onClick={() => setConfirmDeleteActive(true)}
+                    className="w-full px-3.5 py-2 text-left text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="font-medium">Delete Project</span>
+                  </button>
+                ) : (
+                  <div className="px-3.5 py-2 bg-red-50 dark:bg-red-950/40 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-red-700 dark:text-red-300 truncate">
+                      Delete current project?
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProject()}
+                        className="px-2 py-1 text-[11px] font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteActive(false)}
+                        className="px-2 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    setSnapshotsOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <History className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span>Checkpoints</span>
+                  </span>
+                  {snapshots.length > 0 && (
+                    <span className="text-[10px] font-mono text-zinc-400">{snapshots.length}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <span className="font-medium">Starter Templates</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <GitHubLogo className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
+                  <span className="font-medium">Import GitHub Repo</span>
+                </button>
+
+                {collabRefs.length > 0 && (
+                  <>
+                    <div className="my-1.5 border-t border-zinc-200 dark:border-zinc-800" />
+                    <div className="px-3.5 py-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                      Shared Rooms
+                    </div>
+                    <div className="max-h-36 overflow-y-auto">
+                      {collabRefs.map((ref) => {
+                        const isActiveRoom = ref.workspaceId === activeCollabId;
+                        return (
+                          <button
+                            key={ref.workspaceId}
+                            type="button"
+                            onClick={() => {
+                              setProjectMenuOpen(false);
+                              handleJoinCollabRoom(ref.workspaceId, null).catch(() => {});
+                            }}
+                            className={`w-full px-3.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer ${
+                              isActiveRoom ? 'bg-zinc-100/80 dark:bg-zinc-800/70' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                                {ref.title}
+                              </div>
+                              <div className="text-[10px] font-mono text-zinc-400 truncate">
+                                {ref.role} · {ref.ownerName}
+                                {isActiveRoom ? ' · live' : ''}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {mergedSavedProjects.length > 0 && (
+                  <>
+                    <div className="my-1.5 border-t border-zinc-200 dark:border-zinc-800" />
+                    <div className="px-3.5 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                      <span>Saved Projects</span>
+                      {user && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+                          <Cloud className="w-3 h-3" />
+                          <span>Firebase</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="max-h-48 overflow-y-auto">
+                      {mergedSavedProjects.map((proj) => {
+                        const isActiveProj = proj.id === activeProjectId && !activeCollabId;
+                        const isLoadingThis = loadingCloudProjectId === proj.id;
+                        return (
+                          <div
+                            key={proj.id}
+                            className={`px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                              isActiveProj ? 'bg-zinc-100/80 dark:bg-zinc-800/70' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={isLoadingThis}
+                              onClick={() =>
+                                guardUnsavedAction({ kind: 'open_saved', project: proj })
+                              }
+                              className="flex-1 min-w-0 text-left cursor-pointer disabled:opacity-60"
+                            >
+                              <div className="font-medium text-zinc-800 dark:text-zinc-200 truncate flex items-center gap-1.5">
+                                <span className="truncate">{proj.siteTitle}</span>
+                                {proj.isCloudSaved && (
+                                  <Cloud
+                                    className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                    aria-label="Stored in Firebase"
+                                  />
+                                )}
+                              </div>
+                              <div className="text-[10px] font-mono text-zinc-400 truncate">
+                                {isLoadingThis
+                                  ? 'Loading from Firebase...'
+                                  : `${proj.fileCount} ${proj.fileCount === 1 ? 'file' : 'files'}`}
+                                {isActiveProj ? ' · active' : ''}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteProject(proj.id);
+                              }}
+                              title={`Delete ${proj.siteTitle}`}
+                              aria-label={`Delete ${proj.siteTitle}`}
+                              className="p-1 text-zinc-400 hover:text-red-600 rounded hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Centered View Mode Switcher */}
+        <div className="flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 rounded-lg justify-self-center">
+          <button
+            type="button"
+            onClick={() => setViewMode('preview')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              viewMode === 'preview'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Preview</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('code')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              viewMode === 'code'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span>Code</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('split')}
+            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              viewMode === 'split'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+            }`}
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+            <span>Split</span>
+          </button>
+        </div>
+
+        {/* Right Primary Actions */}
+        <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
+          {otherOnlinePresence.length > 0 && (
+            <div className="hidden xl:flex items-center -space-x-1.5 mr-1">
+              {otherOnlinePresence.slice(0, 3).map((p) => (
+                <button
+                  key={`top-presence-${p.userId}`}
+                  type="button"
+                  onClick={() => {
+                    setCollabModalTab('share');
+                    setCollabModalOpen(true);
+                  }}
+                  title={`${p.displayName} (${p.activeFilePath || 'online'})`}
+                  style={{ backgroundColor: p.color }}
+                  className="w-6 h-6 rounded-full text-white text-[10px] font-semibold flex items-center justify-center ring-2 ring-white dark:ring-zinc-950 cursor-pointer"
+                >
+                  {p.displayName.charAt(0).toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeCollabId && liveDiffTotals.filesChanged > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setCollabModalTab('changes');
+                setCollabModalOpen(true);
+              }}
+              title="Review live changes made by collaborators"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-900/70 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileDiff className="w-3.5 h-3.5 shrink-0" />
+              <span>Changes</span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {liveDiffTotals.filesChanged}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setCollabModalTab('share');
+              setCollabModalOpen(true);
+            }}
+            title={
+              activeCollabId
+                ? 'Collaboration Code, Requests & Team Access'
+                : 'Add Collaboration to this project'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              pendingJoinRequestsCount > 0
+                ? 'text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                : activeCollabId
+                  ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900'
+            }`}
+          >
+            {activeCollabId ? (
+              <Users className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {activeCollabId
+                ? pendingJoinRequestsCount > 0
+                  ? `${pendingJoinRequestsCount} ${pendingJoinRequestsCount === 1 ? 'Request' : 'Requests'}`
+                  : collabWorkspace?.inviteCode
+                    ? `Code: ${formatCollabCodeDisplay(collabWorkspace.inviteCode)}`
+                    : `Collaborators${collabMembers.length > 0 ? ` · ${collabMembers.length}` : ''}`
+                : pendingOutgoingRequest?.status === 'pending'
+                  ? 'Waiting Approval...'
+                  : 'Add Collaboration'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveProject}
+            title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5 text-zinc-400" />
+            <span>{activeCollabId ? 'Sync' : 'Save'}</span>
+            {unsavedPaths.length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+            )}
+          </button>
+
+          {/* Export .zip Menu */}
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Export</span>
+              <ChevronDown className="w-3 h-3 text-zinc-400" />
+            </button>
+
+            {exportMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-68 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-40">
+                <div className="px-3.5 pb-2 mb-1.5 border-b border-zinc-200 dark:border-zinc-800">
+                  <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                    Custom Domain (CNAME + SEO)
+                  </label>
+                  <input
+                    type="text"
+                    value={customDomain}
+                    onChange={(e) => setCustomDomain(e.target.value)}
+                    placeholder="yourdomain.com (optional)"
+                    className="w-full px-2 py-1 text-xs font-mono bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setExportMenuOpen(false);
+                    if (!hasTreeEntries) {
+                      onNotify('Create or upload a file or folder before exporting.');
+                      return;
+                    }
+                    await downloadCleanWorkspaceZip({
+                      zipFileName: `${workspaceProject.slug}-files`,
+                      files,
+                      folders: customFolders,
+                    });
+                    onNotify(
+                      `Exported ${workspaceProject.slug}-files.zip (${files.length} ${files.length === 1 ? 'file' : 'files'})`,
+                    );
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FolderArchive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <div>
+                    <div className="font-medium">All Files &amp; Folders (.zip)</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Clean project archive without config extras
+                    </div>
+                  </div>
+                </button>
+                {sessionTouchedPaths.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setExportMenuOpen(false);
+                      const touchedFiles = files.filter((f) => sessionTouchedPaths.includes(f.path));
+                      if (touchedFiles.length === 0 && customFolders.length === 0) {
+                        onNotify('No edited or created files to export yet.');
+                        return;
+                      }
+                      await downloadCleanWorkspaceZip({
+                        zipFileName: `${workspaceProject.slug}-edited`,
+                        files: touchedFiles,
+                        folders: customFolders,
+                      });
+                      onNotify(
+                        `Exported ${workspaceProject.slug}-edited.zip (${touchedFiles.length} ${touchedFiles.length === 1 ? 'file' : 'files'})`,
+                      );
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FilePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div>
+                      <div className="font-medium">Edited &amp; Created Files (.zip)</div>
+                      <div className="text-[11px] text-zinc-400">
+                        Only your {sessionTouchedPaths.length} modified/new{' '}
+                        {sessionTouchedPaths.length === 1 ? 'file' : 'files'}
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {activeFile && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setExportMenuOpen(false);
+                      await downloadSingleFileAsZip(activeFile);
+                      const base = activeFile.path.split('/').pop() || activeFile.path;
+                      onNotify(`Exported ${base}.zip`);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <div>
+                      <div className="font-medium">
+                        Active File ({activeFile.path.split('/').pop()}) .zip
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Export currently open file as ZIP
+                      </div>
+                    </div>
+                  </button>
+                )}
+                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    if (!hasFiles) {
+                      onNotify('Upload files or create code before exporting.');
+                      return;
+                    }
+                    downloadProjectZip({
+                      title: workspaceProject.title,
+                      slug: workspaceProject.slug,
+                      authorName: 'Workspace',
+                      licenseType: 'Personal Use',
+                      htmlCode: derivedCode.htmlCode,
+                      cssCode: derivedCode.cssCode,
+                      jsCode: derivedCode.jsCode,
+                      files,
+                      folders: customFolders,
+                      isModified: sessionTouchedPaths.length > 0,
+                      includeHostingConfigs: true,
+                      customDomain,
+                    });
+                    onNotify(
+                      customDomain.trim()
+                        ? `Downloaded ${workspaceProject.slug}.zip with hosting & SEO files.`
+                        : `Downloaded ${workspaceProject.slug}.zip with all files & host configs.`,
+                    );
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <div>
+                    <div className="font-medium">Full Hosting Bundle (.zip)</div>
+                    <div className="text-[11px] text-zinc-400">
+                      All files + 5 host configs{customDomain.trim() ? ' + SEO' : ''}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    if (!hasFiles) {
+                      onNotify('Upload files or create code before exporting.');
+                      return;
+                    }
+                    downloadHostingerZip({
+                      slug: workspaceProject.slug,
+                      htmlCode: derivedCode.htmlCode,
+                      cssCode: derivedCode.cssCode,
+                      jsCode: derivedCode.jsCode,
+                      files,
+                      folders: customFolders,
+                      customDomain,
+                    });
+                    onNotify(`Downloaded ${workspaceProject.slug}-hostinger-public_html.zip`);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FolderArchive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <div>
+                    <div className="font-medium">Hostinger public_html ZIP</div>
+                    <div className="text-[11px] text-zinc-400">Ready for File Manager</div>
+                  </div>
+                </button>
+                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    openPublishModal('site');
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <div>
+                    <div className="font-medium">Publish Directly to Site</div>
+                    <div className="text-[11px] text-zinc-400">Upload straight to Draftline catalog</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openPublishModal('site')}
+            title="Publish to site or deploy live (Cmd/Ctrl + Enter to Deploy)"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-1"
+          >
+            <span>Publish</span>
+          </button>
+
+          {user ? (
+            <div ref={accountMenuRef} className="relative ml-1">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                title={`Signed in as ${user.email || user.displayName || 'Google User'}`}
+                className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span className="w-5 h-5 rounded bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                </span>
+                <span className="hidden md:inline max-w-[96px] truncate">
+                  {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Account'}
+                </span>
+                <ChevronDown className="w-3 h-3 text-zinc-400" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-50">
+                  <div className="px-3.5 py-2 border-b border-zinc-200 dark:border-zinc-800 space-y-0.5">
+                    <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
+                      {user.displayName || 'Google Account'}
+                    </div>
+                    {user.email && (
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                        {user.email}
+                      </div>
+                    )}
+                    <div className="pt-1 flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      <Cloud className="w-3.5 h-3.5 shrink-0" />
+                      <span>Work synced to Firebase</span>
+                    </div>
+                  </div>
+                  {onToggleLibrary && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onToggleLibrary();
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      <span>My Library</span>
+                    </button>
+                  )}
+                  {onSignOut && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setAccountMenuOpen(false);
+                        await onSignOut();
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sign Out</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            onSignIn && (
+              <button
+                type="button"
+                onClick={onSignIn}
+                title="Sign in with Google to save your work to Firebase"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-1"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>Google Sign In</span>
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {/* Collaboration Status Banners (Invite Sign-In / Joining / Read-Only) */}
+      {collabWorkspaceId && !user && (
+        <div className="px-4 py-2 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200/80 dark:border-blue-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-blue-900 dark:text-blue-200">
+            <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>You&rsquo;ve been invited to collaborate live on this workspace. Sign in with Google to join.</span>
+          </div>
+          {onSignIn && (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="px-3 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer shrink-0"
+            >
+              Sign In &amp; Join
+            </button>
+          )}
+        </div>
+      )}
+      {joiningCollab && (
+        <div className="px-4 py-1.5 bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-300 shrink-0">
+          Connecting to shared workspace room...
+        </div>
+      )}
+      {collabErrorBanner && (
+        <div className="px-4 py-2 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300 shrink-0">
+          <span>{collabErrorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setCollabErrorBanner(null)}
+            className="text-red-500 hover:text-red-800 dark:hover:text-red-200 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {isCollabReadOnly && (
+        <div className="px-4 py-1.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200/80 dark:border-amber-900/60 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300 shrink-0">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>View-only access — edits are locked unless the workspace owner grants Editor permissions.</span>
+        </div>
+      )}
+
+      {/* Main Studio Body: Explorer | Editor | Preview */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+        {/* Left Explorer Sidebar */}
+        <aside className="w-full lg:w-[248px] shrink-0 bg-zinc-50/70 dark:bg-zinc-950 border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0">
+          <div className="flex-1 min-h-0 flex flex-col px-3 pt-3.5 pb-2">
+            <div className="px-1.5 pb-2 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                  Explorer
+                </span>
+                {hasFiles && (
+                  <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                    {files.length}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-0.5">
+                {hasFiles && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickOpenQuery('');
+                      setQuickOpenIndex(0);
+                      setQuickOpenVisible(true);
+                    }}
+                    title="Quick Open (Ctrl/Cmd + P)"
+                    aria-label="Quick open file"
+                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {!isCollabReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFolder(false);
+                        setCreatingFile((v) => !v);
+                        setNewFilename('');
+                      }}
+                      title="New file"
+                      aria-label="New file"
+                      className={`p-1 rounded cursor-pointer transition-colors ${
+                        creatingFile
+                          ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
+                          : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <FilePlus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFile(false);
+                        setCreatingFolder((v) => !v);
+                        setNewFolderName('');
+                      }}
+                      title="New folder"
+                      aria-label="New folder"
+                      className={`p-1 rounded cursor-pointer transition-colors ${
+                        creatingFolder
+                          ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
+                          : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddFilesTargetDir('');
+                        addFilesInputRef.current?.click();
+                      }}
+                      title="Upload files"
+                      aria-label="Upload files"
+                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                    </button>
+                    {hasTreeEntries && (
+                      <button
+                        type="button"
+                        onClick={handleResetWorkspace}
+                        title="Clear workspace"
+                        aria-label="Clear workspace"
+                        className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {creatingFile && (
+              <form onSubmit={handleCreateNewFile} className="px-1 pb-2 flex items-center gap-1 shrink-0">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFilename}
+                  onChange={(e) => setNewFilename(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setCreatingFile(false);
+                  }}
+                  placeholder="index.html or src/app.js"
+                  className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                >
+                  Add
+                </button>
+              </form>
+            )}
+
+            {creatingFolder && (
+              <form onSubmit={handleCreateNewFolder} className="px-1 pb-2 flex items-center gap-1 shrink-0">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setCreatingFolder(false);
+                  }}
+                  placeholder="components or src/ui"
+                  className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                >
+                  Create
+                </button>
+              </form>
+            )}
+
+            {hasTreeEntries ? (
+              <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+                {files.length > 6 && (
+                  <div className="px-1 relative shrink-0">
+                    <Search className="w-3 h-3 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={explorerFilter}
+                      onChange={(e) => setExplorerFilter(e.target.value)}
+                      placeholder="Filter files..."
+                      aria-label="Filter workspace files"
+                      className="w-full pl-7 pr-6 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    />
+                    {explorerFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setExplorerFilter('')}
+                        aria-label="Clear file filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+                  {fileTree.length > 0 ? (
+                    renderTreeNodes(fileTree)
+                  ) : (
+                    <div className="px-2 py-2 text-[11px] text-zinc-400">
+                      No matching files.
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="px-1.5 py-2 space-y-2.5">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Create a file or folder, or upload from your device.
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingFolder(false);
+                      setCreatingFile(true);
+                      setNewFilename('index.html');
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                  >
+                    <FilePlus className="w-3 h-3" />
+                    <span>New File</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingFile(false);
+                      setCreatingFolder(true);
+                      setNewFolderName('');
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>Folder</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Clear Sidebar Footer: Add to Current Project + New Project Button */}
+          <div className="px-3 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2.5 shrink-0 bg-zinc-50/90 dark:bg-zinc-950">
+            {hasTreeEntries && !isCollabReadOnly && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 px-0.5">
+                  Add to this project
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddFilesTargetDir('');
+                      addFilesInputRef.current?.click();
+                    }}
+                    className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                    title="Add files into the open project"
+                  >
+                    <FilePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>Add Files</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddFilesTargetDir('');
+                      addFolderInputRef.current?.click();
+                    }}
+                    className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                    title="Add a folder into the open project"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>Add Folder</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              className={
+                hasTreeEntries && !isCollabReadOnly
+                  ? 'pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 space-y-2'
+                  : 'space-y-2'
+              }
+            >
+              <button
+                type="button"
+                onClick={() => openNewProjectModal('fresh')}
+                className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                title="Create a fresh project or upload a folder, files, or .zip archive"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>New Project</span>
+              </button>
+
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <button
+                  type="button"
+                  onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>Templates</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <GitHubLogo className="w-3 h-3" />
+                  <span>Import GitHub</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* Center Pane: Code Editor (shown in Code or Split view) */}
+        {(viewMode === 'code' || viewMode === 'split') && (
+          <div
+            className={`flex-1 ${
+              viewMode === 'split'
+                ? 'lg:w-[48%] border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-zinc-800'
+                : 'w-full'
+            } min-h-[420px] lg:min-h-0 flex flex-col bg-white dark:bg-zinc-900`}
+          >
+            {activeFile ? (
+              <>
+                <div className="h-9 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950 flex items-stretch justify-between gap-2 shrink-0">
+                  <div className="flex items-stretch min-w-0 overflow-x-auto">
+                    {openTabs.map((tabPath) => {
+                      const base = tabPath.split('/').pop() || tabPath;
+                      const isTabActive = activeFilePath === tabPath;
+                      if (renamingTabPath === tabPath) {
+                        return (
+                          <form
+                            key={`tab-rename-${tabPath}`}
+                            onSubmit={handleConfirmTabRename}
+                            className="inline-flex items-center gap-1.5 px-3 border-r border-zinc-200/70 dark:border-zinc-800/70 bg-white dark:bg-zinc-900 shrink-0"
+                          >
+                            <LanguageFileIcon language={tabRenameValue || base} className="w-3.5 h-3.5 shrink-0" />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={tabRenameValue}
+                              onChange={(e) => setTabRenameValue(e.target.value)}
+                              onBlur={() => setRenamingTabPath(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') setRenamingTabPath(null);
+                              }}
+                              aria-label="Rename active file"
+                              className="w-28 px-1.5 py-0.5 text-xs font-mono bg-zinc-50 dark:bg-zinc-950 border border-blue-600 rounded text-zinc-950 dark:text-zinc-100 focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              onMouseDown={(e) => e.preventDefault()}
+                              className="px-2 py-0.5 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                            >
+                              OK
+                            </button>
+                          </form>
+                        );
+                      }
+                      return (
+                        <div
+                          key={tabPath}
+                          onClick={() => setActiveFilePath(tabPath)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (isCollabReadOnly) return;
+                            setRenamingTabPath(tabPath);
+                            setTabRenameValue(base);
+                          }}
+                          role="tab"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setActiveFilePath(tabPath);
+                            }
+                          }}
+                          title={isCollabReadOnly ? tabPath : `${tabPath} (double-click to rename)`}
+                          className={`group inline-flex items-center gap-2 px-3.5 text-xs font-mono border-r border-zinc-200/60 dark:border-zinc-800/70 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            isTabActive
+                              ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-50 font-medium shadow-[inset_0_2px_0_0_#2563eb]'
+                              : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100/70 dark:hover:bg-zinc-900/50'
+                          }`}
+                        >
+                          <LanguageFileIcon language={base} className="w-3.5 h-3.5 shrink-0" />
+                          <span>{base}</span>
+                          {(() => {
+                            const tabDiff = summarizeFileLiveDiff(liveDiffsByPath[tabPath]);
+                            if (
+                              tabDiff.totalLinesHighlighted === 0 &&
+                              tabDiff.deletedLineCount === 0
+                            ) {
+                              return null;
+                            }
+                            const primaryColor = tabDiff.authors[0]?.color || '#2563eb';
+                            return (
+                              <span
+                                title={`Collaborator live diff: +${tabDiff.addedCount} ~${tabDiff.modifiedCount} -${tabDiff.deletedLineCount}`}
+                                className="inline-flex items-center gap-1 text-[10px] tabular-nums shrink-0"
+                              >
+                                <span
+                                  className="w-1.5 h-1.5 rounded-xs shrink-0"
+                                  style={{ backgroundColor: primaryColor }}
+                                />
+                                {tabDiff.addedCount > 0 && (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    +{tabDiff.addedCount}
+                                  </span>
+                                )}
+                                {tabDiff.modifiedCount > 0 && (
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    ~{tabDiff.modifiedCount}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })()}
+                          {unsavedPaths.includes(tabPath) && (
+                            <span
+                              title="Unsaved changes"
+                              aria-label="Unsaved changes"
+                              className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                            />
+                          )}
+                          {isTabActive && !isCollabReadOnly && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRenamingTabPath(tabPath);
+                                setTabRenameValue(base);
+                              }}
+                              title="Rename file"
+                              aria-label={`Rename ${base}`}
+                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-opacity cursor-pointer"
+                            >
+                              <Pencil className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                          {openTabs.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleCloseTab(tabPath, e)}
+                              aria-label={`Close ${base}`}
+                              className="p-0.5 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 px-2.5 shrink-0">
+                    {otherOnlinePresence
+                      .filter((p) => p.activeFilePath === activeFile.path)
+                      .slice(0, 2)
+                      .map((p) => (
+                        <span
+                          key={`tab-presence-${p.userId}`}
+                          className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 rounded"
+                        >
+                          <span
+                            style={{ backgroundColor: p.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span>
+                            {p.displayName} {p.isEditing ? 'editing' : 'viewing'}
+                          </span>
+                        </span>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await downloadSingleFile(activeFile);
+                        const base = activeFile.path.split('/').pop() || activeFile.path;
+                        onNotify(`Downloaded ${base}`);
+                      }}
+                      title={`Download ${activeFile.path.split('/').pop()}`}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span className="hidden sm:inline">Download</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await downloadSingleFileAsZip(activeFile);
+                        const base = activeFile.path.split('/').pop() || activeFile.path;
+                        onNotify(`Exported ${base}.zip`);
+                      }}
+                      title={`Export ${activeFile.path.split('/').pop()} as .zip`}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <FolderArchive className="w-3 h-3" />
+                      <span>.zip</span>
+                    </button>
+                  </div>
+                </div>
+
+                {activeFile.isBinary ? (
+                  <div className="flex-1 flex items-center justify-center p-6 bg-zinc-50 dark:bg-zinc-950">
+                    <div className="max-w-md w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 text-center space-y-4">
+                      {activeFile.dataUrl ? (
+                        <img
+                          src={activeFile.dataUrl}
+                          alt={activeFile.path}
+                          className="max-h-64 mx-auto rounded border border-zinc-200 dark:border-zinc-800 object-contain"
+                        />
+                      ) : null}
+                      <div className="space-y-1">
+                        <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                          {activeFile.path}
+                        </div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Binary asset ({activeFile.mimeType || 'asset'}) · Automatically bundled on export
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <CodeEditor
+                    value={activeFile.content}
+                    onChange={handleUpdateActiveFileContent}
+                    fileName={activeFile.path}
+                    languageHint={languageFromFilePath(activeFile.path).language}
+                    placeholder={`Edit ${activeFile.path}...`}
+                    ariaLabel={`Edit ${activeFile.path}`}
+                    readOnly={isCollabReadOnly}
+                    liveDiff={liveDiffsByPath[activeFile.path]}
+                    onClearLiveDiff={() => {
+                      const pathToClear = activeFile.path;
+                      setLiveDiffsByPath((prev) => {
+                        if (!(pathToClear in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[pathToClear];
+                        return next;
+                      });
+                    }}
+                    focusLineRequest={
+                      focusLineRequest && focusLineRequest.path === activeFile.path
+                        ? { line: focusLineRequest.line, nonce: focusLineRequest.nonce }
+                        : null
+                    }
+                    className="flex-1 min-h-0"
+                    minHeightClass="min-h-0"
+                  />
+                )}
+              </>
+            ) : (
+              <div className="flex-1 flex items-center justify-center p-6 bg-zinc-50/50 dark:bg-zinc-950/50">
+                <div className="max-w-sm w-full text-center space-y-4">
+                  <div className="w-10 h-10 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center mx-auto">
+                    <Code2 className="w-5 h-5 text-zinc-600 dark:text-zinc-300" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                      No file selected
+                    </h3>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Upload your project folder, files, or a .ZIP archive, or create a new file to start editing.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => folderInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                    >
+                      <FolderUp className="w-3.5 h-3.5" />
+                      <span>Upload Folder</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddFilesTargetDir('');
+                        addFilesInputRef.current?.click();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Add Files</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFolder(false);
+                        setCreatingFile(true);
+                        setNewFilename('index.html');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    >
+                      <FilePlus className="w-3.5 h-3.5" />
+                      <span>New File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFile(false);
+                        setCreatingFolder(true);
+                        setNewFolderName('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>New Folder</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Right Pane: Framed Browser Preview (shown in Preview, Split, or Fullscreen) */}
+        {(viewMode === 'preview' || viewMode === 'split' || previewFullscreen) && (
+          <div
+            className={
+              previewFullscreen
+                ? 'fixed inset-0 z-50 flex flex-col bg-zinc-100 dark:bg-zinc-950'
+                : `flex-1 ${
+                    viewMode === 'split' ? 'lg:w-[52%]' : 'w-full'
+                  } min-h-[420px] lg:min-h-0 flex flex-col bg-zinc-100/90 dark:bg-zinc-950`
+            }
+          >
+            <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                {previewHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevPage = previewHistory[previewHistory.length - 1];
+                      setPreviewHistory((prev) => prev.slice(0, -1));
+                      setPreviewEntryPath(prevPage);
+                      setPreviewHash('');
+                    }}
+                    title="Back to previous page"
+                    aria-label="Back to previous page"
+                    className="p-1 rounded hover:bg-zinc-200/60 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[320px]">
+                  <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
+                  <span className="truncate">
+                    {Object.values(deployments)[0]?.liveUrl ||
+                      `preview.local/${workspaceProject.slug}${
+                        activePreviewPath && activePreviewPath.toLowerCase() !== 'index.html'
+                          ? `/${activePreviewPath}`
+                          : ''
+                      }`}
+                  </span>
+                </div>
+                {htmlPages.length > 1 && (
+                  <select
+                    value={activePreviewPath || ''}
+                    onChange={(e) => {
+                      const nextPath = e.target.value;
+                      if (nextPath && nextPath !== activePreviewPath) {
+                        setPreviewHistory((prev) =>
+                          activePreviewPath ? [...prev, activePreviewPath] : prev,
+                        );
+                        setPreviewEntryPath(nextPath);
+                        setPreviewHash('');
+                      }
+                    }}
+                    aria-label="Switch preview page"
+                    className="h-6 px-2 text-[11px] font-mono bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded cursor-pointer max-w-[160px] truncate"
+                  >
+                    {htmlPages.map((page) => (
+                      <option key={page.path} value={page.path}>
+                        /{page.path}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {isBundlingPreview && (
+                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 animate-pulse">
+                    Bundling...
+                  </span>
+                )}
+                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hidden sm:inline">
+                  {viewport === 'desktop' ? '100%' : viewport === 'tablet' ? '768px' : '375px'}
+                </span>
+                <div className="flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-md">
+                  <button
+                    type="button"
+                    onClick={() => setViewport('desktop')}
+                    aria-label="Desktop preview"
+                    className={`p-1 rounded cursor-pointer ${
+                      viewport === 'desktop'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewport('tablet')}
+                    aria-label="Tablet preview"
+                    className={`p-1 rounded cursor-pointer ${
+                      viewport === 'tablet'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Tablet className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewport('mobile')}
+                    aria-label="Mobile preview"
+                    className={`p-1 rounded cursor-pointer ${
+                      viewport === 'mobile'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {hasFiles && (
+                  <label
+                    title="Theme accent color"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span className="hidden sm:inline">Accent</span>
+                    <input
+                      type="color"
+                      value={accentColor}
+                      onChange={(e) => applyAccent(e.target.value)}
+                      aria-label="Theme accent color"
+                      className="w-3.5 h-3.5 rounded border border-zinc-300 dark:border-zinc-700 bg-transparent cursor-pointer p-0"
+                    />
+                  </label>
+                )}
+
+                {hasFiles && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNonce((n) => n + 1)}
+                    aria-label="Reload preview"
+                    title="Reload preview"
+                    className="p-1.5 rounded text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {hasFiles && (
+                  <button
+                    type="button"
+                    onClick={() => setConsoleOpen((v) => !v)}
+                    aria-label="Toggle preview console"
+                    title="Preview console & build errors"
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      consoleOpen
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                        : consoleLogs.some((l) => l.level === 'error')
+                          ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Console</span>
+                    {consoleLogs.some((l) => l.level === 'error') && (
+                      <span className="px-1 rounded bg-red-600 text-white text-[10px] font-mono leading-tight">
+                        {consoleLogs.filter((l) => l.level === 'error').length}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {hasFiles && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFullscreen((v) => !v)}
+                    aria-label={previewFullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
+                    title={previewFullscreen ? 'Exit fullscreen (Esc)' : 'Preview in full screen'}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      previewFullscreen
+                        ? 'bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {previewFullscreen ? (
+                      <>
+                        <Minimize2 className="w-3.5 h-3.5" />
+                        <span>Exit Fullscreen</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Fullscreen</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              className={`flex-1 flex justify-center overflow-auto ${
+                previewFullscreen && viewport === 'desktop' ? 'p-0' : 'p-3 sm:p-4'
+              }`}
+            >
+              {hasFiles ? (
+                <div
+                  className={`${viewportWidthClass} h-full bg-white overflow-hidden transition-all duration-200 ${
+                    previewFullscreen && viewport === 'desktop'
+                      ? 'rounded-none border-0 shadow-none'
+                      : 'rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm'
+                  }`}
+                >
+                  <iframe
+                    key={previewNonce}
+                    ref={previewIframeRef}
+                    title="Workspace live preview"
+                    srcDoc={debouncedDoc}
+                    sandbox="allow-scripts allow-forms allow-modals"
+                    className="w-full h-full border-0 bg-white"
+                  />
+                </div>
+              ) : (
+                <div className="w-full h-full bg-white dark:bg-zinc-900 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 flex items-center justify-center p-6">
+                  <div className="max-w-md w-full text-center space-y-5">
+                    <div className="w-11 h-11 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center mx-auto">
+                      <Upload className="w-5 h-5 text-zinc-700 dark:text-zinc-300" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
+                        Create or upload your project
+                      </h2>
+                      <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                        Create files &amp; folders, upload files, a folder, or a .zip archive, edit with live preview, export .zip, or publish directly to your site.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => folderInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <FolderUp className="w-3.5 h-3.5" />
+                        <span>Upload Folder</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => zipInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <FolderArchive className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Upload .ZIP</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Upload Files</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatingFolder(false);
+                          setCreatingFile(true);
+                          setNewFilename('index.html');
+                        }}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <FilePlus className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>New File</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {consoleOpen && hasFiles && (
+              <div className="h-44 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 flex flex-col shrink-0">
+                <div className="h-8 px-3 border-b border-zinc-800 flex items-center justify-between text-[11px]">
+                  <div className="flex items-center gap-2 font-mono text-zinc-400">
+                    <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Preview Console</span>
+                    <span className="text-zinc-600">({consoleLogs.length})</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConsoleLogs([])}
+                      className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConsoleOpen(false)}
+                      aria-label="Close console"
+                      className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-1">
+                  {consoleLogs.length === 0 ? (
+                    <div className="text-zinc-500">No console messages or errors captured yet.</div>
+                  ) : (
+                    consoleLogs.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={`flex items-start gap-2 leading-relaxed ${
+                          entry.level === 'error'
+                            ? 'text-red-400'
+                            : entry.level === 'warn'
+                              ? 'text-amber-300'
+                              : 'text-zinc-300'
+                        }`}
+                      >
+                        <span className="text-zinc-600 shrink-0">{entry.time}</span>
+                        <span className="uppercase text-[10px] font-semibold w-10 shrink-0">
+                          {entry.level}
+                        </span>
+                        <span className="break-all whitespace-pre-wrap">{entry.message}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Save Before Leaving / Starting New Project Prompt */}
+      {pendingSwitchAction && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-950/60 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save current project"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                    {unsavedPaths.length > 0
+                      ? 'Save your unsaved changes?'
+                      : 'Save open project before switching?'}
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                    {pendingSwitchAction.kind === 'new_project'
+                      ? `“${siteTitle}” is currently open in the workspace. Save your work before starting a new project.`
+                      : pendingSwitchAction.kind === 'close_project'
+                        ? `Save your recent edits in “${siteTitle}” before closing the project.`
+                        : `You have unsaved edits in “${siteTitle}” that have not been saved yet.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSwitchAction(null)}
+                aria-label="Cancel and keep editing"
+                className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {unsavedPaths.length > 0 ? (
+                <div className="px-3.5 py-2.5 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/20 space-y-1">
+                  <div className="text-xs font-medium text-amber-900 dark:text-amber-200">
+                    {unsavedPaths.length} unsaved {unsavedPaths.length === 1 ? 'file' : 'files'}
+                  </div>
+                  <div className="text-[11px] font-mono text-amber-800/90 dark:text-amber-300/90 truncate">
+                    {unsavedPaths.slice(0, 3).join(', ')}
+                    {unsavedPaths.length > 3 ? ` +${unsavedPaths.length - 3} more` : ''}
+                  </div>
+                </div>
+              ) : (
+                <div className="px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                    {siteTitle}
+                  </span>
+                  <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 shrink-0">
+                    {files.length} {files.length === 1 ? 'file' : 'files'}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingSwitchAction(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextAction = pendingSwitchAction;
+                    setPendingSwitchAction(null);
+                    executeWorkspaceSwitchAction(nextAction);
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  {unsavedPaths.length > 0 ? "Don't Save" : 'Continue Without Saving'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextAction = pendingSwitchAction;
+                    const saved = handleSaveProject();
+                    if (!saved && unsavedPaths.length > 0) return;
+                    setPendingSwitchAction(null);
+                    executeWorkspaceSwitchAction(nextAction);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{activeCollabId ? 'Sync & Continue' : 'Save & Continue'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Project Modal */}
+      {newProjectModalOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="New Project"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+              <div>
+                <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
+                  New Project
+                </h3>
+                {hasTreeEntries && (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Starts a fresh workspace for this project.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewProjectModalOpen(false)}
+                aria-label="Close new project modal"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateFreshFromModal} className="p-5 space-y-4">
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="new-project-name"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                  >
+                    Project Name
+                  </label>
+                  <input
+                    id="new-project-name"
+                    type="text"
+                    autoFocus
+                    value={newProjectTitleInput}
+                    onChange={(e) => setNewProjectTitleInput(e.target.value)}
+                    placeholder={newProjectMode === 'upload' ? 'Optional (uses folder or file name if blank)' : 'e.g. Portfolio Site'}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-project-description"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                  >
+                    Description <span className="text-zinc-400 font-normal">(optional)</span>
+                  </label>
+                  <textarea
+                    id="new-project-description"
+                    rows={2}
+                    value={newProjectDescInput}
+                    onChange={(e) => setNewProjectDescInput(e.target.value)}
+                    placeholder="What are you building in this project?"
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 resize-none"
+                  />
+                </div>
+              </div>
+
+              {/* Two clear creation modes */}
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Choose how to start
+                </div>
+                <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setNewProjectMode('fresh')}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      newProjectMode === 'fresh'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <FilePlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Create Fresh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewProjectMode('upload')}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      newProjectMode === 'upload'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>Upload Files / ZIP</span>
+                  </button>
+                </div>
+              </div>
+
+              {newProjectMode === 'fresh' ? (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectFreshKind('starter')}
+                      className={`p-3 text-left rounded-lg border transition-colors cursor-pointer ${
+                        newProjectFreshKind === 'starter'
+                          ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30'
+                          : 'border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
+                        Starter Files
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        index.html, styles.css, script.js
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectFreshKind('blank')}
+                      className={`p-3 text-left rounded-lg border transition-colors cursor-pointer ${
+                        newProjectFreshKind === 'blank'
+                          ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30'
+                          : 'border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
+                        Blank Workspace
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        Empty project to create files
+                      </div>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectModalOpen(false)}
+                      className="px-3.5 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      Create Project
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => newProjFolderInputRef.current?.click()}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3.5 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-blue-500 dark:hover:border-blue-500 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer"
+                    >
+                      <FolderUp className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                        Folder
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => newProjFilesInputRef.current?.click()}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3.5 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-blue-500 dark:hover:border-blue-500 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                        Files
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => newProjZipInputRef.current?.click()}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3.5 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-blue-500 dark:hover:border-blue-500 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer"
+                    >
+                      <FolderArchive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                        .ZIP
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Choose a folder, one or more files, or a .zip package to open as your new project.
+                  </p>
+                  <div className="flex items-center justify-end pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectModalOpen(false)}
+                      className="px-3.5 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Starter Templates Picker Modal */}
+      {templatesModalOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Load starter template"
+        >
+          <div className="w-full max-w-lg max-h-[80vh] flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+              <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                Load Starter Template
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTemplatesModalOpen(false)}
+                aria-label="Close templates dialog"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800">
+              {templates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleLoadTemplate(tpl)}
+                  className="w-full px-5 py-3.5 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/60 flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100 truncate">
+                      {tpl.title}
+                    </div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                      {tpl.category} · {tpl.stackLabel}
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium text-blue-700 dark:text-blue-400 shrink-0">
+                    Load
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import GitHub Repo Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import GitHub repository"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <GitHubLogo className="w-4 h-4 text-zinc-950 dark:text-zinc-100" />
+                <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
+                  Import Repository into Workspace
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                aria-label="Close import modal"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {importError && (
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {importError}
+              </div>
+            )}
+
+            {githubStatus?.connected && githubRepos.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                  Your GitHub Repositories
+                </label>
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setImportRepoTarget(e.target.value);
+                      handleImportGitHub(e.target.value);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                >
+                  <option value="">Choose a repository...</option>
+                  {githubRepos.map((repo) => (
+                    <option key={repo.id} value={repo.fullName}>
+                      {repo.fullName} {repo.isPrivate ? '(Private)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                GitHub URL or owner/repo
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={importRepoTarget}
+                  onChange={(e) => setImportRepoTarget(e.target.value)}
+                  placeholder="owner/repository or https://github.com/..."
+                  className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  disabled={importingRepo}
+                  onClick={() => handleImportGitHub()}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {importingRepo ? 'Importing...' : 'Import'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GitHub Setup & Pages Sync Modal */}
+      {githubSetupOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="GitHub repository setup"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 shadow-xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <GitHubLogo className="w-5 h-5 text-zinc-950 dark:text-zinc-100 shrink-0" />
+                <div>
+                  <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
+                    GitHub Setup &amp; Multi-Host Configs
+                  </h3>
+                  {githubStatus?.connected && githubStatus.user && (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Connected as{' '}
+                      <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                        @{githubStatus.user.login}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGithubSetupOpen(false)}
+                aria-label="Close GitHub setup modal"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!githubStatus?.connected ? (
+              <div className="space-y-4">
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  Connect your GitHub account to initialize a repository, commit your workspace files with Netlify, Vercel, Cloudflare, Firebase &amp; Hostinger configs, and enable GitHub Pages.
+                </p>
+                <button
+                  type="button"
+                  onClick={onConnectGitHub}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg cursor-pointer"
+                >
+                  <GitHubLogo className="w-4 h-4" />
+                  <span>Connect GitHub Account</span>
+                </button>
+              </div>
+            ) : syncResult ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>GitHub setup complete ({syncResult.repoFullName})</span>
+                  </div>
+                  <p className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                    Branch: {syncResult.branch} · Commit: {syncResult.shortSha}
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Files: {syncResult.filesUpdated.join(', ')}
+                  </p>
+                  {syncResult.pagesUrl && (
+                    <a
+                      href={syncResult.pagesUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-mono text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>GitHub Pages: {syncResult.pagesUrl}</span>
+                    </a>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <a
+                    href={syncResult.commitUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg"
+                  >
+                    <span>View Commit</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <a
+                    href={syncResult.repoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg"
+                  >
+                    <span>Open Repo</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setGithubSetupOpen(false)}
+                    className="px-4 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSyncGitHub} className="space-y-4">
+                {syncError && (
+                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                    {syncError}
+                  </div>
+                )}
+
+                <div className="flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setSyncMode('new')}
+                    className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                      syncMode === 'new'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    New Repository
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncMode('existing')}
+                    className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                      syncMode === 'existing'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Existing Repository
+                  </button>
+                </div>
+
+                {syncMode === 'new' ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                        Repository Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newRepoName}
+                        onChange={(e) => setNewRepoName(e.target.value)}
+                        placeholder="my-workspace-site"
+                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncPrivate}
+                        onChange={(e) => setSyncPrivate(e.target.checked)}
+                        className="rounded border-zinc-300 dark:border-zinc-700"
+                      />
+                      <span>Create as private repository</span>
+                    </label>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Target Repository
+                      </label>
+                      <button
+                        type="button"
+                        disabled={refreshingRepos}
+                        onClick={async () => {
+                          setRefreshingRepos(true);
+                          await onRefreshGitHubRepos().finally(() => setRefreshingRepos(false));
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${refreshingRepos ? 'animate-spin' : ''}`} />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
+                    {githubRepos.length > 0 ? (
+                      <select
+                        value={selectedRepo}
+                        onChange={(e) => {
+                          setSelectedRepo(e.target.value);
+                          const matched = githubRepos.find((r) => r.fullName === e.target.value);
+                          if (matched?.defaultBranch) setSyncBranch(matched.defaultBranch);
+                        }}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      >
+                        {githubRepos.map((repo) => (
+                          <option key={repo.id} value={repo.fullName}>
+                            {repo.fullName} {repo.isPrivate ? '(Private)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        required
+                        value={selectedRepo}
+                        onChange={(e) => setSelectedRepo(e.target.value)}
+                        placeholder="owner/repository"
+                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={syncBranch}
+                      onChange={(e) => setSyncBranch(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      Subfolder (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={syncFolder}
+                      onChange={(e) => setSyncFolder(e.target.value)}
+                      placeholder="Root (/)"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                    Commit Message
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={commitMessage}
+                    onChange={(e) => setCommitMessage(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeHostingConfigs}
+                      onChange={(e) => setIncludeHostingConfigs(e.target.checked)}
+                      className="rounded border-zinc-300 dark:border-zinc-700"
+                    />
+                    <span>Include Netlify, Vercel, Cloudflare, Firebase &amp; Hostinger configs</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enableGitHubPages}
+                      onChange={(e) => setEnableGitHubPages(e.target.checked)}
+                      className="rounded border-zinc-300 dark:border-zinc-700"
+                    />
+                    <span>Enable GitHub Pages live hosting for this branch</span>
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={syncingGitHub}
+                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {syncingGitHub ? 'Setting up repository...' : 'Push & Setup GitHub'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Quick-Open File Search Modal (Ctrl/Cmd + P) */}
+      {quickOpenVisible && (
+        <div
+          className="fixed inset-0 z-60 flex items-start justify-center pt-20 bg-zinc-950/60 backdrop-blur-xs p-4"
+          onClick={() => setQuickOpenVisible(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick open file"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-3.5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2.5">
+              <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={quickOpenQuery}
+                onChange={(e) => {
+                  setQuickOpenQuery(e.target.value);
+                  setQuickOpenIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  const filtered = files.filter((f) =>
+                    f.path.toLowerCase().includes(quickOpenQuery.trim().toLowerCase()),
+                  );
+                  if (e.key === 'Escape') {
+                    setQuickOpenVisible(false);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setQuickOpenIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setQuickOpenIndex((i) =>
+                      filtered.length ? (i - 1 + filtered.length) % filtered.length : 0,
+                    );
+                  } else if (e.key === 'Enter' && filtered[quickOpenIndex]) {
+                    e.preventDefault();
+                    handleOpenFile(filtered[quickOpenIndex].path);
+                    setQuickOpenVisible(false);
+                  }
+                }}
+                placeholder="Type a file path to open..."
+                className="flex-1 bg-transparent text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none"
+              />
+              <span className="text-[10px] font-mono text-zinc-400">Esc</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+              {files
+                .filter((f) =>
+                  f.path.toLowerCase().includes(quickOpenQuery.trim().toLowerCase()),
+                )
+                .slice(0, 30)
+                .map((file, idx) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => {
+                      handleOpenFile(file.path);
+                      setQuickOpenVisible(false);
+                    }}
+                    className={`w-full px-3 py-2 text-left text-xs font-mono rounded-lg flex items-center justify-between gap-2 cursor-pointer ${
+                      idx === quickOpenIndex
+                        ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <LanguageFileIcon language={file.path} className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{file.path}</span>
+                    </span>
+                    <span className="text-[10px] font-sans text-zinc-400 shrink-0">
+                      {getFileExtensionBadge(file.path)}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Checkpoints / Snapshots Modal */}
+      {snapshotsOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace checkpoints"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                  Workspace Checkpoints
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSnapshotsOpen(false)}
+                aria-label="Close checkpoints modal"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSnapshot} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={snapshotLabel}
+                onChange={(e) => setSnapshotLabel(e.target.value)}
+                placeholder="Checkpoint label (e.g. Before refactor)"
+                disabled={!hasFiles}
+                className="flex-1 px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={!hasFiles}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </form>
+
+            <div className="max-h-64 overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-lg">
+              {snapshots.length === 0 ? (
+                <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                  No checkpoints saved yet. Save a restore point before editing files.
+                </div>
+              ) : (
+                snapshots.map((snap) => (
+                  <div
+                    key={snap.id}
+                    className="p-3 flex items-center justify-between gap-3 bg-white dark:bg-zinc-900"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                        {snap.label}
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-400 truncate">
+                        {snap.siteTitle} · {snap.files.length} files ·{' '}
+                        {new Date(snap.createdAtMs).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreSnapshot(snap)}
+                        className="px-2.5 py-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded cursor-pointer"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSnapshot(snap.id)}
+                        aria-label={`Delete ${snap.label}`}
+                        className="p-1 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Publish Modal: Direct to Draftline Site OR Live Hosting & GitHub */}
+      {publishModalOpen && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Publish workspace project"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 shadow-xl space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
+                  Publish Project
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Publish straight to your Draftline site or deploy to live hosting.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublishModalOpen(false)}
+                aria-label="Close publish modal"
+                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setPublishTab('site')}
+                className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                  publishTab === 'site'
+                    ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
+              >
+                Publish to My Site
+              </button>
+              <button
+                type="button"
+                onClick={() => setPublishTab('hosting')}
+                className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                  publishTab === 'hosting'
+                    ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
+              >
+                Live Hosting &amp; GitHub
+              </button>
+            </div>
+
+            {publishTab === 'site' ? (
+              publishSuccessTitle ? (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>Published &ldquo;{publishSuccessTitle}&rdquo; to your site</span>
+                    </div>
+                    <p className="text-xs text-emerald-700/90 dark:text-emerald-400">
+                      Your project is now live in the Draftline catalog and ready to preview or share.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {onBackToProjects && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPublishModalOpen(false);
+                          onBackToProjects();
+                        }}
+                        className="flex-1 px-4 py-2.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer"
+                      >
+                        View on Site
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPublishModalOpen(false)}
+                      className="flex-1 px-4 py-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+                    >
+                      Keep Editing
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleDirectPublishSubmit} className="space-y-4">
+                  {publishError && (
+                    <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                      {publishError}
+                    </div>
+                  )}
+
+                  {!user && (
+                    <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                        Sign in with Google to publish directly to your Draftline site. Your files stay open here.
+                      </p>
+                      {onSignIn && (
+                        <button
+                          type="button"
+                          onClick={onSignIn}
+                          className="px-3 py-1.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Sign In
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      Project Title
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={100}
+                      value={pubTitle}
+                      onChange={(e) => setPubTitle(e.target.value)}
+                      placeholder="My Custom Website"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Short Description
+                      </label>
+                      <span className="text-[11px] font-mono text-zinc-400">
+                        {pubSummary.trim().length}/320
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      required
+                      minLength={10}
+                      maxLength={320}
+                      value={pubSummary}
+                      onChange={(e) => setPubSummary(e.target.value)}
+                      placeholder="Describe what your site does and its key sections..."
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 resize-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                        Category
+                      </label>
+                      <select
+                        value={pubCategory}
+                        onChange={(e) => setPubCategory(e.target.value as ProjectCategory)}
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      >
+                        <option value="Landing Page">Landing Page</option>
+                        <option value="Portfolio">Portfolio</option>
+                        <option value="Dashboard">Dashboard</option>
+                        <option value="Storefront">Storefront</option>
+                        <option value="Editorial">Editorial</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                        Price (USD · 0 = Free)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="1000"
+                        step="1"
+                        value={pubPriceDollars}
+                        onChange={(e) => setPubPriceDollars(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                        Stack Label
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={pubStackLabel}
+                        onChange={(e) => setPubStackLabel(e.target.value)}
+                        placeholder="HTML · CSS · JS"
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                        License
+                      </label>
+                      <select
+                        value={pubLicense}
+                        onChange={(e) => setPubLicense(e.target.value as LicenseType)}
+                        className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                      >
+                        <option value="Personal Use">Personal Use</option>
+                        <option value="Personal & Client">Personal &amp; Client</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <span>
+                      Packaging {files.length} {files.length === 1 ? 'file' : 'files'} for your catalog
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await downloadCleanWorkspaceZip({
+                          zipFileName: `${slugify(pubTitle || workspaceProject.title)}-files`,
+                          files,
+                          folders: customFolders,
+                        });
+                        onNotify('Downloaded clean project .zip');
+                      }}
+                      className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Download .zip
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={publishingToSite || !user}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Rocket className="w-4 h-4" />
+                    <span>{publishingToSite ? 'Publishing to Site...' : 'Publish Directly to Site'}</span>
+                  </button>
+                </form>
+              )
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishModalOpen(false);
+                    openGitHubSetup();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-8 h-8 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center shrink-0">
+                      <GitHubLogo className="w-4 h-4 text-zinc-900 dark:text-zinc-100" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        GitHub Pages &amp; Repo
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                        {syncResult
+                          ? syncResult.pagesUrl || syncResult.repoFullName
+                          : githubStatus?.connected && githubStatus.user
+                            ? `Connected as @${githubStatus.user.login}`
+                            : 'Push files & enable GitHub Pages'}
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                </button>
+
+                {HOST_PROVIDERS.map((host) => {
+                  const connected = isHostConnected(host.id);
+                  const deployed = deployments[host.id];
+                  return (
+                    <button
+                      key={host.id}
+                      type="button"
+                      onClick={() => {
+                        setPublishModalOpen(false);
+                        openDeployFor(host.id);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-8 h-8 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center shrink-0">
+                          <ProviderLogo
+                            provider={host.id}
+                            className="w-4 h-4 text-zinc-950 dark:text-zinc-100"
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {host.name}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {deployed
+                              ? deployed.liveUrl
+                              : connected
+                                ? 'Connected & ready to deploy'
+                                : 'Connect & deploy live'}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Collaboration Modal */}
+      <CollaborateModal
+        open={collabModalOpen}
+        initialTab={collabModalTab}
+        onClose={() => setCollabModalOpen(false)}
+        user={user}
+        onSignIn={onSignIn}
+        siteTitle={siteTitle}
+        fileCount={files.length}
+        collabWorkspace={collabWorkspace}
+        collabRole={myCollabRole}
+        members={collabMembers}
+        presence={collabPresence}
+        collabRefs={collabRefs}
+        joinRequests={collabJoinRequests}
+        pendingOutgoingRequest={pendingOutgoingRequest}
+        liveDiffsByPath={liveDiffsByPath}
+        onStartLiveCollab={handleStartLiveCollab}
+        onSubmitCodeRequest={async (codeInput) => {
+          if (!user) throw new Error('Sign in with Google first.');
+          const res = await submitCodeJoinRequest({ user, rawCodeInput: codeInput });
+          if (res.kind === 'already_member') {
+            await handleJoinCollabRoom(res.workspaceId, res.code);
+            setPendingOutgoingRequest(null);
+            setCollabModalOpen(false);
+          } else {
+            setPendingOutgoingRequest({
+              workspaceId: res.workspaceId,
+              workspaceTitle: res.workspaceTitle,
+              ownerName: res.ownerName,
+              code: res.code,
+              status: 'pending',
+              assignedRole: 'none',
+            });
+            onNotify(`Invite request sent to ${res.ownerName}. Waiting for approval.`);
+          }
+        }}
+        onCancelOutgoingRequest={async () => {
+          if (!pendingOutgoingRequest || !user) return;
+          const wsId = pendingOutgoingRequest.workspaceId;
+          setPendingOutgoingRequest(null);
+          await cancelOwnJoinRequest({ workspaceId: wsId, userId: user.uid }).catch(() => {});
+          onNotify('Cancelled collaboration request.');
+        }}
+        onApproveJoinRequest={async (req, role) => {
+          if (!activeCollabId || !collabWorkspace) return;
+          await approveWorkspaceJoinRequest({
+            workspaceId: activeCollabId,
+            requesterUid: req.userId,
+            requesterDisplayName: req.displayName,
+            role,
+            inviteCode: collabWorkspace.inviteCode,
+          });
+          onNotify(`Accepted ${req.displayName} (${role === 'editor' ? 'Write' : 'Read'}).`);
+        }}
+        onDeclineJoinRequest={async (req) => {
+          if (!activeCollabId) return;
+          await declineWorkspaceJoinRequest({
+            workspaceId: activeCollabId,
+            requesterUid: req.userId,
+          });
+          onNotify(`Declined request from ${req.displayName}.`);
+        }}
+        onJoinRoom={handleJoinCollabRoom}
+        onUpdateAccess={async (nextAccess) => {
+          if (!activeCollabId || !user) return;
+          await syncWorkspaceMetadataToCloud({
+            workspaceId: activeCollabId,
+            user,
+            isOwner: true,
+            defaultAccess: nextAccess,
+          });
+          onNotify('Updated collaboration mode.');
+        }}
+        onRegenerateCode={async () => {
+          if (!activeCollabId || !user || !collabWorkspace) return;
+          const nextCode = await regenerateWorkspaceCollabCode({
+            workspaceId: activeCollabId,
+            user,
+            oldCode: collabWorkspace.inviteCode,
+            workspaceTitle: collabWorkspace.title,
+          });
+          onUpdateCollabRoute?.(activeCollabId, nextCode);
+          setCollabWorkspace((prev) => (prev ? { ...prev, inviteCode: nextCode } : prev));
+          const displayNextCode = formatCollabCodeDisplay(nextCode);
+          try {
+            await navigator.clipboard.writeText(displayNextCode);
+            onNotify(`New collaboration code ${displayNextCode} generated & copied.`);
+          } catch {
+            onNotify(`Generated new collaboration code: ${displayNextCode}`);
+          }
+        }}
+        onChangeMemberRole={async (memberUid, role) => {
+          if (!activeCollabId) return;
+          await updateMemberRoleInCloud({ workspaceId: activeCollabId, memberUid, role });
+          onNotify(`Updated collaborator role to ${role === 'editor' ? 'Write' : 'Read'}.`);
+        }}
+        onRemoveMember={async (memberUid) => {
+          if (!activeCollabId) return;
+          await removeMemberFromCloud({ workspaceId: activeCollabId, memberUid });
+          onNotify('Removed collaborator from workspace.');
+        }}
+        onLeaveRoom={async () => {
+          if (!activeCollabId || !user) return;
+          const leavingId = activeCollabId;
+          setActiveCollabId(null);
+          setCollabWorkspace(null);
+          setCollabMembers([]);
+          setCollabPresence([]);
+          setCollabJoinRequests([]);
+          setLiveDiffsByPath({});
+          lastCloudContentRef.current = {};
+          hasInitializedCloudBaselineRef.current = false;
+          onUpdateCollabRoute?.(null);
+          await leaveSharedWorkspace({ workspaceId: leavingId, user });
+          clearActiveWorkspaceState();
+          onNotify('Left shared workspace.');
+        }}
+        onDetachToLocal={handleDetachFromCollab}
+        onDeleteCloudRoom={async () => {
+          if (!activeCollabId || !user) return;
+          const deletingId = activeCollabId;
+          const oldCode = collabWorkspace?.inviteCode;
+          setActiveCollabId(null);
+          setCollabWorkspace(null);
+          setCollabMembers([]);
+          setCollabPresence([]);
+          setCollabJoinRequests([]);
+          setLiveDiffsByPath({});
+          lastCloudContentRef.current = {};
+          hasInitializedCloudBaselineRef.current = false;
+          onUpdateCollabRoute?.(null);
+          await deleteSharedWorkspaceFromCloud({
+            workspaceId: deletingId,
+            user,
+            inviteCode: oldCode,
+          });
+          clearActiveWorkspaceState();
+          onNotify('Ended cloud collaboration room.');
+        }}
+        onJumpToFileDiff={(filePath, firstLine) => {
+          handleOpenFile(filePath);
+          setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
+          setFocusLineRequest({
+            path: filePath,
+            line: Math.max(1, firstLine),
+            nonce: Date.now(),
+          });
+        }}
+        onClearAllDiffs={() => {
+          setLiveDiffsByPath({});
+          onNotify('Marked all collaborator changes as reviewed.');
+        }}
+        onNotify={onNotify}
+      />
+
+      {/* Multi-Host Deploy Modal */}
+      <DeployModal
+        isOpen={deployOpen}
+        initialProvider={deployProvider}
+        project={workspaceProject}
+        htmlCode={derivedCode.htmlCode}
+        cssCode={derivedCode.cssCode}
+        jsCode={derivedCode.jsCode}
+        files={files}
+        customDomain={customDomain}
+        deployStatus={deployStatus}
+        onRefreshStatus={onRefreshDeployStatus}
+        onDeployed={(res) => {
+          setDeployments((prev) => ({ ...prev, [res.provider]: res }));
+          onNotify(`Deployed live to ${res.liveUrl}`);
+        }}
+        onClose={() => setDeployOpen(false)}
+      />
+    </section>
+  );
+};
