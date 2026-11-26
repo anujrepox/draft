@@ -78,6 +78,14 @@
           "description": "License scope",
           "enum": ["Personal Use", "Personal & Client"]
         },
+        "viewsCount": {
+          "type": "number",
+          "description": "Total number of project views and inspections"
+        },
+        "downloadsCount": {
+          "type": "number",
+          "description": "Total number of project ZIP downloads"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -892,6 +900,144 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PersonalTodo": {
+      "title": "PersonalTodo",
+      "description": "A personal task item stored in a signed-in user's To-Do list.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Task description",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the task is completed"
+        },
+        "priority": {
+          "type": "string",
+          "description": "Task priority level",
+          "enum": ["low", "medium", "high"]
+        },
+        "projectKey": {
+          "type": "string",
+          "description": "Optional project identifier or 'general' scope",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectLabel": {
+          "type": "string",
+          "description": "Human-readable project scope label",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "completed",
+        "priority",
+        "projectKey",
+        "projectLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceTodo": {
+      "title": "WorkspaceTodo",
+      "description": "A shared task item inside a collaborative workspace room.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Task description",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the task is completed"
+        },
+        "priority": {
+          "type": "string",
+          "description": "Task priority level",
+          "enum": ["low", "medium", "high"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of the collaborator who created the task",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of the task creator",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the collaborator who last updated the task",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Display name of last updater",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "title",
+        "completed",
+        "priority",
+        "createdByUid",
+        "createdByName",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -972,6 +1118,18 @@
         "$ref": "#/entities/SavedWorkspaceFile"
       },
       "description": "Source and asset files belonging to a user's personal saved workspace project."
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": {
+        "$ref": "#/entities/PersonalTodo"
+      },
+      "description": "Personal To-Do list items synced for a signed-in user."
+    },
+    "/workspaces/{workspaceId}/todos/{todoId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceTodo"
+      },
+      "description": "Real-time shared To-Do list items inside a collaborative workspace."
     }
   }
 }

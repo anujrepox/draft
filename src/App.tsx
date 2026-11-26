@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sun,
   Moon,
   Search,
   ArrowRight,
   Code2,
-  User as UserIcon,
+  ChevronDown,
+  Layers,
+  LogOut,
+  BookmarkPlus,
 } from 'lucide-react';
 import {
   User,
@@ -17,6 +20,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -74,6 +78,7 @@ import { LibraryDrawer } from './components/LibraryDrawer';
 import { WorkspacePage } from './components/WorkspacePage';
 
 type PriceFilter = 'all' | 'free' | 'paid';
+type SortOption = 'featured' | 'views' | 'downloads' | 'recent';
 
 const CATEGORIES: ('All' | ProjectCategory)[] = [
   'All',
@@ -107,11 +112,22 @@ function StudioApp() {
     }
   });
   const [inquiries, setInquiries] = useState<InquiryRecord[]>([]);
+  const [localProjectMetrics, setLocalProjectMetrics] = useState<
+    Record<string, { views: number; downloads: number }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('draftline-project-metrics-v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
-  // Filters
+  // Filters & Sorting
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'All' | ProjectCategory>('All');
   const [priceFilter, setPriceFilter] = useState<PriceFilter>('all');
+  const [sortBy, setSortBy] = useState<SortOption>('featured');
 
   // Page Routing & Modals / Drawers
   const [activePage, setActivePage] = useState<'home' | 'workspace' | 'custom-work' | 'publish'>(() => {
@@ -143,13 +159,36 @@ function StudioApp() {
     jsCode: string;
   } | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const [workspaceInitialProject, setWorkspaceInitialProject] = useState<ProjectItem | null>(null);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   const handleToggleLibraryDrawer = () => {
     if (!user) {
       showToast('Sign in with Google to open your Library drawer.');
       return;
     }
+    setProfileMenuOpen(false);
     setLibraryOpen((prev) => !prev);
   };
 
@@ -160,6 +199,7 @@ function StudioApp() {
     setActivePage(page);
     setWorkbenchProject(null);
     setLibraryOpen(false);
+    setProfileMenuOpen(false);
     const targetHash =
       page === 'custom-work'
         ? '#/custom-work'
@@ -195,7 +235,47 @@ function StudioApp() {
     navigateTo('publish');
   };
 
+  const recordProjectMetric = async (
+    project: ProjectItem,
+    metric: 'views' | 'downloads',
+  ) => {
+    if (project.isSyncedToCloud && user && user.emailVerified) {
+      const path = `projects/${project.id}`;
+      try {
+        await updateDoc(
+          doc(db, 'projects', project.id),
+          metric === 'views'
+            ? { viewsCount: increment(1) }
+            : { downloadsCount: increment(1) },
+        );
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
+          handleFirestoreError(err, OperationType.UPDATE, path);
+        }
+      }
+    }
+
+    setLocalProjectMetrics((prev) => {
+      const existing = prev[project.id] || { views: 0, downloads: 0 };
+      const next = {
+        ...prev,
+        [project.id]: {
+          views: existing.views + (metric === 'views' ? 1 : 0),
+          downloads: existing.downloads + (metric === 'downloads' ? 1 : 0),
+        },
+      };
+      try {
+        localStorage.setItem('draftline-project-metrics-v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
   const handleOpenInWorkspace = (project: ProjectItem) => {
+    void recordProjectMetric(project, 'views');
     setWorkspaceInitialProject(project);
     setWorkbenchProject(null);
     navigateTo('workspace');
@@ -343,6 +423,8 @@ function StudioApp() {
             licenseType: (data.licenseType as LicenseType) || 'Personal Use',
             createdAtMs: data.createdAt?.toMillis?.() || Date.now(),
             updatedAtMs: data.updatedAt?.toMillis?.() || Date.now(),
+            viewsCount: typeof data.viewsCount === 'number' ? data.viewsCount : 0,
+            downloadsCount: typeof data.downloadsCount === 'number' ? data.downloadsCount : 0,
             isSyncedToCloud: true,
           };
         });
@@ -496,8 +578,25 @@ function StudioApp() {
   const allProjects = useMemo(() => {
     const cloudIds = new Set(cloudProjects.map((p) => p.id));
     const unseededStarters = STARTER_PROJECTS.filter((s) => !cloudIds.has(s.id));
-    return [...cloudProjects, ...unseededStarters];
-  }, [cloudProjects]);
+    return [...cloudProjects, ...unseededStarters].map((project) => {
+      const delta = localProjectMetrics[project.id];
+      const baseViews = typeof project.viewsCount === 'number' ? project.viewsCount : 0;
+      const baseDownloads =
+        typeof project.downloadsCount === 'number' ? project.downloadsCount : 0;
+      if (!delta) {
+        return {
+          ...project,
+          viewsCount: baseViews,
+          downloadsCount: baseDownloads,
+        };
+      }
+      return {
+        ...project,
+        viewsCount: baseViews + delta.views,
+        downloadsCount: baseDownloads + delta.downloads,
+      };
+    });
+  }, [cloudProjects, localProjectMetrics]);
 
   const hasUnseededStarterTemplates = useMemo(() => {
     const cloudIds = new Set(cloudProjects.map((p) => p.id));
@@ -524,7 +623,7 @@ function StudioApp() {
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allProjects.filter((p) => {
+    const list = allProjects.filter((p) => {
       if (categoryFilter !== 'All' && p.category !== categoryFilter) return false;
       if (priceFilter === 'free' && p.priceCents !== 0) return false;
       if (priceFilter === 'paid' && p.priceCents === 0) return false;
@@ -539,7 +638,17 @@ function StudioApp() {
       }
       return true;
     });
-  }, [allProjects, categoryFilter, priceFilter, searchQuery]);
+    if (sortBy === 'views') {
+      return [...list].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0));
+    }
+    if (sortBy === 'downloads') {
+      return [...list].sort((a, b) => (b.downloadsCount || 0) - (a.downloadsCount || 0));
+    }
+    if (sortBy === 'recent') {
+      return [...list].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+    }
+    return list;
+  }, [allProjects, categoryFilter, priceFilter, searchQuery, sortBy]);
 
   // Auth handlers
   const handleSignIn = async () => {
@@ -605,6 +714,8 @@ function StudioApp() {
           ownerId: user.uid,
           authorName: user.displayName || 'Draftline Studio',
           licenseType: tpl.licenseType,
+          viewsCount: 0,
+          downloadsCount: 0,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -650,6 +761,8 @@ function StudioApp() {
         ownerId: user.uid,
         authorName,
         licenseType: payload.licenseType,
+        viewsCount: 0,
+        downloadsCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -705,6 +818,8 @@ function StudioApp() {
           ownerId: targetOwnerId,
           authorName: project.authorName.slice(0, 80) || authorName,
           licenseType: project.licenseType,
+          viewsCount: 0,
+          downloadsCount: 0,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -857,6 +972,7 @@ function StudioApp() {
         cssCode: project.cssCode,
         jsCode: project.jsCode,
       });
+      void recordProjectMetric(project, 'downloads');
       showToast(`Downloading ${project.slug}.zip`);
     } else {
       setPurchaseTarget({
@@ -963,77 +1079,224 @@ function StudioApp() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 transition-colors duration-150">
-      {/* Strict 3-Zone Top Bar (hidden on standalone Open Workspace / Custom Work / Publish pages) */}
-      {activePage === 'home' && (
-        <header className="sticky top-0 z-40 bg-zinc-50/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            {/* Zone 1: Single text element Brand Wordmark */}
+    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#09090B] text-zinc-950 dark:text-zinc-100 transition-colors duration-150">
+      {/* Strict 3-Zone Top Bar (hidden only on standalone Open Workspace IDE view) */}
+      {activePage !== 'workspace' && (
+        <header className="sticky top-0 z-40 bg-[#FAFAFA]/90 dark:bg-[#09090B]/90 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
+          <div className="max-w-6xl mx-auto px-6 h-15 flex items-center justify-between gap-8">
+            {/* Zone 1: Clean Brand Lockup */}
             <button
               type="button"
               onClick={() => navigateTo('home')}
-              className="font-display text-xl font-bold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-zinc-950 dark:text-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Draftline
+              <svg
+                className="w-4 h-4 text-blue-700 dark:text-blue-500 shrink-0"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2"
+                  y="2"
+                  width="16"
+                  height="16"
+                  rx="3"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                />
+                <path
+                  d="M7 2V18M7 9H18"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+              </svg>
+              <span>Draftline</span>
             </button>
 
-            {/* Zone 2: Concise single-line nav links */}
-            <nav className="hidden sm:flex items-center gap-5 md:gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400">
+            {/* Zone 2: Concise single-line nav links with real active states */}
+            <nav className="hidden sm:flex items-center gap-6 md:gap-7 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
               <button
                 type="button"
                 onClick={() => navigateTo('home', 'catalog')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer text-zinc-950 dark:text-zinc-100 underline underline-offset-8 decoration-2 decoration-blue-700 dark:decoration-blue-500"
+                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
+                  activePage === 'home'
+                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
+                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
               >
                 Projects
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('workspace')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
               >
                 Open Workspace
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('custom-work')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
+                  activePage === 'custom-work'
+                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
+                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
               >
                 Custom Work
               </button>
               <button
                 type="button"
                 onClick={() => openPublishPage(null)}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
+                  activePage === 'publish'
+                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
+                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
               >
                 Publish
               </button>
             </nav>
 
             {/* Zone 3: Theme Switch + Single Primary Action */}
-            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={toggleTheme}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="p-2 text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800 rounded-lg bg-white dark:bg-zinc-900 transition-colors cursor-pointer"
+                className="p-2 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800 rounded-lg bg-white dark:bg-zinc-900 transition-colors cursor-pointer"
               >
                 {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
 
               {user ? (
-                <button
-                  type="button"
-                  onClick={() => setLibraryOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <UserIcon className="w-3.5 h-3.5" />
-                  <span>My Library</span>
-                </button>
+                <div ref={profileMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setProfileMenuOpen((v) => !v)}
+                    aria-expanded={profileMenuOpen}
+                    aria-haspopup="menu"
+                    title={`${user.displayName || user.email || 'Account'} · ${
+                      isAdmin ? 'Studio Owner' : 'Creator Profile'
+                    }`}
+                    className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100/80 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'Profile avatar'}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-md object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                      />
+                    ) : (
+                      <span className="w-5 h-5 rounded-md bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                        {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="hidden sm:inline max-w-[112px] truncate">
+                      {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Profile'}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  </button>
+
+                  {profileMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 mt-2 w-68 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl py-2 z-50"
+                    >
+                      <div className="px-4 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-3">
+                        {user.photoURL ? (
+                          <img
+                            src={user.photoURL}
+                            alt={user.displayName || 'Profile avatar'}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-lg object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                          />
+                        ) : (
+                          <span className="w-9 h-9 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-semibold flex items-center justify-center shrink-0">
+                            {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
+                            {user.displayName || 'Google Account'}
+                          </div>
+                          {user.email && (
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                              {user.email}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-blue-700 dark:text-blue-400 font-medium mt-0.5 truncate">
+                            {isAdmin ? 'Studio Owner' : 'Creator Account'}
+                            {githubStatus?.connected && githubStatus.user
+                              ? ` · @${githubStatus.user.login}`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="py-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setLibraryOpen(true);
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                            <span>My Library</span>
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-zinc-400">
+                            {combinedPurchases.length + myUploadedProjects.length}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => navigateTo('workspace')}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Code2 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span>Open Workspace</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openPublishPage(null)}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span>Publish Project</span>
+                        </button>
+                      </div>
+
+                      <div className="mt-1 pt-1 border-t border-zinc-200/80 dark:border-zinc-800">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={async () => {
+                            setProfileMenuOpen(false);
+                            await handleSignOut();
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5 shrink-0" />
+                          <span>Sign out</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -1053,7 +1316,7 @@ function StudioApp() {
                       d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                     />
                   </svg>
-                  <span>Sign in with Google</span>
+                  <span>Sign in</span>
                 </button>
               )}
             </div>
@@ -1062,12 +1325,14 @@ function StudioApp() {
           {/* Mobile Page Navigation */}
           <nav
             aria-label="Mobile page navigation"
-            className="sm:hidden border-t border-zinc-200 dark:border-zinc-800 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            className="sm:hidden border-t border-zinc-200/80 dark:border-zinc-800/80 px-4 py-2 flex items-center gap-5 overflow-x-auto text-xs font-medium text-zinc-500 dark:text-zinc-400"
           >
             <button
               type="button"
               onClick={() => navigateTo('home', 'catalog')}
-              className="whitespace-nowrap shrink-0 cursor-pointer text-zinc-950 dark:text-zinc-100 font-semibold"
+              className={`whitespace-nowrap shrink-0 cursor-pointer ${
+                activePage === 'home' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+              }`}
             >
               Projects
             </button>
@@ -1081,14 +1346,18 @@ function StudioApp() {
             <button
               type="button"
               onClick={() => navigateTo('custom-work')}
-              className="whitespace-nowrap shrink-0 cursor-pointer"
+              className={`whitespace-nowrap shrink-0 cursor-pointer ${
+                activePage === 'custom-work' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+              }`}
             >
               Custom Work
             </button>
             <button
               type="button"
               onClick={() => openPublishPage(null)}
-              className="whitespace-nowrap shrink-0 cursor-pointer"
+              className={`whitespace-nowrap shrink-0 cursor-pointer ${
+                activePage === 'publish' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+              }`}
             >
               Publish
             </button>
@@ -1176,171 +1445,226 @@ function StudioApp() {
           />
         ) : (
           <>
-            {/* Split Hero Section */}
-        <section className="max-w-6xl mx-auto px-6 pt-12 pb-12">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center py-2">
-              <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-3">
-                Website Templates · Live Browser IDE · Cloud Hosting
-              </p>
-              <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight text-zinc-950 dark:text-zinc-100 leading-[1.08] text-balance mb-5">
-                Handcrafted websites, ready to edit and deploy.
-              </h1>
-              <p className="text-base text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-xl mb-8">
-                Inspect every template live, import folders, ZIPs, or GitHub repos (HTML, CSS, JS, or React/TypeScript) into the browser workspace, and ship straight to GitHub Pages, Netlify, Vercel, Cloudflare, Firebase, or Hostinger.
-              </p>
+            {/* Editorial Split Hero */}
+            <section className="max-w-6xl mx-auto px-6 pt-12 pb-14">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+                <div className="lg:col-span-6 flex flex-col justify-center">
+                  <p className="text-xs font-medium text-blue-700 dark:text-blue-400 mb-3">
+                    Browser IDE &amp; Template Catalog
+                  </p>
+                  <h1 className="font-display text-4xl sm:text-[46px] font-bold tracking-tight text-zinc-950 dark:text-zinc-50 leading-[1.06] text-balance mb-4">
+                    Websites you can inspect, edit live, and deploy.
+                  </h1>
+                  <p className="text-[15px] text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-lg mb-7">
+                    Preview source templates in real time, customize code or collaborate in the browser workspace, and publish straight to your preferred host.
+                  </p>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => navigateTo('home', 'catalog')}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span>Browse Projects</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPublishPage(null)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Code2 className="w-4 h-4" />
-                  <span>Upload a Website</span>
-                </button>
+                  <div className="flex flex-wrap items-center gap-3 mb-9">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('workspace')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Code2 className="w-4 h-4" />
+                      <span>Open Workspace</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('home', 'catalog')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Browse Projects</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <dl className="grid grid-cols-3 gap-5 pt-6 border-t border-zinc-200/80 dark:border-zinc-800/80 max-w-lg">
+                    <div>
+                      <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Multi-file Editor
+                      </dt>
+                      <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        Folders, ZIP &amp; GitHub
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Collaboration
+                      </dt>
+                      <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        Live rooms &amp; diffs
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        One-click Ship
+                      </dt>
+                      <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        6 hosting targets
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="lg:col-span-6">
+                  <div className="rounded-xl overflow-hidden border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900">
+                    <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-950 flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                      <span className="truncate">draftline.studio / architecture-editorial</span>
+                      <span className="text-zinc-400 dark:text-zinc-500 shrink-0">Responsive Preview</span>
+                    </div>
+                    <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 overflow-hidden">
+                      <img
+                        src="/src/assets/images/showcase_architecture_editorial_1795321335904.jpg"
+                        alt="Architectural website project preview"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
+            </section>
 
-            <div className="lg:col-span-6">
-              <div className="h-full min-h-[280px] rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900">
-                <img
-                  src="/src/assets/images/showcase_architecture_editorial_1795321335904.jpg"
-                  alt="Architectural website project displayed on a studio monitor"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
+            {/* Website Catalog Section */}
+            <section
+              id="catalog"
+              className="max-w-6xl mx-auto px-6 py-12 border-t border-zinc-200/80 dark:border-zinc-800/80"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-6">
+                <div>
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+                      Project Catalog
+                    </h2>
+                    <span className="font-mono text-xs tabular-nums text-zinc-400 dark:text-zinc-500">
+                      {filteredProjects.length}
+                    </span>
+                  </div>
+                  <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
+                    Inspect any build, open it in Workspace, or download the source bundle.
+                  </p>
+                </div>
 
-        {/* Website Catalog Section */}
-        <section
-          id="catalog"
-          className="max-w-6xl mx-auto px-6 py-14 border-t border-zinc-200 dark:border-zinc-800"
-        >
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8">
-            <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
-                Project Catalog
-              </h2>
-              <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-                Select any project to inspect its live build, modify source files, or download for personal use.
-              </p>
-            </div>
+                {/* Search, Price Filter & Sort */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search templates or stack..."
+                      aria-label="Search website projects"
+                      className="pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 w-52 sm:w-56"
+                    />
+                  </div>
 
-            {/* Search & Price Filter */}
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search projects..."
-                  aria-label="Search website projects"
-                  className="pl-9 pr-3 py-2 text-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 w-56"
-                />
-              </div>
+                  <div className="flex items-center p-0.5 bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg">
+                    {(['all', 'free', 'paid'] as const).map((pf) => (
+                      <button
+                        key={pf}
+                        type="button"
+                        onClick={() => setPriceFilter(pf)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer whitespace-nowrap ${
+                          priceFilter === pf
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                        }`}
+                      >
+                        {pf}
+                      </button>
+                    ))}
+                  </div>
 
-              <div className="flex items-center p-1 bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg">
-                {(['all', 'free', 'paid'] as const).map((pf) => (
-                  <button
-                    key={pf}
-                    type="button"
-                    onClick={() => setPriceFilter(pf)}
-                    className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
-                      priceFilter === pf
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
-                    }`}
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                    aria-label="Sort projects"
+                    className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-200 focus:outline-none focus:border-blue-600 cursor-pointer"
                   >
-                    {pf}
-                  </button>
-                ))}
+                    <option value="featured">Sort: Featured</option>
+                    <option value="views">Most Viewed</option>
+                    <option value="downloads">Most Downloaded</option>
+                    <option value="recent">Recently Updated</option>
+                  </select>
+                </div>
               </div>
-            </div>
-          </div>
 
-          {/* Interactive Category Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5 mb-8">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  categoryFilter === cat
-                    ? 'bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950'
-                    : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
+              {/* Clean Architectural Category Tab Bar */}
+              <div className="flex items-center gap-6 overflow-x-auto border-b border-zinc-200/80 dark:border-zinc-800/80 mb-8">
+                {CATEGORIES.map((cat) => {
+                  const active = categoryFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`pb-3 text-xs font-medium border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'border-blue-700 dark:border-blue-500 text-zinc-950 dark:text-zinc-50 font-semibold'
+                          : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
 
-          {projectsLoading && allProjects.length === 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
-              {[1, 2, 3].map((n) => (
-                <div
-                  key={n}
-                  className="h-80 rounded-xl bg-zinc-200/60 dark:bg-zinc-900 animate-pulse border border-zinc-200 dark:border-zinc-800"
-                />
-              ))}
-            </div>
-          ) : filteredProjects.length === 0 ? (
-            <div className="py-16 text-center bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl">
-              <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-3">
-                No projects match your current filters.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setCategoryFilter('All');
-                  setPriceFilter('all');
-                }}
-                className="px-4 py-2 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-              >
-                Clear filters
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
-              {filteredProjects.map((project) => (
-                <ProjectCard
-                  key={project.id}
-                  project={project}
-                  isOwned={ownedProjectIds.has(project.id)}
-                  onInspect={(proj, startInEditor) => {
-                    setWorkbenchEditStart(Boolean(startInEditor));
-                    setWorkbenchProject(proj);
-                  }}
-                  onOpenInWorkspace={handleOpenInWorkspace}
-                  onDownloadOrBuy={handleCardDownloadOrBuy}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+              {projectsLoading && allProjects.length === 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {[1, 2, 3].map((n) => (
+                    <div
+                      key={n}
+                      className="h-80 rounded-xl bg-zinc-200/60 dark:bg-zinc-900 animate-pulse border border-zinc-200 dark:border-zinc-800"
+                    />
+                  ))}
+                </div>
+              ) : filteredProjects.length === 0 ? (
+                <div className="py-16 text-center bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl">
+                  <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-3">
+                    No projects match your current filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCategoryFilter('All');
+                      setPriceFilter('all');
+                      setSortBy('featured');
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {filteredProjects.map((project) => (
+                    <ProjectCard
+                      key={project.id}
+                      project={project}
+                      isOwned={ownedProjectIds.has(project.id)}
+                      onInspect={(proj, startInEditor) => {
+                        void recordProjectMetric(proj, 'views');
+                        setWorkbenchEditStart(Boolean(startInEditor));
+                        setWorkbenchProject(proj);
+                      }}
+                      onOpenInWorkspace={handleOpenInWorkspace}
+                      onDownloadOrBuy={handleCardDownloadOrBuy}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
           </>
         )}
       </main>
 
-      {/* Clean Editorial Footer (shown on home catalog page) */}
-      {activePage === 'home' && (
-        <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
-          <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
+      {/* Clean Studio Footer (shown outside standalone Workspace view) */}
+      {activePage !== 'workspace' && (
+        <footer className="border-t border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-[#09090B]">
+          <div className="max-w-6xl mx-auto px-6 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
             <div className="flex items-center gap-3">
               <span className="font-display font-semibold text-zinc-950 dark:text-zinc-100">
                 Draftline
@@ -1415,6 +1739,7 @@ function StudioApp() {
             jsCode: js,
             isModified,
           });
+          void recordProjectMetric(proj, 'downloads');
           showToast(`Downloading ${proj.slug}${isModified ? '-modified' : ''}.zip`);
         }}
         onRequestBuy={(proj, html, css, js, isModified) => {
@@ -1457,6 +1782,7 @@ function StudioApp() {
             isModified: purchaseTarget.isModified,
           });
           showToast(`Downloaded ${purchaseTarget.project.slug}.zip`);
+          void recordProjectMetric(purchaseTarget.project, 'downloads');
         }}
       />
 
@@ -1486,9 +1812,11 @@ function StudioApp() {
             cssCode: proj.cssCode,
             jsCode: proj.jsCode,
           });
+          void recordProjectMetric(proj, 'downloads');
           showToast(`Downloading ${proj.slug}.zip`);
         }}
         onInspectProject={(proj) => {
+          void recordProjectMetric(proj, 'views');
           setWorkbenchEditStart(true);
           setWorkbenchProject(proj);
         }}

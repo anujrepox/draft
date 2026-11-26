@@ -10,8 +10,23 @@ export interface KeyboardShortcutHandlers {
   onToggleLibrary?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + P */
   onQuickOpen?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + F */
+  onFind?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + H */
+  onReplace?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + Shift + F */
+  onFindInFiles?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + / or ? (outside inputs) */
+  onToggleShortcuts?: () => boolean | void;
   /** Triggered on Escape */
   onEscape?: () => boolean | void;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
 }
 
 /**
@@ -32,6 +47,18 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
       const current = handlersRef.current;
       const isMod = (e.metaKey || e.ctrlKey) && !e.altKey;
+
+      if (isMod && e.shiftKey) {
+        const lowerKey = e.key.toLowerCase();
+        if (lowerKey === 'f' && current.onFindInFiles) {
+          const handled = current.onFindInFiles();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+      }
 
       if (isMod && !e.shiftKey) {
         const lowerKey = e.key.toLowerCase();
@@ -68,6 +95,43 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
           if (handled !== false) {
             e.preventDefault();
             e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'f' && current.onFind) {
+          const handled = current.onFind();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'h' && current.onReplace) {
+          const handled = current.onReplace();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (e.key === '/' && current.onToggleShortcuts) {
+          const handled = current.onToggleShortcuts();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === '?' && !isEditableElement(e.target)) {
+        if (current.onToggleShortcuts) {
+          const handled = current.onToggleShortcuts();
+          if (handled !== false) {
+            e.preventDefault();
           }
           return;
         }

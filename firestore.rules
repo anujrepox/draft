@@ -53,7 +53,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'title', 'slug', 'summary', 'category', 'priceCents',
           'stackLabel', 'coverImage', 'htmlCode', 'cssCode', 'jsCode',
-          'ownerId', 'authorName', 'licenseType', 'createdAt', 'updatedAt'
+          'ownerId', 'authorName', 'licenseType', 'createdAt', 'updatedAt',
+          'viewsCount', 'downloadsCount'
         ])
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
         && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 100 && data.slug.matches('^[a-z0-9\\-]+$')
@@ -68,6 +69,8 @@ service cloud.firestore {
         && data.ownerId is string && isValidId(data.ownerId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
         && data.licenseType is string && data.licenseType in ['Personal Use', 'Personal & Client']
+        && (!('viewsCount' in data) || (data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000))
+        && (!('downloadsCount' in data) || (data.downloadsCount is number && data.downloadsCount >= 0 && data.downloadsCount <= 100000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -316,6 +319,50 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation helper: PersonalTodo
+    function isValidPersonalTodo(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'completed', 'priority',
+          'projectKey', 'projectLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'completed', 'priority',
+          'projectKey', 'projectLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.completed is bool
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && data.projectKey is string && data.projectKey.size() >= 1 && data.projectKey.size() <= 128
+        && data.projectLabel is string && data.projectLabel.size() >= 1 && data.projectLabel.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation helper: WorkspaceTodo
+    function isValidWorkspaceTodo(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'title', 'completed', 'priority',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'title', 'completed', 'priority',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId is string && isValidId(data.workspaceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.completed is bool
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Workspace Master Gate Helpers
     function isWorkspaceOwner(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId))
@@ -379,22 +426,44 @@ service cloud.firestore {
         && isValidProject(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('viewsCount' in incoming()) || incoming().viewsCount == 0)
+        && (!('downloadsCount' in incoming()) || incoming().downloadsCount == 0);
       allow update: if isVerified()
         && isValidId(projectId)
         && isValidProject(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
           (
-            existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'slug', 'summary', 'category', 'priceCents',
-              'stackLabel', 'coverImage', 'htmlCode', 'cssCode', 'jsCode',
-              'licenseType', 'updatedAt'
-            ])
+            incoming().updatedAt == request.time
+            && (
+              isAdmin() ||
+              (
+                existing().ownerId == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'slug', 'summary', 'category', 'priceCents',
+                  'stackLabel', 'coverImage', 'htmlCode', 'cssCode', 'jsCode',
+                  'licenseType', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+            && (
+              ('viewsCount' in existing() && existing().viewsCount is number && incoming().viewsCount == existing().viewsCount + 1) ||
+              (!('viewsCount' in existing()) && incoming().viewsCount == 1)
+            )
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloadsCount'])
+            && (
+              ('downloadsCount' in existing() && existing().downloadsCount is number && incoming().downloadsCount == existing().downloadsCount + 1) ||
+              (!('downloadsCount' in existing()) && incoming().downloadsCount == 1)
+            )
           )
         );
       allow delete: if isVerified()
@@ -702,6 +771,45 @@ service cloud.firestore {
             isWorkspaceOwner(workspaceId)
           );
       }
+
+      // Shared Workspace To-Do List
+      match /todos/{todoId} {
+        allow get: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(todoId)
+          && canReadWorkspace(workspaceId);
+        allow list: if isVerified()
+          && resource.data.workspaceId == workspaceId
+          && canReadWorkspace(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(todoId)
+          && isValidWorkspaceTodo(incoming())
+          && incoming().workspaceId == workspaceId
+          && incoming().createdByUid == request.auth.uid
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && canEditWorkspace(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(todoId)
+          && isValidWorkspaceTodo(incoming())
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'completed', 'priority', 'updatedByUid', 'updatedByName', 'updatedAt'
+          ])
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(todoId)
+          && canEditWorkspace(workspaceId);
+      }
     }
 
     // Per-user collaboration bookmark index (no PII)
@@ -814,6 +922,40 @@ service cloud.firestore {
           && isValidId(fileId)
           && userId == request.auth.uid;
       }
+    }
+
+    // Personal To-Do List Stored in Firebase per Signed-In User
+    match /users/{userId}/todos/{todoId} {
+      allow get: if isVerified()
+        && isValidId(userId)
+        && isValidId(todoId)
+        && userId == request.auth.uid;
+      allow list: if isVerified()
+        && userId == request.auth.uid
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(todoId)
+        && userId == request.auth.uid
+        && isValidPersonalTodo(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidId(todoId)
+        && userId == request.auth.uid
+        && isValidPersonalTodo(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'completed', 'priority', 'projectKey', 'projectLabel', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isValidId(todoId)
+        && userId == request.auth.uid;
     }
 
     // Private personal-use license purchases

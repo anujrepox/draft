@@ -43,6 +43,14 @@ import {
   AlertTriangle,
   Cloud,
   LogOut,
+  Send,
+  ListTodo,
+  Keyboard,
+  PanelLeft,
+  PanelLeftClose,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -65,6 +73,8 @@ import {
   WorkspaceMemberRecord,
   WorkspaceMemberRole,
   WorkspacePresenceRecord,
+  TodoItem,
+  TodoPriority,
 } from '../types';
 import {
   buildBundledErrorPreviewHtml,
@@ -127,10 +137,35 @@ import {
   subscribeToUserSavedProjects,
 } from '../utils/workspaceCloudStorage';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import {
+  clearCompletedPersonalTodos,
+  clearCompletedWorkspaceTodos,
+  createPersonalTodo,
+  createWorkspaceTodo,
+  deletePersonalTodo,
+  deleteWorkspaceTodo,
+  generateTodoId,
+  readLocalTodos,
+  subscribeToPersonalTodos,
+  subscribeToWorkspaceTodos,
+  updatePersonalTodo,
+  updateWorkspaceTodo,
+  writeLocalTodos,
+} from '../utils/todoStorage';
 import { CodeEditor } from './CodeEditor';
 import { CollaborateModal } from './CollaborateModal';
 import { DeployModal } from './DeployModal';
+import { FindReplaceBar, ProjectSearchFileResult } from './FindReplaceBar';
+import { ShortcutsModal } from './ShortcutsModal';
+import { TodoListPanel } from './TodoListPanel';
 import { GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
+import {
+  FindReplaceOptions,
+  TextMatch,
+  findMatchesInText,
+  replaceAllMatchesInText,
+  replaceSingleMatchInText,
+} from '../utils/findReplace';
 
 interface WorkspacePageProps {
   templates: ProjectItem[];
@@ -256,6 +291,38 @@ function getFileExtensionBadge(filename: string): string {
   const base = filename.split('/').pop() || filename;
   if (!base.includes('.')) return '';
   return (base.split('.').pop() || '').toUpperCase().slice(0, 5);
+}
+
+function isProjectAssetFile(file: WorkspaceFile): boolean {
+  return Boolean(
+    file.isBinary ||
+      /\.(png|jpe?g|gif|webp|svg|ico|avif|bmp|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf)$/i.test(
+        file.path,
+      ),
+  );
+}
+
+function countTreeFiles(nodes: FileTreeNode[]): number {
+  let count = 0;
+  for (const n of nodes) {
+    if (n.type === 'file') {
+      count += 1;
+    } else {
+      count += countTreeFiles(n.children);
+    }
+  }
+  return count;
+}
+
+function collectTreeDirPaths(nodes: FileTreeNode[]): string[] {
+  const dirs: string[] = [];
+  for (const n of nodes) {
+    if (n.type === 'dir') {
+      dirs.push(n.path);
+      dirs.push(...collectTreeDirPaths(n.children));
+    }
+  }
+  return dirs;
 }
 
 interface PreviewConsoleEntry {
@@ -418,6 +485,25 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     line: number;
     nonce: number;
   } | null>(null);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [findReplaceShowReplace, setFindReplaceShowReplace] = useState(false);
+  const [findReplaceScope, setFindReplaceScope] = useState<'file' | 'project'>('file');
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [findOptions, setFindOptions] = useState<FindReplaceOptions>({
+    caseSensitive: false,
+    wholeWord: false,
+    useRegex: false,
+  });
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [focusSearchRequest, setFocusSearchRequest] = useState<{
+    path: string;
+    line: number;
+    start: number;
+    end: number;
+    focusTextarea?: boolean;
+    nonce: number;
+  } | null>(null);
   const cloudFilePathsRef = useRef<Set<string>>(new Set());
   const lastCloudContentRef = useRef<Record<string, string>>({});
   const hasInitializedCloudBaselineRef = useRef(false);
@@ -453,10 +539,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [addFilesTargetDir, setAddFilesTargetDir] = useState<string>('');
   const [explorerFilter, setExplorerFilter] = useState('');
+  const [explorerScope, setExplorerScope] = useState<'all' | 'assets'>('all');
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
+  const [folderRenameValue, setFolderRenameValue] = useState('');
   const [renamingTabPath, setRenamingTabPath] = useState<string | null>(null);
   const [tabRenameValue, setTabRenameValue] = useState('');
+  const [draggedTreeItem, setDraggedTreeItem] = useState<{
+    type: 'file' | 'dir';
+    path: string;
+  } | null>(null);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
   const [unsavedPaths, setUnsavedPaths] = useState<string[]>([]);
   const [sessionTouchedPaths, setSessionTouchedPaths] = useState<string[]>([]);
 
@@ -469,6 +563,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [snapshotLabel, setSnapshotLabel] = useState('');
 
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -484,13 +579,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
-  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(
+    () => !initialDraft && !initialProject && !collabWorkspaceId,
+  );
   const [newProjectTitleInput, setNewProjectTitleInput] = useState('');
   const [newProjectDescInput, setNewProjectDescInput] = useState('');
-  const [newProjectMode, setNewProjectMode] = useState<'fresh' | 'upload'>('fresh');
+  const [newProjectMode, setNewProjectMode] = useState<'fresh' | 'upload' | 'collab'>('fresh');
   const [newProjectFreshKind, setNewProjectFreshKind] = useState<'starter' | 'blank'>('starter');
+  const [newProjectCollabCode, setNewProjectCollabCode] = useState('');
+  const [newProjectCollabError, setNewProjectCollabError] = useState<string | null>(null);
+  const [joiningFromNewProject, setJoiningFromNewProject] = useState(false);
   const [pendingSwitchAction, setPendingSwitchAction] = useState<
-    | { kind: 'new_project'; defaultMode: 'fresh' | 'upload' }
+    | { kind: 'new_project'; defaultMode: 'fresh' | 'upload' | 'collab' }
     | { kind: 'close_project' }
     | { kind: 'open_saved'; project: SavedWorkspaceProject }
     | { kind: 'open_templates' }
@@ -541,6 +641,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [deployments, setDeployments] = useState<
     Partial<Record<DeployProvider, DeployResult>>
   >({});
+  const [todoPanelOpen, setTodoPanelOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [workspaceTodos, setWorkspaceTodos] = useState<TodoItem[]>(() => readLocalTodos());
 
   // Direct Publish Modal (publish straight to Draftline site OR choose external host)
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -593,19 +696,35 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     return { filesChanged, added, modified, deleted };
   }, [liveDiffsByPath]);
   const derivedCode = useMemo(() => derivePrimaryCodeFromFiles(files), [files]);
+  const assetFilesCount = useMemo(
+    () => files.filter((f) => isProjectAssetFile(f)).length,
+    [files],
+  );
+  const effectiveExplorerScope = assetFilesCount > 0 ? explorerScope : 'all';
   const visibleFiles = useMemo(() => {
     const q = explorerFilter.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.path.toLowerCase().includes(q));
-  }, [files, explorerFilter]);
+    return files.filter((f) => {
+      if (effectiveExplorerScope === 'assets' && !isProjectAssetFile(f)) return false;
+      if (q && !f.path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [files, explorerFilter, effectiveExplorerScope]);
   const visibleFolders = useMemo(() => {
+    if (effectiveExplorerScope === 'assets') return [];
     const q = explorerFilter.trim().toLowerCase();
     if (!q) return customFolders;
     return customFolders.filter((folder) => folder.toLowerCase().includes(q));
-  }, [customFolders, explorerFilter]);
+  }, [customFolders, explorerFilter, effectiveExplorerScope]);
   const fileTree = useMemo(
     () => buildFileTree(visibleFiles, visibleFolders),
     [visibleFiles, visibleFolders],
+  );
+  const allTreeDirPaths = useMemo(() => collectTreeDirPaths(fileTree), [fileTree]);
+  const areAllDirsCollapsed = useMemo(
+    () =>
+      allTreeDirPaths.length > 0 &&
+      allTreeDirPaths.every((dirPath) => Boolean(collapsedDirs[dirPath])),
+    [allTreeDirPaths, collapsedDirs],
   );
   const htmlPages = useMemo(
     () =>
@@ -686,6 +805,213 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
     return subscribeToUserCollabRefs(user.uid, setCollabRefs);
   }, [user]);
+
+  // Subscribe to shared collaboration room todos, personal Firebase todos, or local browser todos
+  useEffect(() => {
+    if (activeCollabId && user && user.emailVerified) {
+      return subscribeToWorkspaceTodos(activeCollabId, (items) => {
+        setWorkspaceTodos(items);
+      });
+    }
+    if (user && user.emailVerified) {
+      return subscribeToPersonalTodos(user.uid, (items) => {
+        setWorkspaceTodos(items);
+      });
+    }
+    setWorkspaceTodos(readLocalTodos());
+    const onLocalSync = () => setWorkspaceTodos(readLocalTodos());
+    window.addEventListener('draftline-local-todos-updated', onLocalSync);
+    return () => {
+      window.removeEventListener('draftline-local-todos-updated', onLocalSync);
+    };
+  }, [activeCollabId, user]);
+
+  const workspaceTodoProjectKey = activeProjectId || (siteTitle.trim() ? `site:${slugify(siteTitle)}` : 'general');
+  const workspaceTodoProjectLabel = siteTitle.trim() || 'Workspace';
+
+  const activeWorkspaceTodoCount = useMemo(
+    () => workspaceTodos.filter((t) => !t.completed).length,
+    [workspaceTodos],
+  );
+
+  const handleWorkspaceAddTodo = async (title: string, priority: TodoPriority) => {
+    try {
+      if (activeCollabId && user && user.emailVerified) {
+        if (isCollabReadOnly) {
+          onNotify('Viewer role cannot add tasks in this room.');
+          return;
+        }
+        await createWorkspaceTodo({
+          workspaceId: activeCollabId,
+          user,
+          title,
+          priority,
+        });
+        return;
+      }
+      if (user && user.emailVerified) {
+        await createPersonalTodo({
+          user,
+          title,
+          priority,
+          projectKey: workspaceTodoProjectKey,
+          projectLabel: workspaceTodoProjectLabel,
+        });
+        return;
+      }
+      const now = Date.now();
+      const next: TodoItem[] = [
+        {
+          id: generateTodoId(),
+          title,
+          completed: false,
+          priority,
+          projectKey: workspaceTodoProjectKey,
+          projectLabel: workspaceTodoProjectLabel,
+          createdAtMs: now,
+          updatedAtMs: now,
+          source: 'local',
+        },
+        ...readLocalTodos(),
+      ];
+      writeLocalTodos(next);
+      setWorkspaceTodos(next);
+    } catch {
+      onNotify('Could not add task. Please try again.');
+    }
+  };
+
+  const handleWorkspaceToggleTodo = async (todo: TodoItem) => {
+    const nextCompleted = !todo.completed;
+    if (activeCollabId && user && user.emailVerified) {
+      if (isCollabReadOnly) {
+        onNotify('Viewer role cannot update tasks in this room.');
+        return;
+      }
+      setWorkspaceTodos((prev) =>
+        prev.map((t) =>
+          t.id === todo.id ? { ...t, completed: nextCompleted, updatedAtMs: Date.now() } : t,
+        ),
+      );
+      try {
+        await updateWorkspaceTodo({
+          workspaceId: activeCollabId,
+          user,
+          todoId: todo.id,
+          patch: { completed: nextCompleted },
+        });
+      } catch {
+        setWorkspaceTodos((prev) =>
+          prev.map((t) => (t.id === todo.id ? { ...t, completed: todo.completed } : t)),
+        );
+        onNotify('Could not update task. Please try again.');
+      }
+      return;
+    }
+    if (user && user.emailVerified) {
+      setWorkspaceTodos((prev) =>
+        prev.map((t) =>
+          t.id === todo.id ? { ...t, completed: nextCompleted, updatedAtMs: Date.now() } : t,
+        ),
+      );
+      try {
+        await updatePersonalTodo({
+          user,
+          todoId: todo.id,
+          patch: { completed: nextCompleted },
+        });
+      } catch {
+        setWorkspaceTodos((prev) =>
+          prev.map((t) => (t.id === todo.id ? { ...t, completed: todo.completed } : t)),
+        );
+        onNotify('Could not update task. Please try again.');
+      }
+      return;
+    }
+    const now = Date.now();
+    const next = readLocalTodos().map((t) =>
+      t.id === todo.id ? { ...t, completed: nextCompleted, updatedAtMs: now } : t,
+    );
+    writeLocalTodos(next);
+    setWorkspaceTodos(next);
+  };
+
+  const handleWorkspaceUpdateTodo = async (
+    todoId: string,
+    patch: { title?: string; priority?: TodoPriority },
+  ) => {
+    try {
+      if (activeCollabId && user && user.emailVerified) {
+        if (isCollabReadOnly) return;
+        await updateWorkspaceTodo({
+          workspaceId: activeCollabId,
+          user,
+          todoId,
+          patch,
+        });
+        return;
+      }
+      if (user && user.emailVerified) {
+        await updatePersonalTodo({ user, todoId, patch });
+        return;
+      }
+      const now = Date.now();
+      const next = readLocalTodos().map((t) =>
+        t.id === todoId
+          ? {
+              ...t,
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+              updatedAtMs: now,
+            }
+          : t,
+      );
+      writeLocalTodos(next);
+      setWorkspaceTodos(next);
+    } catch {
+      onNotify('Could not save task changes.');
+    }
+  };
+
+  const handleWorkspaceDeleteTodo = async (todoId: string) => {
+    try {
+      if (activeCollabId && user && user.emailVerified) {
+        if (isCollabReadOnly) return;
+        await deleteWorkspaceTodo({ workspaceId: activeCollabId, todoId });
+        return;
+      }
+      if (user && user.emailVerified) {
+        await deletePersonalTodo({ user, todoId });
+        return;
+      }
+      const next = readLocalTodos().filter((t) => t.id !== todoId);
+      writeLocalTodos(next);
+      setWorkspaceTodos(next);
+    } catch {
+      onNotify('Could not delete task.');
+    }
+  };
+
+  const handleWorkspaceClearCompletedTodos = async (completedIds: string[]) => {
+    if (completedIds.length === 0) return;
+    try {
+      if (activeCollabId && user && user.emailVerified) {
+        if (isCollabReadOnly) return;
+        await clearCompletedWorkspaceTodos({ workspaceId: activeCollabId, todoIds: completedIds });
+        return;
+      }
+      if (user && user.emailVerified) {
+        await clearCompletedPersonalTodos({ user, todoIds: completedIds });
+        return;
+      }
+      const removeSet = new Set(completedIds);
+      const next = readLocalTodos().filter((t) => !removeSet.has(t.id));
+      writeLocalTodos(next);
+      setWorkspaceTodos(next);
+    } catch {
+      onNotify('Could not clear completed tasks.');
+    }
+  };
 
   const handleJoinCollabRoom = async (targetWsId: string, code: string | null) => {
     if (!user) {
@@ -1257,7 +1583,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         importModalOpen ||
         githubSetupOpen ||
         templatesModalOpen ||
-        snapshotsOpen
+        snapshotsOpen ||
+        shortcutsOpen
       ) {
         return false;
       }
@@ -1275,6 +1602,36 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setQuickOpenIndex(0);
       setQuickOpenVisible((v) => !v);
       return true;
+    },
+    onFind: () => {
+      if (!hasFiles) return false;
+      openFindReplace({ showReplace: false, scope: 'file' });
+      return true;
+    },
+    onReplace: () => {
+      if (!hasFiles) return false;
+      openFindReplace({ showReplace: true, scope: 'file' });
+      return true;
+    },
+    onFindInFiles: () => {
+      if (!hasFiles) return false;
+      openFindReplace({ showReplace: false, scope: 'project' });
+      return true;
+    },
+    onToggleShortcuts: () => {
+      setShortcutsOpen((v) => !v);
+      return true;
+    },
+    onEscape: () => {
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return true;
+      }
+      if (findReplaceOpen) {
+        setFindReplaceOpen(false);
+        return true;
+      }
+      return false;
     },
   });
 
@@ -1329,6 +1686,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pendingSwitchAction]);
+
+  useEffect(() => {
+    if (!newProjectModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !joiningFromNewProject) {
+        setNewProjectModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [newProjectModalOpen, joiningFromNewProject]);
 
   const workspaceProject: ProjectItem = useMemo(
     () => ({
@@ -1457,6 +1825,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     ];
     loadWorkspaceFiles(tplFiles, initialProject.title, 'Catalog', false);
     setViewMode('split');
+    setNewProjectModalOpen(false);
     onConsumeInitialProject?.();
   }, [initialProject]);
 
@@ -1544,7 +1913,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = async (e: React.DragEvent<HTMLElement>) => {
     e.preventDefault();
     setIsDragging(false);
 
@@ -1765,12 +2134,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     return true;
   };
 
-  const launchNewProjectModal = (defaultMode: 'fresh' | 'upload' = 'fresh') => {
+  const launchNewProjectModal = (defaultMode: 'fresh' | 'upload' | 'collab' = 'fresh') => {
     setProjectMenuOpen(false);
     setNewProjectTitleInput('');
     setNewProjectDescInput('');
     setNewProjectMode(defaultMode);
     setNewProjectFreshKind('starter');
+    setNewProjectCollabCode('');
+    setNewProjectCollabError(null);
     setNewProjectModalOpen(true);
   };
 
@@ -1804,7 +2175,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const openNewProjectModal = (defaultMode: 'fresh' | 'upload' = 'fresh') => {
+  const openNewProjectModal = (defaultMode: 'fresh' | 'upload' | 'collab' = 'fresh') => {
     setProjectMenuOpen(false);
     const hasOpenWorkspace =
       unsavedPaths.length > 0 ||
@@ -1880,8 +2251,54 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onNotify(`Created project "${resolvedTitle}".`);
   };
 
+  const handleJoinCollabFromNewProjectModal = async () => {
+    setNewProjectCollabError(null);
+    if (!user) {
+      setNewProjectCollabError('Sign in with Google first to join a collaboration project.');
+      return;
+    }
+    const trimmed = newProjectCollabCode.trim();
+    if (!trimmed) {
+      setNewProjectCollabError('Enter the collaboration code shared by the project admin.');
+      return;
+    }
+    setJoiningFromNewProject(true);
+    try {
+      const res = await submitCodeJoinRequest({ user, rawCodeInput: trimmed });
+      if (res.kind === 'already_member') {
+        await handleJoinCollabRoom(res.workspaceId, res.code);
+        setPendingOutgoingRequest(null);
+        setNewProjectModalOpen(false);
+      } else {
+        setPendingOutgoingRequest({
+          workspaceId: res.workspaceId,
+          workspaceTitle: res.workspaceTitle,
+          ownerName: res.ownerName,
+          code: res.code,
+          status: 'pending',
+          assignedRole: 'none',
+        });
+        setNewProjectModalOpen(false);
+        setCollabModalTab('join');
+        setCollabModalOpen(true);
+        onNotify(`Invite request sent to ${res.ownerName}. Waiting for approval.`);
+      }
+    } catch (err) {
+      setNewProjectCollabError(
+        err instanceof Error ? err.message : 'Unable to send collaboration request.',
+      );
+    } finally {
+      setJoiningFromNewProject(false);
+    }
+  };
+
   const handleCreateFreshFromModal = (e: React.FormEvent) => {
     e.preventDefault();
+    if (newProjectMode === 'collab') {
+      handleJoinCollabFromNewProjectModal();
+      return;
+    }
+    if (newProjectMode !== 'fresh') return;
     handleNewProject(
       newProjectFreshKind === 'starter',
       newProjectTitleInput,
@@ -2028,6 +2445,57 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setRenameValue(targetPath);
   };
 
+  const moveSingleFilePath = (oldPath: string, cleanNext: string): boolean => {
+    if (isCollabReadOnly) return false;
+    if (!cleanNext || cleanNext === oldPath) return false;
+    if (files.some((f) => f.path.toLowerCase() === cleanNext.toLowerCase() && f.path !== oldPath)) {
+      onNotify(`A file named "${cleanNext}" already exists.`);
+      return false;
+    }
+    const oldFile = files.find((f) => f.path === oldPath);
+    if (!oldFile) return false;
+    lastLocalTypedAtRef.current[cleanNext] = Date.now();
+    setFiles((prev) => prev.map((f) => (f.path === oldPath ? { ...f, path: cleanNext } : f)));
+    setOpenTabs((prev) => prev.map((p) => (p === oldPath ? cleanNext : p)));
+    setUnsavedPaths((prev) => Array.from(new Set([...prev.filter((p) => p !== oldPath), cleanNext])));
+    setSessionTouchedPaths((prev) =>
+      Array.from(new Set([...prev.filter((p) => p !== oldPath), cleanNext])),
+    );
+    if (activeFilePath === oldPath) setActiveFilePath(cleanNext);
+    if (previewEntryPath === oldPath) setPreviewEntryPath(cleanNext);
+    if (oldPath in lastCloudContentRef.current) {
+      lastCloudContentRef.current[cleanNext] = lastCloudContentRef.current[oldPath];
+      delete lastCloudContentRef.current[oldPath];
+    }
+    setLiveDiffsByPath((prev) => {
+      if (!(oldPath in prev)) return prev;
+      const next = { ...prev, [cleanNext]: prev[oldPath] };
+      delete next[oldPath];
+      return next;
+    });
+    const parentParts = cleanNext.split('/').slice(0, -1);
+    if (parentParts.length > 0) {
+      setCollapsedDirs((prev) => {
+        const next = { ...prev };
+        let accum = '';
+        for (const part of parentParts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+        return next;
+      });
+    }
+    if (activeCollabId && user) {
+      renameWorkspaceFileInCloud({
+        workspaceId: activeCollabId,
+        user,
+        oldPath,
+        newFile: { ...oldFile, path: cleanNext },
+      }).catch(() => {});
+    }
+    return true;
+  };
+
   const handleConfirmRename = (e: React.FormEvent) => {
     e.preventDefault();
     if (!renamingPath) return;
@@ -2040,38 +2508,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setRenamingPath(null);
       return;
     }
-    if (files.some((f) => f.path.toLowerCase() === cleanNext.toLowerCase())) {
-      onNotify(`A file named "${cleanNext}" already exists.`);
-      return;
-    }
-    const oldFile = files.find((f) => f.path === renamingPath);
-    lastLocalTypedAtRef.current[cleanNext] = Date.now();
-    setFiles((prev) => prev.map((f) => (f.path === renamingPath ? { ...f, path: cleanNext } : f)));
-    setOpenTabs((prev) => prev.map((p) => (p === renamingPath ? cleanNext : p)));
-    setUnsavedPaths((prev) => Array.from(new Set([...prev.filter((p) => p !== renamingPath), cleanNext])));
-    setSessionTouchedPaths((prev) =>
-      Array.from(new Set([...prev.filter((p) => p !== renamingPath), cleanNext])),
-    );
-    if (activeFilePath === renamingPath) setActiveFilePath(cleanNext);
-    if (previewEntryPath === renamingPath) setPreviewEntryPath(cleanNext);
-    if (renamingPath in lastCloudContentRef.current) {
-      lastCloudContentRef.current[cleanNext] = lastCloudContentRef.current[renamingPath];
-      delete lastCloudContentRef.current[renamingPath];
-    }
-    setLiveDiffsByPath((prev) => {
-      if (!(renamingPath in prev)) return prev;
-      const next = { ...prev, [cleanNext]: prev[renamingPath] };
-      delete next[renamingPath];
-      return next;
-    });
-    if (activeCollabId && user && oldFile) {
-      renameWorkspaceFileInCloud({
-        workspaceId: activeCollabId,
-        user,
-        oldPath: renamingPath,
-        newFile: { ...oldFile, path: cleanNext },
-      }).catch(() => {});
-    }
+    const moved = moveSingleFilePath(renamingPath, cleanNext);
+    if (!moved) return;
     setRenamingPath(null);
     const nextLang = languageFromFilePath(cleanNext);
     onNotify(
@@ -2354,10 +2792,207 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onNotify(`Removed folder ${folderPath}/`);
   };
 
-  const handleUpdateActiveFileContent = (nextContent: string) => {
-    if (!activeFilePath || isCollabReadOnly) return;
-    const targetPath = activeFilePath;
-    const prevLocalText = files.find((f) => f.path === targetPath)?.content ?? '';
+  const handleStartRenameFolder = (folderPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to rename folders.');
+      return;
+    }
+    setRenamingPath(null);
+    setRenamingFolderPath(folderPath);
+    setFolderRenameValue(folderPath);
+  };
+
+  const moveFolderPath = (oldFolderPath: string, cleanNextFolder: string): boolean => {
+    if (isCollabReadOnly) return false;
+    if (!cleanNextFolder || cleanNextFolder === oldFolderPath) return false;
+    const oldLow = oldFolderPath.toLowerCase();
+    const nextLow = cleanNextFolder.toLowerCase();
+    if (nextLow.startsWith(`${oldLow}/`)) {
+      onNotify('Cannot move a folder inside itself.');
+      return false;
+    }
+
+    const oldPrefix = `${oldFolderPath}/`;
+    const oldPrefixLow = oldPrefix.toLowerCase();
+    const remappedFiles: Array<{ oldPath: string; newPath: string; file: WorkspaceFile }> = [];
+    const existingOutside = new Set(
+      files
+        .filter((f) => !f.path.toLowerCase().startsWith(oldPrefixLow))
+        .map((f) => f.path.toLowerCase()),
+    );
+
+    for (const f of files) {
+      if (f.path.toLowerCase().startsWith(oldPrefixLow)) {
+        const suffix = f.path.slice(oldPrefix.length);
+        const newPath = `${cleanNextFolder}/${suffix}`;
+        if (existingOutside.has(newPath.toLowerCase())) {
+          onNotify(`Cannot move folder: "${newPath}" already exists.`);
+          return false;
+        }
+        remappedFiles.push({ oldPath: f.path, newPath, file: f });
+      }
+    }
+
+    const remapPath = (p: string): string => {
+      if (p.toLowerCase().startsWith(oldPrefixLow)) {
+        return `${cleanNextFolder}/${p.slice(oldPrefix.length)}`;
+      }
+      return p;
+    };
+
+    const nowTs = Date.now();
+    for (const item of remappedFiles) {
+      lastLocalTypedAtRef.current[item.newPath] = nowTs;
+      if (item.oldPath in lastCloudContentRef.current) {
+        lastCloudContentRef.current[item.newPath] = lastCloudContentRef.current[item.oldPath];
+        delete lastCloudContentRef.current[item.oldPath];
+      }
+    }
+
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.path.toLowerCase().startsWith(oldPrefixLow) ? { ...f, path: remapPath(f.path) } : f,
+      ),
+    );
+    setOpenTabs((prev) => prev.map(remapPath));
+    setUnsavedPaths((prev) => Array.from(new Set(prev.map(remapPath))));
+    setSessionTouchedPaths((prev) => Array.from(new Set(prev.map(remapPath))));
+    if (activeFilePath) setActiveFilePath(remapPath(activeFilePath));
+    if (previewEntryPath) setPreviewEntryPath(remapPath(previewEntryPath));
+
+    setLiveDiffsByPath((prev) => {
+      let changed = false;
+      const next: Record<string, FileLiveDiffState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const mapped = remapPath(k);
+        if (mapped !== k) changed = true;
+        next[mapped] = v;
+      }
+      return changed ? next : prev;
+    });
+
+    const nextCustomFoldersSet = new Set<string>();
+    for (const d of customFolders) {
+      const low = d.toLowerCase();
+      if (low === oldLow) {
+        nextCustomFoldersSet.add(cleanNextFolder);
+      } else if (low.startsWith(oldPrefixLow)) {
+        nextCustomFoldersSet.add(`${cleanNextFolder}/${d.slice(oldPrefix.length)}`);
+      } else {
+        nextCustomFoldersSet.add(d);
+      }
+    }
+    if (remappedFiles.length === 0) {
+      nextCustomFoldersSet.add(cleanNextFolder);
+    }
+    const nextFolders = Array.from(nextCustomFoldersSet);
+    setCustomFolders(nextFolders);
+
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.toLowerCase() === oldLow) {
+          delete next[k];
+          next[cleanNextFolder] = v;
+        } else if (k.toLowerCase().startsWith(oldPrefixLow)) {
+          delete next[k];
+          next[`${cleanNextFolder}/${k.slice(oldPrefix.length)}`] = v;
+        }
+      }
+      const parts = cleanNextFolder.split('/').slice(0, -1);
+      let accum = '';
+      for (const part of parts) {
+        accum = accum ? `${accum}/${part}` : part;
+        next[accum] = false;
+      }
+      return next;
+    });
+
+    if (activeCollabId && user) {
+      for (const item of remappedFiles) {
+        renameWorkspaceFileInCloud({
+          workspaceId: activeCollabId,
+          user,
+          oldPath: item.oldPath,
+          newFile: { ...item.file, path: item.newPath },
+        }).catch(() => {});
+      }
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        folders: nextFolders,
+      }).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleConfirmRenameFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingFolderPath) return;
+    if (isCollabReadOnly) {
+      setRenamingFolderPath(null);
+      return;
+    }
+    const cleanNext = normalizeWorkspacePath(folderRenameValue.trim());
+    if (!cleanNext || cleanNext === renamingFolderPath) {
+      setRenamingFolderPath(null);
+      return;
+    }
+    const moved = moveFolderPath(renamingFolderPath, cleanNext);
+    if (!moved) return;
+    setRenamingFolderPath(null);
+    onNotify(`Renamed folder to ${cleanNext}/`);
+  };
+
+  const handleDropIntoDirectory = (targetDir: string) => {
+    const dragged = draggedTreeItem;
+    setDropTargetDir(null);
+    setDraggedTreeItem(null);
+    if (!dragged || isCollabReadOnly) return;
+
+    const baseName = dragged.path.split('/').pop() || dragged.path;
+    const nextPath = targetDir ? `${targetDir}/${baseName}` : baseName;
+    if (nextPath.toLowerCase() === dragged.path.toLowerCase()) return;
+
+    if (dragged.type === 'file') {
+      if (moveSingleFilePath(dragged.path, nextPath)) {
+        onNotify(`Moved ${baseName} to ${targetDir ? `${targetDir}/` : 'root'}`);
+      }
+      return;
+    }
+
+    if (
+      targetDir.toLowerCase() === dragged.path.toLowerCase() ||
+      targetDir.toLowerCase().startsWith(`${dragged.path.toLowerCase()}/`)
+    ) {
+      onNotify('Cannot move a folder inside itself.');
+      return;
+    }
+
+    if (moveFolderPath(dragged.path, nextPath)) {
+      onNotify(`Moved ${baseName}/ to ${targetDir ? `${targetDir}/` : 'root'}`);
+    }
+  };
+
+  const handleToggleAllFolders = () => {
+    if (allTreeDirPaths.length === 0) return;
+    const shouldExpand = areAllDirsCollapsed;
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      for (const dirPath of allTreeDirPaths) {
+        next[dirPath] = !shouldExpand;
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateFileContentByPath = (targetPath: string, nextContent: string) => {
+    if (isCollabReadOnly) return;
+    const existingFile = files.find((f) => f.path === targetPath);
+    if (!existingFile || existingFile.isBinary) return;
+    const prevLocalText = existingFile.content ?? '';
     lastLocalTypedAtRef.current[targetPath] = Date.now();
     lastCloudContentRef.current[targetPath] = nextContent;
     setLiveDiffsByPath((prev) => {
@@ -2412,13 +3047,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       if (fileSyncTimersRef.current[targetPath]) {
         window.clearTimeout(fileSyncTimersRef.current[targetPath]);
       }
-      const existingFile = files.find((f) => f.path === targetPath);
       const filePayload: WorkspaceFile = {
         path: targetPath,
         content: nextContent,
-        isBinary: Boolean(existingFile?.isBinary),
-        mimeType: existingFile?.mimeType,
-        dataUrl: existingFile?.dataUrl,
+        isBinary: false,
+        mimeType: existingFile.mimeType,
+        dataUrl: existingFile.dataUrl,
       };
       fileSyncTimersRef.current[targetPath] = window.setTimeout(() => {
         delete fileSyncTimersRef.current[targetPath];
@@ -2437,6 +3071,184 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           .catch(() => {});
       }, 450);
     }
+  };
+
+  const handleUpdateActiveFileContent = (nextContent: string) => {
+    if (!activeFilePath) return;
+    handleUpdateFileContentByPath(activeFilePath, nextContent);
+  };
+
+  const openFindReplace = (opts?: { showReplace?: boolean; scope?: 'file' | 'project' }) => {
+    if (viewMode === 'preview') {
+      setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+    }
+    if (opts?.showReplace !== undefined) {
+      setFindReplaceShowReplace(opts.showReplace);
+    }
+    if (opts?.scope) {
+      setFindReplaceScope(opts.scope);
+    }
+    setFindReplaceOpen(true);
+  };
+
+  const activeFileSearch = useMemo(() => {
+    if (!findReplaceOpen || !activeFile || activeFile.isBinary || !findQuery) {
+      return { matches: [] as TextMatch[], error: null as string | null };
+    }
+    return findMatchesInText(activeFile.content, findQuery, findOptions);
+  }, [findReplaceOpen, activeFile, findQuery, findOptions]);
+
+  const clampedActiveMatchIndex =
+    activeFileSearch.matches.length === 0
+      ? -1
+      : Math.min(activeMatchIndex, activeFileSearch.matches.length - 1);
+
+  useEffect(() => {
+    setActiveMatchIndex(0);
+  }, [findQuery, findOptions, activeFilePath]);
+
+  const projectSearch = useMemo(() => {
+    if (!findReplaceOpen || findReplaceScope !== 'project' || !findQuery) {
+      return {
+        results: [] as ProjectSearchFileResult[],
+        totalMatches: 0,
+        error: null as string | null,
+      };
+    }
+    const results: ProjectSearchFileResult[] = [];
+    let totalMatches = 0;
+    let firstError: string | null = null;
+    for (const file of files) {
+      if (file.isBinary) continue;
+      const res = findMatchesInText(file.content, findQuery, findOptions);
+      if (res.error) {
+        firstError = res.error;
+        break;
+      }
+      if (res.matches.length > 0) {
+        results.push({ path: file.path, matches: res.matches });
+        totalMatches += res.matches.length;
+      }
+    }
+    return { results, totalMatches, error: firstError };
+  }, [findReplaceOpen, findReplaceScope, findQuery, findOptions, files]);
+
+  const jumpToActiveFileMatch = (idx: number, focusTextarea = false) => {
+    if (!activeFile || activeFileSearch.matches.length === 0) return;
+    const normalizedIdx =
+      ((idx % activeFileSearch.matches.length) + activeFileSearch.matches.length) %
+      activeFileSearch.matches.length;
+    const match = activeFileSearch.matches[normalizedIdx];
+    setActiveMatchIndex(normalizedIdx);
+    setFocusSearchRequest({
+      path: activeFile.path,
+      line: match.line,
+      start: match.start,
+      end: match.end,
+      focusTextarea,
+      nonce: Date.now(),
+    });
+  };
+
+  const handleNextMatch = () => {
+    jumpToActiveFileMatch(clampedActiveMatchIndex + 1, false);
+  };
+
+  const handlePrevMatch = () => {
+    jumpToActiveFileMatch(clampedActiveMatchIndex - 1, false);
+  };
+
+  const handleReplaceCurrent = () => {
+    if (
+      isCollabReadOnly ||
+      !activeFile ||
+      activeFile.isBinary ||
+      clampedActiveMatchIndex < 0
+    ) {
+      return;
+    }
+    const match = activeFileSearch.matches[clampedActiveMatchIndex];
+    if (!match) return;
+    const nextContent = replaceSingleMatchInText(
+      activeFile.content,
+      match,
+      findQuery,
+      replaceQuery,
+      findOptions,
+    );
+    handleUpdateFileContentByPath(activeFile.path, nextContent);
+    const remaining = Math.max(0, activeFileSearch.matches.length - 1);
+    if (remaining > 0) {
+      const nextIdx = clampedActiveMatchIndex >= remaining ? 0 : clampedActiveMatchIndex;
+      setActiveMatchIndex(nextIdx);
+    }
+  };
+
+  const handleReplaceAllInFile = () => {
+    if (isCollabReadOnly || !activeFile || activeFile.isBinary || !findQuery) return;
+    const res = replaceAllMatchesInText(activeFile.content, findQuery, replaceQuery, findOptions);
+    if (res.error || res.count === 0) return;
+    handleUpdateFileContentByPath(activeFile.path, res.nextText);
+    setActiveMatchIndex(0);
+    onNotify(
+      `Replaced ${res.count} ${res.count === 1 ? 'occurrence' : 'occurrences'} in ${activeFile.path.split('/').pop()}.`,
+    );
+  };
+
+  const handleReplaceInProjectFile = (targetPath: string) => {
+    if (isCollabReadOnly || !findQuery) return;
+    const file = files.find((f) => f.path === targetPath && !f.isBinary);
+    if (!file) return;
+    const res = replaceAllMatchesInText(file.content, findQuery, replaceQuery, findOptions);
+    if (res.error || res.count === 0) return;
+    handleUpdateFileContentByPath(file.path, res.nextText);
+    onNotify(
+      `Replaced ${res.count} ${res.count === 1 ? 'occurrence' : 'occurrences'} in ${file.path}.`,
+    );
+  };
+
+  const handleReplaceAllInProject = () => {
+    if (isCollabReadOnly || !findQuery) return;
+    let totalCount = 0;
+    let filesModified = 0;
+    for (const file of files) {
+      if (file.isBinary) continue;
+      const res = replaceAllMatchesInText(file.content, findQuery, replaceQuery, findOptions);
+      if (res.error) {
+        onNotify(`Invalid regex: ${res.error}`);
+        return;
+      }
+      if (res.count > 0) {
+        totalCount += res.count;
+        filesModified += 1;
+        handleUpdateFileContentByPath(file.path, res.nextText);
+      }
+    }
+    if (totalCount > 0) {
+      onNotify(
+        `Replaced ${totalCount} ${totalCount === 1 ? 'match' : 'matches'} across ${filesModified} ${
+          filesModified === 1 ? 'file' : 'files'
+        }.`,
+      );
+    }
+  };
+
+  const handleSelectProjectMatch = (filePath: string, match: TextMatch) => {
+    handleOpenFile(filePath);
+    if (viewMode === 'preview') {
+      setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+    }
+    setActiveMatchIndex(match.index);
+    window.setTimeout(() => {
+      setFocusSearchRequest({
+        path: filePath,
+        line: match.line,
+        start: match.start,
+        end: match.end,
+        focusTextarea: false,
+        nonce: Date.now(),
+      });
+    }, 30);
   };
 
   const applyAccent = (hex: string) => {
@@ -2691,16 +3503,82 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
       if (node.type === 'dir') {
-        const isCollapsed = Boolean(collapsedDirs[node.path]) && !explorerFilter.trim();
+        const isCollapsed =
+          Boolean(collapsedDirs[node.path]) &&
+          !explorerFilter.trim() &&
+          effectiveExplorerScope === 'all';
+        const isDropHover = dropTargetDir === node.path;
+        const folderFileCount = countTreeFiles(node.children);
+
+        if (renamingFolderPath === node.path) {
+          return (
+            <form
+              key={`rename-dir-${node.path}`}
+              onSubmit={handleConfirmRenameFolder}
+              style={{ paddingLeft: `${8 + depth * 14}px` }}
+              className="pr-1 py-0.5 flex items-center gap-1"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={folderRenameValue}
+                onChange={(e) => setFolderRenameValue(e.target.value)}
+                onBlur={() => setRenamingFolderPath(null)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setRenamingFolderPath(null);
+                }}
+                aria-label="Rename folder"
+                className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-blue-600 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none"
+              />
+            </form>
+          );
+        }
+
         return (
           <div key={`dir-${node.path}`}>
-            <div className="group/dir flex items-center justify-between rounded-md hover:bg-zinc-200/50 dark:hover:bg-zinc-900 pr-1 transition-colors">
+            <div
+              draggable={!isCollabReadOnly}
+              onDragStart={(e) => {
+                if (isCollabReadOnly) return;
+                e.stopPropagation();
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', node.path);
+                setDraggedTreeItem({ type: 'dir', path: node.path });
+              }}
+              onDragEnd={() => {
+                setDraggedTreeItem(null);
+                setDropTargetDir(null);
+              }}
+              onDragOver={(e) => {
+                if (!draggedTreeItem || draggedTreeItem.path === node.path) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (dropTargetDir !== node.path) setDropTargetDir(node.path);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node) && dropTargetDir === node.path) {
+                  setDropTargetDir(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (!draggedTreeItem) return;
+                e.preventDefault();
+                e.stopPropagation();
+                handleDropIntoDirectory(node.path);
+              }}
+              className={`group/dir flex items-center justify-between rounded-md pr-1 transition-colors ${
+                isDropHover
+                  ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-blue-500'
+                  : 'hover:bg-zinc-200/50 dark:hover:bg-zinc-900'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() =>
                   setCollapsedDirs((prev) => ({ ...prev, [node.path]: !prev[node.path] }))
                 }
-                style={{ paddingLeft: `${8 + depth * 12}px` }}
+                style={{ paddingLeft: `${8 + depth * 14}px` }}
                 className="flex-1 min-w-0 py-1 text-left text-xs flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 cursor-pointer"
               >
                 {isCollapsed ? (
@@ -2714,52 +3592,70 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
                 )}
                 <span className="truncate font-medium">{node.name}</span>
+                {isCollapsed && folderFileCount > 0 && (
+                  <span className="text-[10px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
+                    {folderFileCount}
+                  </span>
+                )}
               </button>
               <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
-                    setCreatingFolder(false);
-                    setCreatingFile(true);
-                    setNewFilename(`${node.path}/`);
-                  }}
-                  title={`New file inside ${node.path}`}
-                  aria-label={`New file inside ${node.name}`}
-                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-                >
-                  <FilePlus className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
-                    setCreatingFile(false);
-                    setCreatingFolder(true);
-                    setNewFolderName(`${node.path}/`);
-                  }}
-                  title={`New subfolder inside ${node.path}`}
-                  aria-label={`New subfolder inside ${node.name}`}
-                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-                >
-                  <FolderPlus className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
-                    setAddFilesTargetDir(node.path);
-                    addFilesInputRef.current?.click();
-                  }}
-                  title={`Add files into ${node.path}`}
-                  aria-label={`Add files into ${node.name}`}
-                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-                >
-                  <Upload className="w-3 h-3" />
-                </button>
+                {!isCollabReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                        setCreatingFolder(false);
+                        setCreatingFile(true);
+                        setNewFilename(`${node.path}/`);
+                      }}
+                      title={`New file inside ${node.path}`}
+                      aria-label={`New file inside ${node.name}`}
+                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                    >
+                      <FilePlus className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                        setCreatingFile(false);
+                        setCreatingFolder(true);
+                        setNewFolderName(`${node.path}/`);
+                      }}
+                      title={`New subfolder inside ${node.path}`}
+                      aria-label={`New subfolder inside ${node.name}`}
+                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                    >
+                      <FolderPlus className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCollapsedDirs((prev) => ({ ...prev, [node.path]: false }));
+                        setAddFilesTargetDir(node.path);
+                        addFilesInputRef.current?.click();
+                      }}
+                      title={`Add files into ${node.path}`}
+                      aria-label={`Add files into ${node.name}`}
+                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                    >
+                      <Upload className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleStartRenameFolder(node.path, e)}
+                      title={`Rename folder ${node.name}`}
+                      aria-label={`Rename folder ${node.name}`}
+                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={async (e) => {
@@ -2773,23 +3669,28 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   }}
                   title={`Export folder ${node.name} as .zip`}
                   aria-label={`Export folder ${node.name} as zip`}
-                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-blue-700 dark:hover:text-blue-400 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                  className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-blue-700 dark:hover:text-blue-400 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                 >
                   <FolderArchive className="w-3 h-3" />
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => handleDeleteFolder(node.path, e)}
-                  title={`Delete folder ${node.name}`}
-                  aria-label={`Delete folder ${node.name}`}
-                  className="opacity-0 group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-950/60 cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
+                {!isCollabReadOnly && (
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteFolder(node.path, e)}
+                    title={`Delete folder ${node.name}`}
+                    aria-label={`Delete folder ${node.name}`}
+                    className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-950/60 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             </div>
             {!isCollapsed && (
-              <div className="ml-3 pl-1 border-l border-zinc-200/70 dark:border-zinc-800/70">
+              <div
+                style={{ marginLeft: `${14 + depth * 14}px` }}
+                className="border-l border-zinc-200/70 dark:border-zinc-800/70"
+              >
                 {renderTreeNodes(node.children, depth + 1)}
               </div>
             )}
@@ -2800,12 +3701,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       const isActive = activeFilePath === node.path && viewMode !== 'preview';
       const isUnsaved = unsavedPaths.includes(node.path);
       const extBadge = getFileExtensionBadge(node.name);
+      const isImageThumbnail = Boolean(
+        node.file?.isBinary &&
+          node.file.dataUrl &&
+          (node.file.mimeType?.startsWith('image/') ||
+            /\.(png|jpe?g|gif|webp|svg|ico|avif|bmp)$/i.test(node.name)),
+      );
       if (renamingPath === node.path) {
         return (
           <form
             key={`rename-${node.path}`}
             onSubmit={handleConfirmRename}
-            style={{ paddingLeft: `${8 + depth * 12 + 8}px` }}
+            style={{ paddingLeft: `${depth > 0 ? 12 : 18}px` }}
             className="pr-1 py-0.5 flex items-center gap-1"
           >
             <input
@@ -2817,6 +3724,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setRenamingPath(null);
               }}
+              aria-label="Rename file"
               className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-blue-600 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none"
             />
           </form>
@@ -2826,9 +3734,26 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       return (
         <div
           key={`file-${node.path}`}
-          style={{ paddingLeft: `${8 + depth * 12 + 12}px` }}
+          style={{ paddingLeft: `${depth > 0 ? 12 : 20}px` }}
           title={node.path}
+          draggable={!isCollabReadOnly}
+          onDragStart={(e) => {
+            if (isCollabReadOnly) return;
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', node.path);
+            setDraggedTreeItem({ type: 'file', path: node.path });
+          }}
+          onDragEnd={() => {
+            setDraggedTreeItem(null);
+            setDropTargetDir(null);
+          }}
           onClick={() => handleOpenFile(node.path)}
+          onDoubleClick={(e) => {
+            if (!isCollabReadOnly) {
+              handleStartRename(node.path, e);
+            }
+          }}
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
@@ -2844,7 +3769,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           }`}
         >
           <span className="flex items-center gap-2 min-w-0">
-            <LanguageFileIcon language={node.name} className="w-4 h-4 shrink-0" />
+            {isImageThumbnail && node.file?.dataUrl ? (
+              <img
+                src={node.file.dataUrl}
+                alt=""
+                className="w-4 h-4 rounded-xs object-cover border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shrink-0"
+              />
+            ) : (
+              <LanguageFileIcon language={node.name} className="w-4 h-4 shrink-0" />
+            )}
             <span className="truncate">{node.name}</span>
             {isUnsaved && (
               <span
@@ -2910,28 +3843,32 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               }}
               aria-label={`Export ${node.name} as zip`}
               title="Export file as .zip"
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-blue-700 dark:hover:text-blue-400 transition-opacity cursor-pointer"
+              className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-blue-700 dark:hover:text-blue-400 transition-opacity cursor-pointer"
             >
               <FolderArchive className="w-3 h-3" />
             </button>
-            <button
-              type="button"
-              onClick={(e) => handleStartRename(node.path, e)}
-              aria-label={`Rename ${node.name}`}
-              title="Rename file"
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-opacity cursor-pointer"
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => handleDeleteFile(node.path, e)}
-              aria-label={`Delete ${node.name}`}
-              title="Delete file"
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-950/60 text-zinc-500 hover:text-red-600 transition-opacity cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+            {!isCollabReadOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => handleStartRename(node.path, e)}
+                  aria-label={`Rename ${node.name}`}
+                  title="Rename file"
+                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-opacity cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteFile(node.path, e)}
+                  aria-label={`Delete ${node.name}`}
+                  title="Delete file"
+                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-950/60 text-zinc-500 hover:text-red-600 transition-opacity cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            )}
             {extBadge && (
               <span className="group-hover:hidden text-[10px] font-sans font-normal text-zinc-400 dark:text-zinc-500">
                 {extBadge}
@@ -2945,6 +3882,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   return (
     <section
       onDragOver={(e) => {
+        if (draggedTreeItem || !Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault();
         setIsDragging(true);
       }}
@@ -2953,7 +3891,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           setIsDragging(false);
         }
       }}
-      onDrop={handleDrop}
+      onDrop={(e) => {
+        if (draggedTreeItem) {
+          setDraggedTreeItem(null);
+          setDropTargetDir(null);
+          return;
+        }
+        handleDrop(e);
+      }}
       className="relative w-full flex flex-col min-h-screen lg:h-dvh lg:overflow-hidden bg-white dark:bg-zinc-950"
     >
       {/* Drag Overlay */}
@@ -3059,8 +4004,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       />
 
       {/* Studio Top Bar */}
-      <div className="h-12 px-4 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-950 flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-3 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="h-12 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-[#09090B] flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           {onBackToProjects && (
             <>
               <button
@@ -3075,6 +4020,20 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               <span className="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800 shrink-0" />
             </>
           )}
+
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
+            aria-label={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
+            className="hidden lg:inline-flex p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors shrink-0 cursor-pointer"
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            ) : (
+              <PanelLeft className="w-3.5 h-3.5" />
+            )}
+          </button>
 
           {/* Unified Project Title & Actions Menu */}
           <div ref={projectMenuRef} className="relative flex items-center gap-0.5 min-w-0">
@@ -3168,12 +4127,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     ) : hasTreeEntries || Boolean(activeProjectId) || sourceOrigin === 'New Project' ? (
                       <>
                         <UserPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                        <span>Add Collaboration</span>
+                        <span>Collaboration</span>
                       </>
                     ) : (
                       <>
                         <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                        <span>Join with Code</span>
+                        <span>Collaboration</span>
                       </>
                     )}
                   </span>
@@ -3458,7 +4417,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             title={
               activeCollabId
                 ? 'Collaboration Code, Requests & Team Access'
-                : 'Add Collaboration to this project'
+                : 'Collaboration'
             }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               pendingJoinRequestsCount > 0
@@ -3482,22 +4441,52 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     : `Collaborators${collabMembers.length > 0 ? ` · ${collabMembers.length}` : ''}`
                 : pendingOutgoingRequest?.status === 'pending'
                   ? 'Waiting Approval...'
-                  : 'Add Collaboration'}
+                  : 'Collaboration'}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleSaveProject}
-            title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5 text-zinc-400" />
-            <span>{activeCollabId ? 'Sync' : 'Save'}</span>
-            {unsavedPaths.length > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-            )}
-          </button>
+          {/* Compact Utility Strip: To-Do · Save · Shortcuts */}
+          <div className="inline-flex items-center p-0.5 rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/70">
+            <button
+              type="button"
+              onClick={() => setTodoPanelOpen(true)}
+              title={activeCollabId ? 'Shared Room To-Do List' : 'Open To-Do List'}
+              className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ListTodo className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+              <span className="hidden md:inline">To-Do</span>
+              {activeWorkspaceTodoCount > 0 && (
+                <span className="font-mono text-[11px] tabular-nums text-blue-700 dark:text-blue-400">
+                  {activeWorkspaceTodoCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveProject}
+              title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-zinc-400" />
+              <span className="hidden lg:inline">{activeCollabId ? 'Sync' : 'Save'}</span>
+              {unsavedPaths.length > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard Shortcuts (Ctrl/Cmd + / or ?)"
+              aria-label="Keyboard Shortcuts"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <span className="hidden sm:block h-4 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5 shrink-0" />
 
           {/* Export .zip Menu */}
           <div ref={exportMenuRef} className="relative">
@@ -3694,7 +4683,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             type="button"
             onClick={() => openPublishModal('site')}
             title="Publish to site or deploy live (Cmd/Ctrl + Enter to Deploy)"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-1"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Publish</span>
           </button>
@@ -3707,9 +4696,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 title={`Signed in as ${user.email || user.displayName || 'Google User'}`}
                 className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span className="w-5 h-5 rounded bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
-                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
-                </span>
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Profile avatar'}
+                    referrerPolicy="no-referrer"
+                    className="w-5 h-5 rounded object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                  />
+                ) : (
+                  <span className="w-5 h-5 rounded bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                    {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                  </span>
+                )}
                 <span className="hidden md:inline max-w-[96px] truncate">
                   {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Account'}
                 </span>
@@ -3839,12 +4837,36 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       {/* Main Studio Body: Explorer | Editor | Preview */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left Explorer Sidebar */}
-        <aside className="w-full lg:w-[248px] shrink-0 bg-zinc-50/70 dark:bg-zinc-950 border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0">
-          <div className="flex-1 min-h-0 flex flex-col px-3 pt-3.5 pb-2">
-            <div className="px-1.5 pb-2 flex items-center justify-between shrink-0">
+        {sidebarOpen && (
+        <aside className="w-full lg:w-[252px] shrink-0 bg-[#FAFAFA] dark:bg-[#09090B] border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0">
+          <div className="flex-1 min-h-0 flex flex-col px-3 pt-3 pb-2">
+            <div
+              onDragOver={(e) => {
+                if (!draggedTreeItem || !draggedTreeItem.path.includes('/')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (dropTargetDir !== '__root__') setDropTargetDir('__root__');
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node) && dropTargetDir === '__root__') {
+                  setDropTargetDir(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (!draggedTreeItem) return;
+                e.preventDefault();
+                e.stopPropagation();
+                handleDropIntoDirectory('');
+              }}
+              className={`px-1.5 pb-2 flex items-center justify-between shrink-0 rounded-md transition-colors ${
+                dropTargetDir === '__root__'
+                  ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-blue-500'
+                  : ''
+              }`}
+            >
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                  Explorer
+                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  Files
                 </span>
                 {hasFiles && (
                   <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -3866,6 +4888,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
                   >
                     <Search className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {allTreeDirPaths.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleAllFolders}
+                    title={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                    aria-label={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                  >
+                    {areAllDirsCollapsed ? (
+                      <ChevronsUpDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronsDownUp className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 )}
                 {!isCollabReadOnly && (
@@ -3978,14 +5015,44 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
             {hasTreeEntries ? (
               <div className="flex-1 min-h-0 flex flex-col gap-1.5">
-                {files.length > 6 && (
+                {assetFilesCount > 0 && (
+                  <div className="px-1 shrink-0">
+                    <div className="grid grid-cols-2 p-0.5 bg-zinc-200/70 dark:bg-zinc-900 rounded-md border border-zinc-200/70 dark:border-zinc-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setExplorerScope('all')}
+                        className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          effectiveExplorerScope === 'all'
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
+                            : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        All ({files.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExplorerScope('assets')}
+                        className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          effectiveExplorerScope === 'assets'
+                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
+                            : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        Assets ({assetFilesCount})
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {(files.length > 4 || explorerFilter.length > 0) && (
                   <div className="px-1 relative shrink-0">
                     <Search className="w-3 h-3 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={explorerFilter}
                       onChange={(e) => setExplorerFilter(e.target.value)}
-                      placeholder="Filter files..."
+                      placeholder={
+                        effectiveExplorerScope === 'assets' ? 'Filter assets...' : 'Filter files...'
+                      }
                       aria-label="Filter workspace files"
                       className="w-full pl-7 pr-6 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
                     />
@@ -4001,12 +5068,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     )}
                   </div>
                 )}
-                <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+                <div
+                  onDragOver={(e) => {
+                    if (!draggedTreeItem || !draggedTreeItem.path.includes('/')) return;
+                    if (e.target !== e.currentTarget) return;
+                    e.preventDefault();
+                    if (dropTargetDir !== '__root__') setDropTargetDir('__root__');
+                  }}
+                  onDrop={(e) => {
+                    if (!draggedTreeItem || e.target !== e.currentTarget) return;
+                    e.preventDefault();
+                    handleDropIntoDirectory('');
+                  }}
+                  className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5"
+                >
                   {fileTree.length > 0 ? (
                     renderTreeNodes(fileTree)
                   ) : (
                     <div className="px-2 py-2 text-[11px] text-zinc-400">
-                      No matching files.
+                      {effectiveExplorerScope === 'assets'
+                        ? 'No matching project assets.'
+                        : 'No matching files.'}
                     </div>
                   )}
                 </div>
@@ -4046,80 +5128,68 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             )}
           </div>
 
-          {/* Clear Sidebar Footer: Add to Current Project + New Project Button */}
-          <div className="px-3 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2.5 shrink-0 bg-zinc-50/90 dark:bg-zinc-950">
+          {/* Compact Sidebar Footer: Quick Add + New Project */}
+          <div className="px-3 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2 shrink-0 bg-[#FAFAFA] dark:bg-[#09090B]">
             {hasTreeEntries && !isCollabReadOnly && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 px-0.5">
-                  Add to this project
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddFilesTargetDir('');
-                      addFilesInputRef.current?.click();
-                    }}
-                    className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
-                    title="Add files into the open project"
-                  >
-                    <FilePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <span>Add Files</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddFilesTargetDir('');
-                      addFolderInputRef.current?.click();
-                    }}
-                    className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
-                    title="Add a folder into the open project"
-                  >
-                    <FolderPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <span>Add Folder</span>
-                  </button>
-                </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddFilesTargetDir('');
+                    addFilesInputRef.current?.click();
+                  }}
+                  className="flex items-center justify-center gap-1.5 h-7.5 px-2 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                  title="Add files into the open project"
+                >
+                  <FilePlus className="w-3 h-3 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <span>Add Files</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddFilesTargetDir('');
+                    addFolderInputRef.current?.click();
+                  }}
+                  className="flex items-center justify-center gap-1.5 h-7.5 px-2 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                  title="Add a folder into the open project"
+                >
+                  <FolderPlus className="w-3 h-3 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <span>Add Folder</span>
+                </button>
               </div>
             )}
 
-            <div
-              className={
-                hasTreeEntries && !isCollabReadOnly
-                  ? 'pt-2 border-t border-zinc-200/70 dark:border-zinc-800/80 space-y-2'
-                  : 'space-y-2'
-              }
+            <button
+              type="button"
+              onClick={() => openNewProjectModal('fresh')}
+              className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+              title="Create a fresh project or upload a folder, files, or .zip archive"
             >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>New Project</span>
+            </button>
+
+            <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
               <button
                 type="button"
-                onClick={() => openNewProjectModal('fresh')}
-                className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer transition-colors whitespace-nowrap"
-                title="Create a fresh project or upload a folder, files, or .zip archive"
+                onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
+                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>New Project</span>
+                <Layers className="w-3 h-3" />
+                <span>Templates</span>
               </button>
-
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <button
-                  type="button"
-                  onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
-                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
-                >
-                  <Layers className="w-3 h-3" />
-                  <span>Templates</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
-                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
-                >
-                  <GitHubLogo className="w-3 h-3" />
-                  <span>Import GitHub</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
+                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <GitHubLogo className="w-3 h-3" />
+                <span>Import GitHub</span>
+              </button>
             </div>
           </div>
         </aside>
+        )}
 
         {/* Center Pane: Code Editor (shown in Code or Split view) */}
         {(viewMode === 'code' || viewMode === 'split') && (
@@ -4282,6 +5352,25 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       ))}
                     <button
                       type="button"
+                      onClick={() => {
+                        if (findReplaceOpen) {
+                          setFindReplaceOpen(false);
+                        } else {
+                          openFindReplace({ showReplace: true, scope: 'file' });
+                        }
+                      }}
+                      title="Find & Replace (Ctrl/Cmd + F or H)"
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                        findReplaceOpen
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Search className="w-3 h-3" />
+                      <span className="hidden sm:inline">Find</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={async () => {
                         await downloadSingleFile(activeFile);
                         const base = activeFile.path.split('/').pop() || activeFile.path;
@@ -4309,23 +5398,85 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </div>
                 </div>
 
+                <FindReplaceBar
+                  isOpen={findReplaceOpen}
+                  showReplace={findReplaceShowReplace}
+                  onToggleReplace={() => setFindReplaceShowReplace((v) => !v)}
+                  scope={findReplaceScope}
+                  onScopeChange={setFindReplaceScope}
+                  findQuery={findQuery}
+                  onFindQueryChange={setFindQuery}
+                  replaceQuery={replaceQuery}
+                  onReplaceQueryChange={setReplaceQuery}
+                  options={findOptions}
+                  onToggleOption={(key) =>
+                    setFindOptions((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  regexError={
+                    findReplaceScope === 'file' ? activeFileSearch.error : projectSearch.error
+                  }
+                  activeFileMatches={activeFileSearch.matches}
+                  activeMatchIndex={clampedActiveMatchIndex}
+                  onPrevMatch={handlePrevMatch}
+                  onNextMatch={handleNextMatch}
+                  onReplaceCurrent={handleReplaceCurrent}
+                  onReplaceAllInFile={handleReplaceAllInFile}
+                  projectResults={projectSearch.results}
+                  totalProjectMatches={projectSearch.totalMatches}
+                  onSelectProjectMatch={handleSelectProjectMatch}
+                  onReplaceInProjectFile={handleReplaceInProjectFile}
+                  onReplaceAllInProject={handleReplaceAllInProject}
+                  isReadOnly={isCollabReadOnly}
+                  hasActiveTextFile={Boolean(activeFile && !activeFile.isBinary)}
+                  onClose={() => setFindReplaceOpen(false)}
+                />
+
                 {activeFile.isBinary ? (
                   <div className="flex-1 flex items-center justify-center p-6 bg-zinc-50 dark:bg-zinc-950">
                     <div className="max-w-md w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 text-center space-y-4">
                       {activeFile.dataUrl ? (
-                        <img
-                          src={activeFile.dataUrl}
-                          alt={activeFile.path}
-                          className="max-h-64 mx-auto rounded border border-zinc-200 dark:border-zinc-800 object-contain"
-                        />
+                        <div className="p-4 rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-[linear-gradient(45deg,#f4f4f5_25%,transparent_25%,transparent_75%,#f4f4f5_75%,#f4f4f5),linear-gradient(45deg,#f4f4f5_25%,transparent_25%,transparent_75%,#f4f4f5_75%,#f4f4f5)] dark:bg-[linear-gradient(45deg,#18181b_25%,transparent_25%,transparent_75%,#18181b_75%,#18181b),linear-gradient(45deg,#18181b_25%,transparent_25%,transparent_75%,#18181b_75%,#18181b)] bg-[length:16px_16px] bg-[position:0_0,8px_8px]">
+                          <img
+                            src={activeFile.dataUrl}
+                            alt={activeFile.path}
+                            className="max-h-64 mx-auto rounded object-contain"
+                          />
+                        </div>
                       ) : null}
                       <div className="space-y-1">
-                        <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                        <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100 break-all">
                           {activeFile.path}
                         </div>
                         <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                           Binary asset ({activeFile.mimeType || 'asset'}) · Automatically bundled on export
                         </div>
+                      </div>
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(activeFile.path);
+                            onNotify(`Copied path: ${activeFile.path}`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy Path</span>
+                        </button>
+                        {activeFile.dataUrl && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const tag = `<img src="${activeFile.path}" alt="${activeFile.path.split('/').pop()?.replace(/\.[^.]+$/, '') || 'asset'}" />`;
+                              await navigator.clipboard.writeText(tag);
+                              onNotify('Copied <img> tag');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
+                          >
+                            <Code2 className="w-3.5 h-3.5" />
+                            <span>Copy &lt;img&gt;</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4351,6 +5502,23 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     focusLineRequest={
                       focusLineRequest && focusLineRequest.path === activeFile.path
                         ? { line: focusLineRequest.line, nonce: focusLineRequest.nonce }
+                        : null
+                    }
+                    searchMatches={
+                      findReplaceOpen ? activeFileSearch.matches : undefined
+                    }
+                    activeSearchMatchIndex={
+                      findReplaceOpen ? clampedActiveMatchIndex : -1
+                    }
+                    focusSearchRequest={
+                      focusSearchRequest && focusSearchRequest.path === activeFile.path
+                        ? {
+                            line: focusSearchRequest.line,
+                            start: focusSearchRequest.start,
+                            end: focusSearchRequest.end,
+                            focusTextarea: focusSearchRequest.focusTextarea,
+                            nonce: focusSearchRequest.nonce,
+                          }
                         : null
                     }
                     className="flex-1 min-h-0"
@@ -4428,13 +5596,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <div
             className={
               previewFullscreen
-                ? 'fixed inset-0 z-50 flex flex-col bg-zinc-100 dark:bg-zinc-950'
+                ? 'fixed inset-0 z-50 flex flex-col bg-[#F4F4F5] dark:bg-[#0B0B0F]'
                 : `flex-1 ${
                     viewMode === 'split' ? 'lg:w-[52%]' : 'w-full'
-                  } min-h-[420px] lg:min-h-0 flex flex-col bg-zinc-100/90 dark:bg-zinc-950`
+                  } min-h-[420px] lg:min-h-0 flex flex-col bg-[#F4F4F5] dark:bg-[#0B0B0F]`
             }
           >
-            <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950 flex items-center justify-between gap-3 shrink-0">
+            <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 {previewHistory.length > 0 && (
                   <button
@@ -4859,17 +6027,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           aria-modal="true"
           aria-label="New Project"
         >
-          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+          <div className="w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-zinc-800">
               <div>
-                <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                  New Project
+                <h3 className="font-display text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+                  Start a Project
                 </h3>
-                {hasTreeEntries && (
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Starts a fresh workspace for this project.
-                  </p>
-                )}
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  {hasTreeEntries && newProjectMode !== 'collab'
+                    ? 'Creates a clean workspace for your new files.'
+                    : 'Create fresh files, upload an existing folder or .zip, or join a live room.'}
+                </p>
               </div>
               <button
                 type="button"
@@ -4882,53 +6050,58 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </div>
 
             <form onSubmit={handleCreateFreshFromModal} className="p-5 space-y-4">
-              <div className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="new-project-name"
-                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
-                  >
-                    Project Name
-                  </label>
-                  <input
-                    id="new-project-name"
-                    type="text"
-                    autoFocus
-                    value={newProjectTitleInput}
-                    onChange={(e) => setNewProjectTitleInput(e.target.value)}
-                    placeholder={newProjectMode === 'upload' ? 'Optional (uses folder or file name if blank)' : 'e.g. Portfolio Site'}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
-                  />
-                </div>
+              {newProjectMode !== 'collab' && (
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="new-project-name"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                    >
+                      Project Name
+                    </label>
+                    <input
+                      id="new-project-name"
+                      type="text"
+                      autoFocus
+                      value={newProjectTitleInput}
+                      onChange={(e) => setNewProjectTitleInput(e.target.value)}
+                      placeholder={newProjectMode === 'upload' ? 'Optional (uses folder or file name if blank)' : 'e.g. Portfolio Site'}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="new-project-description"
-                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
-                  >
-                    Description <span className="text-zinc-400 font-normal">(optional)</span>
-                  </label>
-                  <textarea
-                    id="new-project-description"
-                    rows={2}
-                    value={newProjectDescInput}
-                    onChange={(e) => setNewProjectDescInput(e.target.value)}
-                    placeholder="What are you building in this project?"
-                    className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 resize-none"
-                  />
+                  <div>
+                    <label
+                      htmlFor="new-project-description"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                    >
+                      Description <span className="text-zinc-400 font-normal">(optional)</span>
+                    </label>
+                    <textarea
+                      id="new-project-description"
+                      rows={2}
+                      value={newProjectDescInput}
+                      onChange={(e) => setNewProjectDescInput(e.target.value)}
+                      placeholder="What are you building in this project?"
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 resize-none"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Two clear creation modes */}
+              {/* Three clear start options */}
               <div className="space-y-2">
                 <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                   Choose how to start
                 </div>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setNewProjectMode('fresh')}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    onClick={() => {
+                      setNewProjectCollabError(null);
+                      setNewProjectMode('fresh');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       newProjectMode === 'fresh'
                         ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -4939,15 +6112,33 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setNewProjectMode('upload')}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    onClick={() => {
+                      setNewProjectCollabError(null);
+                      setNewProjectMode('upload');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       newProjectMode === 'upload'
                         ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
                     <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>Upload Files / ZIP</span>
+                    <span>Upload / ZIP</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewProjectCollabError(null);
+                      setNewProjectMode('collab');
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      newProjectMode === 'collab'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>Join Collaboration</span>
                   </button>
                 </div>
               </div>
@@ -5005,7 +6196,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     </button>
                   </div>
                 </div>
-              ) : (
+              ) : newProjectMode === 'upload' ? (
                 <div className="space-y-3 pt-1">
                   <div className="grid grid-cols-3 gap-2">
                     <button
@@ -5050,6 +6241,152 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     >
                       Cancel
                     </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 pt-1">
+                  {newProjectCollabError && (
+                    <div
+                      role="alert"
+                      className="px-3 py-2 rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                    >
+                      {newProjectCollabError}
+                    </div>
+                  )}
+
+                  {!user ? (
+                    <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 space-y-3">
+                      <div className="space-y-1">
+                        <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
+                          Sign in with Google to join collaboration
+                        </div>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Sign in so you can enter an invite code and edit files together in real time.
+                        </p>
+                      </div>
+                      {onSignIn && (
+                        <button
+                          type="button"
+                          onClick={onSignIn}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+                        >
+                          <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="#4285F4"
+                              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                            />
+                            <path
+                              fill="#34A853"
+                              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                            />
+                            <path
+                              fill="#FBBC05"
+                              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                            />
+                            <path
+                              fill="#EA4335"
+                              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                            />
+                          </svg>
+                          <span>Sign in with Google</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="new-project-collab-code"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                        >
+                          Collaboration Code
+                        </label>
+                        <input
+                          id="new-project-collab-code"
+                          type="text"
+                          autoFocus
+                          value={newProjectCollabCode}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw.includes('http') || raw.includes('collab=') || raw.includes(':')) {
+                              setNewProjectCollabCode(raw);
+                            } else {
+                              const stripped = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+                              if (stripped.length > 3 && stripped.length <= 6) {
+                                setNewProjectCollabCode(`${stripped.slice(0, 3)}-${stripped.slice(3)}`);
+                              } else if (stripped.length > 6) {
+                                setNewProjectCollabCode(`${stripped.slice(0, 4)}-${stripped.slice(4)}`);
+                              } else {
+                                setNewProjectCollabCode(stripped);
+                              }
+                            }
+                          }}
+                          placeholder="K7M-9P2"
+                          className="w-full px-4 py-3 text-center text-lg font-mono font-semibold tracking-[0.22em] bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-300 dark:placeholder:text-zinc-700 focus:outline-none focus:border-blue-600"
+                        />
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center">
+                          Enter the code shared by the project admin to request access.
+                        </p>
+                      </div>
+
+                      {collabRefs.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                            Your Shared Rooms
+                          </div>
+                          <div className="max-h-28 overflow-y-auto space-y-1">
+                            {collabRefs.map((ref) => (
+                              <button
+                                key={ref.workspaceId}
+                                type="button"
+                                disabled={joiningFromNewProject}
+                                onClick={async () => {
+                                  setJoiningFromNewProject(true);
+                                  try {
+                                    await handleJoinCollabRoom(ref.workspaceId, null);
+                                    setNewProjectModalOpen(false);
+                                  } catch (err) {
+                                    setNewProjectCollabError(
+                                      err instanceof Error ? err.message : 'Unable to open shared room.',
+                                    );
+                                  } finally {
+                                    setJoiningFromNewProject(false);
+                                  }
+                                }}
+                                className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 hover:border-blue-500 text-left flex items-center justify-between gap-2 text-xs cursor-pointer"
+                              >
+                                <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                  {ref.title}
+                                </span>
+                                <span className="text-[10px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                                  Open
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setNewProjectModalOpen(false)}
+                      className="px-3.5 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    {user && (
+                      <button
+                        type="submit"
+                        disabled={joiningFromNewProject || !newProjectCollabCode.trim()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-40 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{joiningFromNewProject ? 'Sending...' : 'Join Collaboration'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -6134,6 +7471,31 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           onNotify(`Deployed live to ${res.liveUrl}`);
         }}
         onClose={() => setDeployOpen(false)}
+      />
+
+      {/* To-Do List Popup Modal */}
+      <TodoListPanel
+        isOpen={todoPanelOpen}
+        onClose={() => setTodoPanelOpen(false)}
+        todos={workspaceTodos}
+        isSharedRoom={Boolean(activeCollabId)}
+        sharedRoomTitle={collabWorkspace?.title || siteTitle}
+        isReadOnly={isCollabReadOnly}
+        isSignedIn={Boolean(user)}
+        onSignIn={onSignIn}
+        currentProjectKey={workspaceTodoProjectKey}
+        currentProjectLabel={workspaceTodoProjectLabel}
+        onAddTodo={handleWorkspaceAddTodo}
+        onToggleTodo={handleWorkspaceToggleTodo}
+        onUpdateTodo={handleWorkspaceUpdateTodo}
+        onDeleteTodo={handleWorkspaceDeleteTodo}
+        onClearCompleted={handleWorkspaceClearCompletedTodos}
+      />
+
+      {/* Keyboard Shortcuts List Modal */}
+      <ShortcutsModal
+        isOpen={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
     </section>
   );

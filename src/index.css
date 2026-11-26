@@ -11,6 +11,9 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   h1, h2, h3, .font-display {
@@ -20,6 +23,19 @@
   code, pre, textarea.font-mono {
     font-family: var(--font-mono);
   }
+
+  ::selection {
+    background-color: rgba(29, 78, 216, 0.16);
+    color: inherit;
+  }
+
+  .dark ::selection {
+    background-color: rgba(59, 130, 246, 0.28);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-reduced-motion: reduce) {

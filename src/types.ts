@@ -30,6 +30,8 @@ export interface ProjectItem {
   licenseType: LicenseType;
   createdAtMs: number;
   updatedAtMs: number;
+  viewsCount?: number;
+  downloadsCount?: number;
   isStarterTemplate?: boolean;
   isSyncedToCloud?: boolean;
 }
@@ -278,4 +280,19 @@ export interface FileLiveDiffState {
   deletions: Record<number, LiveDiffDeletionInfo>;
 }
 
+export type TodoPriority = 'low' | 'medium' | 'high';
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  completed: boolean;
+  priority: TodoPriority;
+  projectKey: string;
+  projectLabel: string;
+  createdByName?: string;
+  updatedByName?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  source: 'local' | 'personal' | 'workspace';
+}
 

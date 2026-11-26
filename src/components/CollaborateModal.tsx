@@ -866,7 +866,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                 <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950 space-y-4">
                   <div className="space-y-1">
                     <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
-                      Add collaboration to &ldquo;{siteTitle}&rdquo;
+                      Collaboration for &ldquo;{siteTitle}&rdquo;
                     </div>
                     <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                       {fileCount > 0

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import { Eye, EyeOff, ArrowDown, X } from 'lucide-react';
 import { FileLiveDiffState, LiveDiffDeletionInfo, LiveDiffLineInfo } from '../types';
+import { TextMatch } from '../utils/findReplace';
 import { summarizeFileLiveDiff } from '../utils/lineDiff';
 import {
   CodeLanguage,
@@ -22,6 +23,15 @@ interface CodeEditorProps {
   liveDiff?: FileLiveDiffState;
   onClearLiveDiff?: () => void;
   focusLineRequest?: { line: number; nonce: number } | null;
+  searchMatches?: TextMatch[];
+  activeSearchMatchIndex?: number;
+  focusSearchRequest?: {
+    line: number;
+    start: number;
+    end: number;
+    focusTextarea?: boolean;
+    nonce: number;
+  } | null;
   className?: string;
   minHeightClass?: string;
 }
@@ -173,11 +183,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   liveDiff,
   onClearLiveDiff,
   focusLineRequest = null,
+  searchMatches,
+  activeSearchMatchIndex = -1,
+  focusSearchRequest = null,
   className = '',
   minHeightClass = 'min-h-[260px]',
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
+  const matchLayerRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const diffLayerRef = useRef<HTMLDivElement | null>(null);
   const [overrideLang, setOverrideLang] = React.useState<'auto' | CodeLanguage>('auto');
@@ -252,6 +266,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     );
     ta.scrollTop = targetTop;
     if (preRef.current) preRef.current.scrollTop = targetTop;
+    if (matchLayerRef.current) matchLayerRef.current.scrollTop = targetTop;
     if (gutterRef.current) gutterRef.current.scrollTop = targetTop;
     if (diffLayerRef.current) diffLayerRef.current.scrollTop = targetTop;
   };
@@ -261,6 +276,22 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     scrollToLine(focusLineRequest.line);
     setPinnedDiffTarget(focusLineRequest.line);
   }, [focusLineRequest?.nonce]);
+
+  React.useEffect(() => {
+    if (!focusSearchRequest) return;
+    scrollToLine(focusSearchRequest.line);
+    const ta = textareaRef.current;
+    if (ta) {
+      try {
+        ta.setSelectionRange(focusSearchRequest.start, focusSearchRequest.end);
+      } catch {
+        // ignore selection range errors on rapid edits
+      }
+      if (focusSearchRequest.focusTextarea) {
+        ta.focus();
+      }
+    }
+  }, [focusSearchRequest?.nonce]);
 
   React.useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
@@ -286,6 +317,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       preRef.current.scrollTop = ta.scrollTop;
       preRef.current.scrollLeft = ta.scrollLeft;
     }
+    if (matchLayerRef.current) {
+      matchLayerRef.current.scrollTop = ta.scrollTop;
+      matchLayerRef.current.scrollLeft = ta.scrollLeft;
+    }
     if (gutterRef.current) {
       gutterRef.current.scrollTop = ta.scrollTop;
     }
@@ -293,6 +328,46 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       diffLayerRef.current.scrollTop = ta.scrollTop;
     }
   };
+
+  const renderedMatchNodes = useMemo(() => {
+    if (!searchMatches || searchMatches.length === 0 || !value) return null;
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    const cap = Math.min(searchMatches.length, 1500);
+    for (let i = 0; i < cap; i++) {
+      const m = searchMatches[i];
+      if (m.start < cursor || m.end > value.length) continue;
+      if (m.start > cursor) {
+        nodes.push(
+          <span key={`p-${i}`} className="text-transparent">
+            {value.slice(cursor, m.start)}
+          </span>,
+        );
+      }
+      const isCurrent = i === activeSearchMatchIndex;
+      nodes.push(
+        <mark
+          key={`m-${i}`}
+          className={
+            isCurrent
+              ? 'bg-blue-500/35 dark:bg-blue-500/45 text-transparent ring-1 ring-blue-600/75 dark:ring-blue-400/80 rounded-[2px]'
+              : 'bg-amber-300/45 dark:bg-amber-400/25 text-transparent rounded-[2px]'
+          }
+        >
+          {value.slice(m.start, m.end)}
+        </mark>,
+      );
+      cursor = m.end;
+    }
+    if (cursor < value.length) {
+      nodes.push(
+        <span key="p-tail" className="text-transparent">
+          {value.slice(cursor)}
+        </span>,
+      );
+    }
+    return nodes;
+  }, [searchMatches, activeSearchMatchIndex, value]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (readOnly) return;
@@ -456,6 +531,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 );
               })}
             </div>
+          )}
+
+          {renderedMatchNodes && (
+            <pre
+              ref={matchLayerRef}
+              aria-hidden="true"
+              style={MONO_SYNC_STYLE}
+              className="pointer-events-none absolute inset-0 z-0 m-0 pt-4 pb-8 pl-5 pr-9 font-mono text-[13px] leading-[22px] whitespace-pre overflow-hidden select-none"
+            >
+              {renderedMatchNodes}
+              {value.endsWith('\n') ? <span className="invisible"> </span> : null}
+            </pre>
           )}
 
           <pre
