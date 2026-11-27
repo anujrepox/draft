@@ -8,14 +8,14 @@ export interface KeyboardShortcutHandlers {
   onDeploy?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + B */
   onToggleLibrary?: () => boolean | void;
-  /** Triggered on Cmd/Ctrl + P */
-  onQuickOpen?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + F */
   onFind?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + H */
   onReplace?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Shift + F */
   onFindInFiles?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + Shift + H */
+  onCodeSwap?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + / or ? (outside inputs) */
   onToggleShortcuts?: () => boolean | void;
   /** Triggered on Escape */
@@ -58,6 +58,14 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
           }
           return;
         }
+        if (lowerKey === 'h' && current.onCodeSwap) {
+          const handled = current.onCodeSwap();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
       }
 
       if (isMod && !e.shiftKey) {
@@ -83,15 +91,6 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
         if (lowerKey === 'b' && current.onToggleLibrary) {
           const handled = current.onToggleLibrary();
-          if (handled !== false) {
-            e.preventDefault();
-            e.stopPropagation();
-          }
-          return;
-        }
-
-        if (lowerKey === 'p' && current.onQuickOpen) {
-          const handled = current.onQuickOpen();
           if (handled !== false) {
             e.preventDefault();
             e.stopPropagation();

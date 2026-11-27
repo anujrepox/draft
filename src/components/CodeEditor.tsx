@@ -189,11 +189,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   className = '',
   minHeightClass = 'min-h-[260px]',
 }) => {
+  const editorScrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const preRef = useRef<HTMLPreElement | null>(null);
-  const matchLayerRef = useRef<HTMLPreElement | null>(null);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
-  const diffLayerRef = useRef<HTMLDivElement | null>(null);
+  const wheelAnimRef = useRef<{
+    rafId: number | null;
+    targetTop: number;
+    targetLeft: number;
+    active: boolean;
+  }>({ rafId: null, targetTop: 0, targetLeft: 0, active: false });
   const [overrideLang, setOverrideLang] = React.useState<'auto' | CodeLanguage>('auto');
   const [showLiveDiff, setShowLiveDiff] = React.useState(true);
   const [hoveredDiffTarget, setHoveredDiffTarget] = React.useState<number | null>(null);
@@ -210,7 +213,24 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setHoveredDiffTarget(null);
     setPinnedDiffTarget(null);
     setJumpCursorIdx(0);
+    if (wheelAnimRef.current.rafId !== null) {
+      window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+      wheelAnimRef.current.rafId = null;
+    }
+    wheelAnimRef.current.active = false;
+    if (editorScrollRef.current) {
+      editorScrollRef.current.scrollTop = 0;
+      editorScrollRef.current.scrollLeft = 0;
+    }
   }, [fileName, languageHint]);
+
+  React.useEffect(() => {
+    return () => {
+      if (wheelAnimRef.current.rafId !== null) {
+        window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+      }
+    };
+  }, []);
 
   const effectiveHint: CodeLanguage =
     pathResolution && pathResolution.hasKnownExtension ? pathResolution.language : languageHint;
@@ -256,19 +276,77 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return Array.from(nums).sort((a, b) => a - b);
   }, [diffLinesMap, diffDeletionsMap]);
 
-  const scrollToLine = (lineNum: number) => {
-    const ta = textareaRef.current;
-    if (!ta) return;
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const scrollToLine = (lineNum: number, columnOffset?: number) => {
+    const scroller = editorScrollRef.current;
+    if (!scroller) return;
+    if (wheelAnimRef.current.rafId !== null) {
+      window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+      wheelAnimRef.current.rafId = null;
+    }
+    wheelAnimRef.current.active = false;
     const clamped = Math.max(1, Math.min(lineCount, lineNum));
     const targetTop = Math.max(
       0,
-      EDITOR_PAD_TOP_PX + (clamped - 1) * LINE_HEIGHT_PX - ta.clientHeight * 0.35,
+      EDITOR_PAD_TOP_PX + (clamped - 1) * LINE_HEIGHT_PX - scroller.clientHeight * 0.35,
     );
-    ta.scrollTop = targetTop;
-    if (preRef.current) preRef.current.scrollTop = targetTop;
-    if (matchLayerRef.current) matchLayerRef.current.scrollTop = targetTop;
-    if (gutterRef.current) gutterRef.current.scrollTop = targetTop;
-    if (diffLayerRef.current) diffLayerRef.current.scrollTop = targetTop;
+    let targetLeft = scroller.scrollLeft;
+    if (typeof columnOffset === 'number') {
+      const approxCharPx = 7.8;
+      const caretX = 20 + columnOffset * approxCharPx;
+      const visibleWidth = Math.max(120, scroller.clientWidth - 56);
+      if (caretX < scroller.scrollLeft + 24 || caretX > scroller.scrollLeft + visibleWidth - 48) {
+        targetLeft = Math.max(0, caretX - visibleWidth * 0.4);
+      }
+    }
+    scroller.scrollTo({
+      top: targetTop,
+      left: targetLeft,
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    });
+  };
+
+  const keepCaretVisible = (textOverride?: string) => {
+    const ta = textareaRef.current;
+    const scroller = editorScrollRef.current;
+    if (!ta || !scroller) return;
+    const src = textOverride ?? ta.value;
+    const caretIdx = ta.selectionEnd ?? 0;
+    const before = src.slice(0, caretIdx);
+    const linesBefore = before.split('\n');
+    const lineIdx = linesBefore.length - 1;
+    const colIdx = linesBefore[lineIdx]?.length ?? 0;
+
+    const caretTop = EDITOR_PAD_TOP_PX + lineIdx * LINE_HEIGHT_PX;
+    const caretBottom = caretTop + LINE_HEIGHT_PX;
+    const viewTop = scroller.scrollTop;
+    const viewBottom = viewTop + scroller.clientHeight;
+
+    let nextTop = viewTop;
+    if (caretTop < viewTop + 16) {
+      nextTop = Math.max(0, caretTop - 16);
+    } else if (caretBottom > viewBottom - 20) {
+      nextTop = Math.max(0, caretBottom - scroller.clientHeight + 24);
+    }
+
+    const approxCharPx = 7.8;
+    const caretX = 20 + colIdx * approxCharPx;
+    const codeViewWidth = Math.max(100, scroller.clientWidth - 56);
+    const viewLeft = scroller.scrollLeft;
+    let nextLeft = viewLeft;
+    if (caretX < viewLeft + 20) {
+      nextLeft = Math.max(0, caretX - 32);
+    } else if (caretX > viewLeft + codeViewWidth - 36) {
+      nextLeft = Math.max(0, caretX - codeViewWidth + 48);
+    }
+
+    if (nextTop !== viewTop || nextLeft !== viewLeft) {
+      scroller.scrollTop = nextTop;
+      scroller.scrollLeft = nextLeft;
+    }
   };
 
   React.useEffect(() => {
@@ -279,7 +357,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   React.useEffect(() => {
     if (!focusSearchRequest) return;
-    scrollToLine(focusSearchRequest.line);
+    const lineStart = value.lastIndexOf('\n', Math.max(0, focusSearchRequest.start - 1)) + 1;
+    const col = Math.max(0, focusSearchRequest.start - lineStart);
+    scrollToLine(focusSearchRequest.line, col);
     const ta = textareaRef.current;
     if (ta) {
       try {
@@ -288,17 +368,87 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         // ignore selection range errors on rapid edits
       }
       if (focusSearchRequest.focusTextarea) {
-        ta.focus();
+        ta.focus({ preventScroll: true });
       }
     }
   }, [focusSearchRequest?.nonce]);
 
-  React.useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      handleScroll();
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [value, fileName]);
+  const handleContainerWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const scroller = editorScrollRef.current;
+    if (!scroller || e.ctrlKey || e.metaKey || prefersReducedMotion()) return;
+
+    const linePx = LINE_HEIGHT_PX;
+    const pagePx = Math.max(120, scroller.clientHeight * 0.85);
+    const rawY =
+      e.deltaMode === 1 ? e.deltaY * linePx : e.deltaMode === 2 ? e.deltaY * pagePx : e.deltaY;
+    const rawX =
+      e.deltaMode === 1 ? e.deltaX * linePx : e.deltaMode === 2 ? e.deltaX * pagePx : e.deltaX;
+
+    // Smooth coarse mouse-wheel ticks; pass precision trackpad gestures straight through natively
+    const isDiscreteWheel =
+      e.deltaMode !== 0 ||
+      (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 48);
+
+    if (!isDiscreteWheel) {
+      if (wheelAnimRef.current.active) {
+        wheelAnimRef.current.targetTop = scroller.scrollTop;
+        wheelAnimRef.current.targetLeft = scroller.scrollLeft;
+        wheelAnimRef.current.active = false;
+      }
+      return;
+    }
+
+    const deltaY = e.shiftKey && rawX === 0 ? 0 : rawY;
+    const deltaX = e.shiftKey && rawX === 0 ? rawY : rawX;
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+
+    const anim = wheelAnimRef.current;
+    if (!anim.active) {
+      anim.targetTop = scroller.scrollTop;
+      anim.targetLeft = scroller.scrollLeft;
+    }
+
+    const nextTargetTop = Math.max(0, Math.min(maxTop, anim.targetTop + deltaY));
+    const nextTargetLeft = Math.max(0, Math.min(maxLeft, anim.targetLeft + deltaX));
+
+    if (nextTargetTop === scroller.scrollTop && nextTargetLeft === scroller.scrollLeft) {
+      return;
+    }
+
+    e.preventDefault();
+    anim.targetTop = nextTargetTop;
+    anim.targetLeft = nextTargetLeft;
+    anim.active = true;
+
+    if (anim.rafId === null) {
+      const step = () => {
+        const el = editorScrollRef.current;
+        if (!el || !anim.active) {
+          anim.rafId = null;
+          anim.active = false;
+          return;
+        }
+        const curTop = el.scrollTop;
+        const curLeft = el.scrollLeft;
+        const diffTop = anim.targetTop - curTop;
+        const diffLeft = anim.targetLeft - curLeft;
+
+        if (Math.abs(diffTop) < 0.6 && Math.abs(diffLeft) < 0.6) {
+          el.scrollTop = anim.targetTop;
+          el.scrollLeft = anim.targetLeft;
+          anim.active = false;
+          anim.rafId = null;
+          return;
+        }
+
+        el.scrollTop = curTop + diffTop * 0.28;
+        el.scrollLeft = curLeft + diffLeft * 0.28;
+        anim.rafId = window.requestAnimationFrame(step);
+      };
+      anim.rafId = window.requestAnimationFrame(step);
+    }
+  };
 
   const activeInspectTarget = pinnedDiffTarget ?? hoveredDiffTarget;
   const inspectedLineInfo: LiveDiffLineInfo | null =
@@ -309,25 +459,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         (activeInspectTarget === 1 ? diffDeletionsMap[0] : undefined) ||
         null
       : null;
-
-  const handleScroll = () => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    if (preRef.current) {
-      preRef.current.scrollTop = ta.scrollTop;
-      preRef.current.scrollLeft = ta.scrollLeft;
-    }
-    if (matchLayerRef.current) {
-      matchLayerRef.current.scrollTop = ta.scrollTop;
-      matchLayerRef.current.scrollLeft = ta.scrollLeft;
-    }
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = ta.scrollTop;
-    }
-    if (diffLayerRef.current) {
-      diffLayerRef.current.scrollTop = ta.scrollTop;
-    }
-  };
 
   const renderedMatchNodes = useMemo(() => {
     if (!searchMatches || searchMatches.length === 0 || !value) return null;
@@ -382,6 +513,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         if (textareaRef.current) {
           textareaRef.current.selectionStart = start + 2;
           textareaRef.current.selectionEnd = start + 2;
+          keepCaretVisible(next);
         }
       });
     }
@@ -400,198 +532,221 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     <div
       className={`relative flex flex-col flex-1 min-h-0 bg-white dark:bg-zinc-900 ${minHeightClass} ${className}`}
     >
-      {/* Code Area: Live-Diff Line Gutter + Synchronized Highlight Overlay + Syntax Layer + Textarea */}
+      {/* Unified Scroll Viewport: Line-Number Gutter + Live-Diff + Match Highlights + Syntax Layer + Textarea */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
-        {/* Line Numbers + Live-Diff Gutter */}
         <div
-          ref={gutterRef}
-          className="w-14 shrink-0 pt-4 pb-8 text-right font-mono text-[12px] leading-[22px] text-zinc-400/80 dark:text-zinc-600 bg-white dark:bg-zinc-900 border-r border-zinc-100 dark:border-zinc-800/80 select-none overflow-hidden tabular-nums"
+          ref={editorScrollRef}
+          onWheel={handleContainerWheel}
+          style={{
+            WebkitOverflowScrolling: 'touch',
+            scrollbarGutter: 'stable',
+            scrollbarWidth: 'thin',
+          }}
+          className="flex-1 min-h-0 overflow-auto overscroll-contain touch-pan-x touch-pan-y bg-white dark:bg-zinc-900"
         >
-          {Array.from({ length: lineCount }, (_, idx) => {
-            const lineNum = idx + 1;
-            const dLine = showLiveDiff ? diffLinesMap[lineNum] : undefined;
-            const dDel = showLiveDiff
-              ? diffDeletionsMap[lineNum] || (lineNum === 1 ? diffDeletionsMap[0] : undefined)
-              : undefined;
-            const hasDiffMarker = Boolean(dLine || dDel);
-            const markerColor = dLine?.color || dDel?.color;
-            const isInspected = activeInspectTarget === lineNum;
-
-            return (
-              <div
-                key={idx}
-                onMouseEnter={() => {
-                  if (hasDiffMarker) setHoveredDiffTarget(lineNum);
-                }}
-                onMouseLeave={() => {
-                  if (hoveredDiffTarget === lineNum) setHoveredDiffTarget(null);
-                }}
-                onClick={() => {
-                  if (!hasDiffMarker) return;
-                  setPinnedDiffTarget((prev) => (prev === lineNum ? null : lineNum));
-                }}
-                title={
-                  dLine
-                    ? `${dLine.authorName} ${dLine.kind === 'added' ? 'added' : 'modified'} line ${lineNum} (click to inspect)`
-                    : dDel
-                      ? `${dDel.authorName} deleted ${dDel.deletedLines.length} line(s) here`
-                      : undefined
-                }
-                style={
-                  dLine && isInspected
-                    ? { backgroundColor: `${dLine.color}22` }
-                    : dLine
-                      ? { backgroundColor: `${dLine.color}10` }
-                      : undefined
-                }
-                className={`relative h-[22px] leading-[22px] pl-2 pr-2.5 flex items-center justify-end gap-1 ${
-                  hasDiffMarker ? 'cursor-pointer' : ''
-                }`}
-              >
-                {dLine && (
-                  <span
-                    aria-hidden="true"
-                    style={{ backgroundColor: dLine.color }}
-                    className="absolute left-0 top-0 bottom-0 w-[3px]"
-                  />
-                )}
-                {dLine && (
-                  <span
-                    aria-hidden="true"
-                    style={{ color: dLine.color }}
-                    className="text-[10px] font-bold leading-none"
-                  >
-                    {dLine.kind === 'added' ? '+' : '~'}
-                  </span>
-                )}
-                <span
-                  style={markerColor ? { color: markerColor, fontWeight: 600 } : undefined}
-                >
-                  {lineNum}
-                </span>
-                {dDel && (
-                  <span
-                    aria-hidden="true"
-                    style={{ backgroundColor: dDel.color }}
-                    className={`absolute left-0 right-0 h-[2px] ${
-                      lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1]
-                        ? 'top-0'
-                        : 'bottom-0'
-                    }`}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Synchronized Diff Backdrop + Highlight Layer + Editable Textarea */}
-        <div className="relative flex-1 min-w-0 overflow-hidden bg-white dark:bg-zinc-900">
-          {/* Live-Diff Line Highlight Overlay */}
-          {showLiveDiff && hasAnyLiveDiff && (
-            <div
-              ref={diffLayerRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 pt-4 pb-8 overflow-hidden select-none"
-            >
+          <div className="relative flex min-h-full w-max min-w-full">
+            {/* Sticky Left Line Numbers + Live-Diff Gutter */}
+            <div className="sticky left-0 z-20 w-14 shrink-0 pt-4 pb-12 text-right font-mono text-[12px] leading-[22px] text-zinc-400/80 dark:text-zinc-600 bg-white dark:bg-zinc-900 border-r border-zinc-100 dark:border-zinc-800/80 select-none tabular-nums">
               {Array.from({ length: lineCount }, (_, idx) => {
                 const lineNum = idx + 1;
-                const dLine = diffLinesMap[lineNum];
-                const dDel =
-                  diffDeletionsMap[lineNum] ||
-                  (lineNum === 1 ? diffDeletionsMap[0] : undefined);
+                const dLine = showLiveDiff ? diffLinesMap[lineNum] : undefined;
+                const dDel = showLiveDiff
+                  ? diffDeletionsMap[lineNum] || (lineNum === 1 ? diffDeletionsMap[0] : undefined)
+                  : undefined;
+                const hasDiffMarker = Boolean(dLine || dDel);
+                const markerColor = dLine?.color || dDel?.color;
                 const isInspected = activeInspectTarget === lineNum;
+
                 return (
                   <div
                     key={idx}
-                    style={{
-                      backgroundColor: dLine
-                        ? `${dLine.color}${isInspected ? '29' : '16'}`
-                        : undefined,
-                      borderBottom:
-                        dDel && !(lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1])
-                          ? `2px dashed ${dDel.color}`
-                          : undefined,
-                      borderTop:
-                        lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1]
-                          ? `2px dashed ${diffDeletionsMap[0].color}`
-                          : undefined,
+                    onMouseEnter={() => {
+                      if (hasDiffMarker) setHoveredDiffTarget(lineNum);
                     }}
-                    className="relative h-[22px] w-full"
+                    onMouseLeave={() => {
+                      if (hoveredDiffTarget === lineNum) setHoveredDiffTarget(null);
+                    }}
+                    onClick={() => {
+                      if (!hasDiffMarker) return;
+                      setPinnedDiffTarget((prev) => (prev === lineNum ? null : lineNum));
+                    }}
+                    title={
+                      dLine
+                        ? `${dLine.authorName} ${dLine.kind === 'added' ? 'added' : 'modified'} line ${lineNum} (click to inspect)`
+                        : dDel
+                          ? `${dDel.authorName} deleted ${dDel.deletedLines.length} line(s) here`
+                          : undefined
+                    }
+                    style={
+                      dLine && isInspected
+                        ? { backgroundColor: `${dLine.color}22` }
+                        : dLine
+                          ? { backgroundColor: `${dLine.color}10` }
+                          : undefined
+                    }
+                    className={`relative h-[22px] leading-[22px] pl-2 pr-2.5 flex items-center justify-end gap-1 ${
+                      hasDiffMarker ? 'cursor-pointer' : ''
+                    }`}
                   >
-                    {dLine && isInspected && (
+                    {dLine && (
                       <span
+                        aria-hidden="true"
+                        style={{ backgroundColor: dLine.color }}
+                        className="absolute left-0 top-0 bottom-0 w-[3px]"
+                      />
+                    )}
+                    {dLine && (
+                      <span
+                        aria-hidden="true"
                         style={{ color: dLine.color }}
-                        className="absolute right-3 top-0 leading-[22px] text-[10px] font-sans font-medium"
+                        className="text-[10px] font-bold leading-none"
                       >
-                        {dLine.authorName} · {dLine.kind === 'added' ? 'added' : 'edited'}
+                        {dLine.kind === 'added' ? '+' : '~'}
                       </span>
+                    )}
+                    <span
+                      style={markerColor ? { color: markerColor, fontWeight: 600 } : undefined}
+                    >
+                      {lineNum}
+                    </span>
+                    {dDel && (
+                      <span
+                        aria-hidden="true"
+                        style={{ backgroundColor: dDel.color }}
+                        className={`absolute left-0 right-0 h-[2px] ${
+                          lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1]
+                            ? 'top-0'
+                            : 'bottom-0'
+                        }`}
+                      />
                     )}
                   </div>
                 );
               })}
             </div>
-          )}
 
-          {renderedMatchNodes && (
-            <pre
-              ref={matchLayerRef}
-              aria-hidden="true"
-              style={MONO_SYNC_STYLE}
-              className="pointer-events-none absolute inset-0 z-0 m-0 pt-4 pb-8 pl-5 pr-9 font-mono text-[13px] leading-[22px] whitespace-pre overflow-hidden select-none"
-            >
-              {renderedMatchNodes}
-              {value.endsWith('\n') ? <span className="invisible"> </span> : null}
-            </pre>
-          )}
+            {/* Code Surface: Diff Backdrop + Match Layer + Syntax Layer + Full-Size Editable Textarea */}
+            <div className="relative flex-1 min-w-0 min-h-full bg-white dark:bg-zinc-900">
+              {showLiveDiff && hasAnyLiveDiff && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 pt-4 pb-12 select-none"
+                >
+                  {Array.from({ length: lineCount }, (_, idx) => {
+                    const lineNum = idx + 1;
+                    const dLine = diffLinesMap[lineNum];
+                    const dDel =
+                      diffDeletionsMap[lineNum] ||
+                      (lineNum === 1 ? diffDeletionsMap[0] : undefined);
+                    const isInspected = activeInspectTarget === lineNum;
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          backgroundColor: dLine
+                            ? `${dLine.color}${isInspected ? '29' : '16'}`
+                            : undefined,
+                          borderBottom:
+                            dDel && !(lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1])
+                              ? `2px dashed ${dDel.color}`
+                              : undefined,
+                          borderTop:
+                            lineNum === 1 && diffDeletionsMap[0] && !diffDeletionsMap[1]
+                              ? `2px dashed ${diffDeletionsMap[0].color}`
+                              : undefined,
+                        }}
+                        className="relative h-[22px] w-full"
+                      >
+                        {dLine && isInspected && (
+                          <span
+                            style={{ color: dLine.color }}
+                            className="absolute right-3 top-0 leading-[22px] text-[10px] font-sans font-medium"
+                          >
+                            {dLine.authorName} · {dLine.kind === 'added' ? 'added' : 'edited'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
-          <pre
-            ref={preRef}
-            aria-hidden="true"
-            style={MONO_SYNC_STYLE}
-            className="pointer-events-none absolute inset-0 z-[1] m-0 pt-4 pb-8 pl-5 pr-9 font-mono text-[13px] leading-[22px] whitespace-pre overflow-hidden select-none"
-          >
-            {value ? (
-              <>
-                {tokens.map((token, idx) => (
-                  <span key={idx} className={tokenClasses[token.type]}>
-                    {token.value}
-                  </span>
-                ))}
-                {value.endsWith('\n') ? <span className="invisible"> </span> : null}
-              </>
-            ) : (
-              <span className="text-zinc-400 dark:text-zinc-600">{placeholder}</span>
-            )}
-          </pre>
+              {renderedMatchNodes && (
+                <pre
+                  aria-hidden="true"
+                  style={MONO_SYNC_STYLE}
+                  className="pointer-events-none absolute inset-0 z-0 m-0 pt-4 pb-12 pl-5 pr-10 font-mono text-[13px] leading-[22px] whitespace-pre select-none"
+                >
+                  {renderedMatchNodes}
+                  {value.endsWith('\n') ? <span className="invisible"> </span> : null}
+                </pre>
+              )}
 
-          <textarea
-            ref={textareaRef}
-            value={value}
-            readOnly={readOnly}
-            onChange={(e) => {
-              if (!readOnly) onChange(e.target.value);
-            }}
-            onScroll={handleScroll}
-            onKeyDown={handleKeyDown}
-            wrap="off"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            autoCorrect="off"
-            aria-label={ariaLabel}
-            style={MONO_SYNC_STYLE}
-            className={`absolute inset-0 z-10 w-full h-full m-0 py-4 px-5 font-mono text-[13px] leading-[22px] whitespace-pre overflow-auto resize-none bg-transparent text-transparent selection:bg-blue-600/15 dark:selection:bg-blue-400/25 focus:outline-none ${
-              readOnly ? 'caret-transparent cursor-default' : 'caret-zinc-950 dark:caret-zinc-100'
-            }`}
-          />
+              <pre
+                aria-hidden="true"
+                style={MONO_SYNC_STYLE}
+                className="relative z-[1] min-h-full m-0 pt-4 pb-12 pl-5 pr-10 font-mono text-[13px] leading-[22px] whitespace-pre select-none pointer-events-none"
+              >
+                {value ? (
+                  <>
+                    {tokens.map((token, idx) => (
+                      <span key={idx} className={tokenClasses[token.type]}>
+                        {token.value}
+                      </span>
+                    ))}
+                    {value.endsWith('\n') ? <span className="invisible"> </span> : null}
+                  </>
+                ) : (
+                  <span className="text-zinc-400 dark:text-zinc-600">{placeholder}</span>
+                )}
+              </pre>
+
+              <textarea
+                ref={textareaRef}
+                value={value}
+                readOnly={readOnly}
+                onChange={(e) => {
+                  if (!readOnly) {
+                    const nextVal = e.target.value;
+                    onChange(nextVal);
+                    window.requestAnimationFrame(() => keepCaretVisible(nextVal));
+                  }
+                }}
+                onKeyDown={handleKeyDown}
+                onKeyUp={(e) => {
+                  if (
+                    e.key === 'ArrowUp' ||
+                    e.key === 'ArrowDown' ||
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowRight' ||
+                    e.key === 'Home' ||
+                    e.key === 'End' ||
+                    e.key === 'PageUp' ||
+                    e.key === 'PageDown'
+                  ) {
+                    keepCaretVisible();
+                  }
+                }}
+                wrap="off"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                autoCorrect="off"
+                aria-label={ariaLabel}
+                style={MONO_SYNC_STYLE}
+                className={`absolute inset-0 z-10 w-full h-full m-0 pt-4 pb-12 pl-5 pr-10 font-mono text-[13px] leading-[22px] whitespace-pre overflow-hidden resize-none bg-transparent text-transparent selection:bg-blue-600/15 dark:selection:bg-blue-400/25 focus:outline-none ${
+                  readOnly ? 'caret-transparent cursor-default' : 'caret-zinc-950 dark:caret-zinc-100'
+                }`}
+              />
+            </div>
+          </div>
         </div>
 
         {/* GitHub-Style Unified Inline Diff Inspector Popover */}
         {showLiveDiff &&
           (inspectedLineInfo || inspectedDeletionInfo) &&
           activeInspectTarget !== null && (
-            <div className="absolute left-16 bottom-3 z-20 max-w-md w-[calc(100%-5rem)] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-lg overflow-hidden">
+            <div className="absolute left-16 bottom-3 z-30 max-w-md w-[calc(100%-5rem)] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg shadow-lg overflow-hidden">
               <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 flex items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span

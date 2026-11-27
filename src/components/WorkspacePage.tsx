@@ -6,6 +6,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderTree,
   FilePlus,
   Plus,
   Rocket,
@@ -51,6 +52,9 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  ArrowLeftRight,
+  Play,
+  Server,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -79,12 +83,14 @@ import {
 import {
   buildBundledErrorPreviewHtml,
   buildBundledPreviewHtml,
+  buildLocalNodeServerFiles,
   buildPreviewFromFiles,
   buildPublishableSitePayload,
   derivePrimaryCodeFromFiles,
   downloadCleanWorkspaceZip,
   downloadFolderAsZip,
   downloadHostingerZip,
+  downloadLocalNodeServerZip,
   downloadProjectZip,
   downloadSingleFile,
   downloadSingleFileAsZip,
@@ -98,6 +104,7 @@ import {
 } from '../utils/zipDownload';
 import { formatLanguageLabel, languageFromFilePath } from '../utils/syntaxHighlight';
 import { importFromGitHubRepo, syncProjectToGitHub } from '../utils/githubApi';
+import { executeWorkspaceNodeFile, serveWorkspaceLocally } from '../utils/localRunApi';
 import {
   mergeRemoteDiffHighlights,
   remapDiffHighlightsOnLocalEdit,
@@ -152,7 +159,9 @@ import {
   updateWorkspaceTodo,
   writeLocalTodos,
 } from '../utils/todoStorage';
+import { BulkStructureModal } from './BulkStructureModal';
 import { CodeEditor } from './CodeEditor';
+import { CodeSwapModal } from './CodeSwapModal';
 import { CollaborateModal } from './CollaborateModal';
 import { DeployModal } from './DeployModal';
 import { FindReplaceBar, ProjectSearchFileResult } from './FindReplaceBar';
@@ -465,6 +474,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
+  const [pendingDeleteTarget, setPendingDeleteTarget] = useState<{
+    kind: 'file' | 'folder';
+    path: string;
+    affectedCount?: number;
+  } | null>(null);
 
   // Real-Time Multi-User Collaboration State
   const [activeCollabId, setActiveCollabId] = useState<string | null>(null);
@@ -537,6 +551,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [newFilename, setNewFilename] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [bulkStructureOpen, setBulkStructureOpen] = useState(false);
+  const [bulkStructureBaseDir, setBulkStructureBaseDir] = useState('');
   const [addFilesTargetDir, setAddFilesTargetDir] = useState<string>('');
   const [explorerFilter, setExplorerFilter] = useState('');
   const [explorerScope, setExplorerScope] = useState<'all' | 'assets'>('all');
@@ -554,9 +570,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [unsavedPaths, setUnsavedPaths] = useState<string[]>([]);
   const [sessionTouchedPaths, setSessionTouchedPaths] = useState<string[]>([]);
 
-  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
-  const [quickOpenQuery, setQuickOpenQuery] = useState('');
-  const [quickOpenIndex, setQuickOpenIndex] = useState(0);
+  const [explorerFilterOpen, setExplorerFilterOpen] = useState(false);
+  const explorerFilterInputRef = useRef<HTMLInputElement | null>(null);
 
   const [snapshots, setSnapshots] = useState<WorkspaceSnapshot[]>(() => readInitialSnapshots());
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
@@ -576,9 +591,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [consoleLogs, setConsoleLogs] = useState<PreviewConsoleEntry[]>([]);
   const [debouncedDoc, setDebouncedDoc] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [localServerEnabled, setLocalServerEnabled] = useState(false);
+  const [localServerToken, setLocalServerToken] = useState<string | null>(null);
+  const [localServerUrl, setLocalServerUrl] = useState<string | null>(null);
+  const [isServingLocal, setIsServingLocal] = useState(false);
+  const [isRunningNodeFile, setIsRunningNodeFile] = useState(false);
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(
     () => !initialDraft && !initialProject && !collabWorkspaceId,
   );
@@ -593,7 +612,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     | { kind: 'new_project'; defaultMode: 'fresh' | 'upload' | 'collab' }
     | { kind: 'close_project' }
     | { kind: 'open_saved'; project: SavedWorkspaceProject }
-    | { kind: 'open_templates' }
     | { kind: 'open_import_github' }
     | { kind: 'back_to_projects' }
     | null
@@ -643,6 +661,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   >({});
   const [todoPanelOpen, setTodoPanelOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [codeSwapOpen, setCodeSwapOpen] = useState(false);
+  const [codeSwapPrefillFind, setCodeSwapPrefillFind] = useState('');
   const [workspaceTodos, setWorkspaceTodos] = useState<TodoItem[]>(() => readLocalTodos());
 
   // Direct Publish Modal (publish straight to Draftline site OR choose external host)
@@ -1489,6 +1509,146 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, [hasFiles, files, activePreviewPath, previewHash]);
 
   useEffect(() => {
+    if (!localServerEnabled || !hasFiles) {
+      if (!hasFiles) {
+        setLocalServerUrl(null);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setIsServingLocal(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await serveWorkspaceLocally({
+          files,
+          entryPath: activePreviewPath,
+          token: localServerToken,
+        });
+        if (cancelled) return;
+        setLocalServerToken(res.token);
+        setLocalServerUrl(res.previewUrl);
+        setPreviewNonce((n) => n + 1);
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Local Node.js file server error.';
+        appendConsoleLog('error', msg);
+        onNotify(msg);
+      } finally {
+        if (!cancelled) {
+          setIsServingLocal(false);
+        }
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [localServerEnabled, hasFiles, files, activePreviewPath, localServerToken]);
+
+  const handleToggleLocalServer = async () => {
+    if (!hasFiles) {
+      onNotify('Add or upload files before starting the local Node.js server.');
+      return;
+    }
+    if (localServerEnabled) {
+      setLocalServerEnabled(false);
+      onNotify('Switched back to built-in live preview.');
+      return;
+    }
+    setLocalServerEnabled(true);
+    appendConsoleLog('info', 'Starting local Node.js HTTP file server...');
+  };
+
+  const handleRunActiveNodeFile = async (entryPath: string) => {
+    if (isRunningNodeFile) return;
+    setIsRunningNodeFile(true);
+    setConsoleOpen(true);
+    appendConsoleLog('info', `$ node ${entryPath}`);
+    try {
+      const result = await executeWorkspaceNodeFile({ files, entryPath });
+      if (result.stdout.trim()) {
+        result.stdout
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .forEach((line) => {
+            if (line.length > 0) appendConsoleLog('log', line);
+          });
+      }
+      if (result.stderr.trim()) {
+        result.stderr
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .forEach((line) => {
+            if (line.length > 0) appendConsoleLog('error', line);
+          });
+      }
+      if (result.timedOut) {
+        appendConsoleLog('warn', `Process timed out after ${result.durationMs}ms.`);
+      } else {
+        appendConsoleLog(
+          result.ok ? 'info' : 'error',
+          `Exited with code ${result.exitCode ?? 0} (${result.durationMs}ms)`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to execute Node.js file.';
+      appendConsoleLog('error', msg);
+      onNotify(msg);
+    } finally {
+      setIsRunningNodeFile(false);
+    }
+  };
+
+  const handleAddLocalServerToWorkspace = () => {
+    if (isCollabReadOnly) {
+      onNotify('Read-only collaboration rooms cannot add files.');
+      return;
+    }
+    const starter = buildLocalNodeServerFiles(workspaceProject.title);
+    const additions: WorkspaceFile[] = [];
+    if (!files.some((f) => f.path.toLowerCase() === 'server.js')) {
+      additions.push({ path: 'server.js', content: starter.serverJs, isBinary: false });
+    }
+    if (!files.some((f) => f.path.toLowerCase() === 'package.json')) {
+      additions.push({ path: 'package.json', content: starter.packageJson, isBinary: false });
+    }
+    if (additions.length === 0) {
+      onNotify('server.js and package.json already exist in your workspace.');
+      const existing = files.find((f) => f.path.toLowerCase() === 'server.js');
+      if (existing) handleOpenFile(existing.path);
+      return;
+    }
+    const addedPaths = additions.map((a) => a.path);
+    for (const p of addedPaths) {
+      lastLocalTypedAtRef.current[p] = Date.now();
+    }
+    setFiles((prev) => [...prev, ...additions]);
+    setOpenTabs((prev) => Array.from(new Set([...prev, ...addedPaths])));
+    setActiveFilePath(additions[0].path);
+    setUnsavedPaths((prev) => Array.from(new Set([...prev, ...addedPaths])));
+    setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...addedPaths])));
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (viewMode === 'preview') setViewMode('code');
+    if (activeCollabId && user) {
+      for (const file of additions) {
+        syncWorkspaceFileToCloud({
+          workspaceId: activeCollabId,
+          user,
+          file,
+          existsInCloud: cloudFilePathsRef.current.has(file.path),
+        })
+          .then((ok) => {
+            if (ok) cloudFilePathsRef.current.add(file.path);
+          })
+          .catch(() => {});
+      }
+    }
+    onNotify(`Added ${addedPaths.join(' & ')} — click Run or Export to use locally.`);
+  };
+
+  useEffect(() => {
     const handlePreviewMessage = (e: MessageEvent) => {
       if (previewIframeRef.current && e.source !== previewIframeRef.current.contentWindow) {
         return;
@@ -1582,7 +1742,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         collabModalOpen ||
         importModalOpen ||
         githubSetupOpen ||
-        templatesModalOpen ||
         snapshotsOpen ||
         shortcutsOpen
       ) {
@@ -1594,13 +1753,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onToggleLibrary: () => {
       if (!onToggleLibrary) return false;
       onToggleLibrary();
-      return true;
-    },
-    onQuickOpen: () => {
-      if (!hasFiles) return false;
-      setQuickOpenQuery('');
-      setQuickOpenIndex(0);
-      setQuickOpenVisible((v) => !v);
       return true;
     },
     onFind: () => {
@@ -1618,11 +1770,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       openFindReplace({ showReplace: false, scope: 'project' });
       return true;
     },
+    onCodeSwap: () => {
+      if (!hasFiles) return false;
+      setCodeSwapPrefillFind('');
+      setCodeSwapOpen(true);
+      return true;
+    },
     onToggleShortcuts: () => {
       setShortcutsOpen((v) => !v);
       return true;
     },
     onEscape: () => {
+      if (codeSwapOpen) {
+        setCodeSwapOpen(false);
+        return true;
+      }
       if (shortcutsOpen) {
         setShortcutsOpen(false);
         return true;
@@ -1961,17 +2123,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const handleLoadTemplate = (tpl: ProjectItem) => {
-    const tplFiles: WorkspaceFile[] = [
-      { path: 'index.html', content: tpl.htmlCode },
-      ...(tpl.cssCode.trim() ? [{ path: 'styles.css', content: tpl.cssCode }] : []),
-      ...(tpl.jsCode.trim() ? [{ path: 'script.js', content: tpl.jsCode }] : []),
-    ];
-    loadWorkspaceFiles(tplFiles, tpl.title, 'Template', false);
-    setTemplatesModalOpen(false);
-    onNotify(`Loaded "${tpl.title}" into Workspace.`);
-  };
-
   const clearActiveWorkspaceState = () => {
     setActiveProjectId(null);
     setSiteTitle('Untitled Site');
@@ -2159,10 +2310,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       case 'open_saved':
         if (activeCollabId) handleDetachFromCollab();
         handleOpenSavedProject(action.project);
-        break;
-      case 'open_templates':
-        setProjectMenuOpen(false);
-        setTemplatesModalOpen(true);
         break;
       case 'open_import_github':
         setProjectMenuOpen(false);
@@ -2404,8 +2551,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     if (viewMode === 'preview') setViewMode('code');
   };
 
-  const handleDeleteFile = (targetPath: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const executeDeleteFile = (targetPath: string) => {
     if (isCollabReadOnly) {
       onNotify('View-only access: ask the owner for Editor permissions to delete files.');
       return;
@@ -2433,6 +2579,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       deleteWorkspaceFilesInCloud({ workspaceId: activeCollabId, paths: [targetPath] }).catch(() => {});
     }
     onNotify(`Deleted ${targetPath}`);
+  };
+
+  const handleDeleteFile = (targetPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to delete files.');
+      return;
+    }
+    setPendingDeleteTarget({
+      kind: 'file',
+      path: targetPath,
+    });
   };
 
   const handleStartRename = (targetPath: string, e: React.MouseEvent) => {
@@ -2732,8 +2890,121 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onNotify(`Created folder ${cleanFolder}/`);
   };
 
-  const handleDeleteFolder = (folderPath: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleBulkCreateStructure = (payload: { folders: string[]; files: string[] }) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to create files.');
+      return;
+    }
+
+    const existingFileSet = new Set(files.map((f) => f.path.toLowerCase()));
+    const existingFolderSet = new Set(customFolders.map((d) => d.toLowerCase()));
+
+    const foldersToAdd: string[] = [];
+    for (const rawDir of payload.folders) {
+      const cleanDir = normalizeWorkspacePath(rawDir);
+      if (!cleanDir) continue;
+      const key = cleanDir.toLowerCase();
+      if (!existingFolderSet.has(key) && !existingFileSet.has(key)) {
+        existingFolderSet.add(key);
+        foldersToAdd.push(cleanDir);
+      }
+    }
+
+    const filesToAdd: WorkspaceFile[] = [];
+    for (const rawFile of payload.files) {
+      const cleanPath = normalizeWorkspacePath(rawFile);
+      if (!cleanPath) continue;
+      const key = cleanPath.toLowerCase();
+      if (!existingFileSet.has(key)) {
+        existingFileSet.add(key);
+        filesToAdd.push({ path: cleanPath, content: '', isBinary: false });
+        lastLocalTypedAtRef.current[cleanPath] = Date.now();
+      }
+    }
+
+    if (foldersToAdd.length === 0 && filesToAdd.length === 0) {
+      onNotify('All listed folders and files already exist in this workspace.');
+      return;
+    }
+
+    const nextFolders = [...customFolders, ...foldersToAdd];
+    const nextFiles = [...files, ...filesToAdd];
+
+    if (foldersToAdd.length > 0) {
+      setCustomFolders(nextFolders);
+    }
+
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      for (const dir of foldersToAdd) {
+        const parts = dir.split('/').filter(Boolean);
+        let accum = '';
+        for (const part of parts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+      }
+      for (const f of filesToAdd) {
+        const parts = f.path.split('/').slice(0, -1);
+        let accum = '';
+        for (const part of parts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+      }
+      return next;
+    });
+
+    if (filesToAdd.length > 0) {
+      const newPaths = filesToAdd.map((f) => f.path);
+      const preferredEntry =
+        filesToAdd.find((f) => f.path.toLowerCase() === 'index.html')?.path ||
+        filesToAdd[0].path;
+
+      setFiles(nextFiles);
+      setOpenTabs((prev) => Array.from(new Set([...prev, preferredEntry])));
+      setActiveFilePath(preferredEntry);
+      setUnsavedPaths((prev) => Array.from(new Set([...prev, ...newPaths])));
+      setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...newPaths])));
+      if (viewMode === 'preview') setViewMode('code');
+    }
+
+    if (!sourceOrigin) setSourceOrigin('Custom');
+
+    if (activeCollabId && user) {
+      if (filesToAdd.length > 0) {
+        batchSyncNewFilesToCloud({
+          workspaceId: activeCollabId,
+          user,
+          files: filesToAdd,
+          existingCloudPaths: cloudFilePathsRef.current,
+        })
+          .then(() => {
+            for (const f of filesToAdd) cloudFilePathsRef.current.add(f.path);
+          })
+          .catch(() => {});
+      }
+      if (foldersToAdd.length > 0) {
+        syncWorkspaceMetadataToCloud({
+          workspaceId: activeCollabId,
+          user,
+          isOwner: isCollabOwner,
+          folders: nextFolders,
+        }).catch(() => {});
+      }
+    }
+
+    const summary: string[] = [];
+    if (foldersToAdd.length > 0) {
+      summary.push(`${foldersToAdd.length} ${foldersToAdd.length === 1 ? 'folder' : 'folders'}`);
+    }
+    if (filesToAdd.length > 0) {
+      summary.push(`${filesToAdd.length} ${filesToAdd.length === 1 ? 'file' : 'files'}`);
+    }
+    onNotify(`Created ${summary.join(' and ')}.`);
+  };
+
+  const executeDeleteFolder = (folderPath: string) => {
     if (isCollabReadOnly) {
       onNotify('View-only access: ask the owner for Editor permissions to delete folders.');
       return;
@@ -2790,6 +3061,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       }).catch(() => {});
     }
     onNotify(`Removed folder ${folderPath}/`);
+  };
+
+  const handleDeleteFolder = (folderPath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to delete folders.');
+      return;
+    }
+    const prefix = `${folderPath.toLowerCase()}/`;
+    const affectedCount = files.filter((f) => f.path.toLowerCase().startsWith(prefix)).length;
+    setPendingDeleteTarget({
+      kind: 'folder',
+      path: folderPath,
+      affectedCount,
+    });
   };
 
   const handleStartRenameFolder = (folderPath: string, e: React.MouseEvent) => {
@@ -4004,7 +4290,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       />
 
       {/* Studio Top Bar */}
-      <div className="h-12 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-[#09090B] flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-3 shrink-0">
+      <div className="h-12 px-4 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-xs flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           {onBackToProjects && (
             <>
@@ -4012,12 +4298,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 type="button"
                 onClick={() => guardUnsavedAction({ kind: 'back_to_projects' })}
                 title="Back to Projects"
-                className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Projects</span>
               </button>
-              <span className="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+              <span className="h-4 w-px bg-zinc-200/90 dark:bg-zinc-800 mx-0.5 shrink-0" />
             </>
           )}
 
@@ -4026,7 +4312,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             onClick={() => setSidebarOpen((v) => !v)}
             title={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
             aria-label={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
-            className="hidden lg:inline-flex p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 shrink-0 cursor-pointer active:scale-[0.98]"
           >
             {sidebarOpen ? (
               <PanelLeftClose className="w-3.5 h-3.5" />
@@ -4036,55 +4322,60 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           </button>
 
           {/* Unified Project Title & Actions Menu */}
-          <div ref={projectMenuRef} className="relative flex items-center gap-0.5 min-w-0">
-            <input
-              type="text"
-              value={siteTitle}
-              readOnly={Boolean(activeCollabId && !isCollabOwner)}
-              onChange={(e) => setSiteTitle(e.target.value)}
-              onBlur={() => {
-                if (activeCollabId && user && isCollabOwner) {
-                  syncWorkspaceMetadataToCloud({
-                    workspaceId: activeCollabId,
-                    user,
-                    isOwner: true,
-                    title: siteTitle,
-                  }).catch(() => {});
-                }
-              }}
-              placeholder="Untitled Site"
-              aria-label="Workspace project title"
-              className="px-1.5 py-1 text-sm font-semibold tracking-tight bg-transparent text-zinc-950 dark:text-zinc-100 rounded-md hover:bg-zinc-100/80 dark:hover:bg-zinc-900 focus:bg-zinc-100 dark:focus:bg-zinc-900 focus:outline-none min-w-[90px] max-w-[180px] truncate transition-colors"
-            />
-            {activeCollabId && (
+          <div ref={projectMenuRef} className="relative flex items-center gap-1 min-w-0">
+            <div className="inline-flex items-center rounded-lg border border-transparent hover:border-zinc-200/80 dark:hover:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900/80 focus-within:border-blue-500/40 focus-within:bg-zinc-50 dark:focus-within:bg-zinc-900 transition-colors">
+              <input
+                type="text"
+                value={siteTitle}
+                readOnly={Boolean(activeCollabId && !isCollabOwner)}
+                onChange={(e) => setSiteTitle(e.target.value)}
+                onBlur={() => {
+                  if (activeCollabId && user && isCollabOwner) {
+                    syncWorkspaceMetadataToCloud({
+                      workspaceId: activeCollabId,
+                      user,
+                      isOwner: true,
+                      title: siteTitle,
+                    }).catch(() => {});
+                  }
+                }}
+                placeholder="Untitled Site"
+                aria-label="Workspace project title"
+                style={{
+                  width: `${Math.max(4, Math.min(20, (siteTitle || 'Untitled').length + 1))}ch`,
+                }}
+                className="px-2 h-7 text-sm font-semibold tracking-tight bg-transparent text-zinc-950 dark:text-zinc-100 focus:outline-none truncate"
+              />
+              {activeCollabId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCollabModalTab('share');
+                    setCollabModalOpen(true);
+                  }}
+                  title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 mr-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded cursor-pointer shrink-0"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  setCollabModalTab('share');
-                  setCollabModalOpen(true);
+                  setConfirmDeleteActive(false);
+                  setProjectMenuOpen((v) => !v);
                 }}
-                title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded cursor-pointer shrink-0"
+                title="Project options & saved projects"
+                aria-label="Project options"
+                className="inline-flex items-center justify-center w-6 h-7 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 rounded-r-lg transition-colors shrink-0 cursor-pointer"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
+                <ChevronDown className="w-3.5 h-3.5" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmDeleteActive(false);
-                setProjectMenuOpen((v) => !v);
-              }}
-              title="Project options & saved projects"
-              aria-label="Project options"
-              className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors shrink-0 cursor-pointer"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
+            </div>
 
             {projectMenuOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-72 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-1.5 z-50">
+              <div className="animate-ui-pop absolute left-0 top-full mt-1.5 w-72 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-xl shadow-lg py-1.5 z-50">
                 <button
                   type="button"
                   onClick={() => openNewProjectModal('fresh')}
@@ -4206,14 +4497,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
-                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-                >
-                  <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  <span className="font-medium">Starter Templates</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
                   className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -4329,13 +4612,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         </div>
 
         {/* Centered View Mode Switcher */}
-        <div className="flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 rounded-lg justify-self-center">
+        <div className="flex items-center h-8 p-0.5 bg-zinc-100/90 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-lg shrink-0">
           <button
             type="button"
             onClick={() => setViewMode('preview')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'preview'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
@@ -4345,9 +4628,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('code')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'code'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
@@ -4357,9 +4640,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('split')}
-            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`hidden md:inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'split'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
@@ -4369,7 +4652,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         </div>
 
         {/* Right Primary Actions */}
-        <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
+        <div className="flex items-center gap-1 shrink-0">
           {otherOnlinePresence.length > 0 && (
             <div className="hidden xl:flex items-center -space-x-1.5 mr-1">
               {otherOnlinePresence.slice(0, 3).map((p) => (
@@ -4398,7 +4681,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 setCollabModalOpen(true);
               }}
               title="Review live changes made by collaborators"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-900/70 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-900/70 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FileDiff className="w-3.5 h-3.5 shrink-0" />
               <span>Changes</span>
@@ -4419,12 +4702,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 ? 'Collaboration Code, Requests & Team Access'
                 : 'Collaboration'
             }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
               pendingJoinRequestsCount > 0
                 ? 'text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
                 : activeCollabId
                   ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900'
             }`}
           >
             {activeCollabId ? (
@@ -4432,7 +4715,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             ) : (
               <UserPlus className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>
+            <span className="hidden xl:inline">
               {activeCollabId
                 ? pendingJoinRequestsCount > 0
                   ? `${pendingJoinRequestsCount} ${pendingJoinRequestsCount === 1 ? 'Request' : 'Requests'}`
@@ -4445,63 +4728,76 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </span>
           </button>
 
-          {/* Compact Utility Strip: To-Do · Save · Shortcuts */}
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/70">
-            <button
-              type="button"
-              onClick={() => setTodoPanelOpen(true)}
-              title={activeCollabId ? 'Shared Room To-Do List' : 'Open To-Do List'}
-              className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ListTodo className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              <span className="hidden md:inline">To-Do</span>
-              {activeWorkspaceTodoCount > 0 && (
-                <span className="font-mono text-[11px] tabular-nums text-blue-700 dark:text-blue-400">
-                  {activeWorkspaceTodoCount}
-                </span>
-              )}
-            </button>
+          <span className="hidden md:block h-4 w-px bg-zinc-200/80 dark:bg-zinc-800 mx-0.5 shrink-0" />
 
-            <button
-              type="button"
-              onClick={handleSaveProject}
-              title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5 text-zinc-400" />
-              <span className="hidden lg:inline">{activeCollabId ? 'Sync' : 'Save'}</span>
-              {unsavedPaths.length > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-              )}
-            </button>
+          <button
+            type="button"
+            disabled={!hasFiles}
+            onClick={() => {
+              setCodeSwapPrefillFind('');
+              setCodeSwapOpen(true);
+            }}
+            title="Quick Code Swap — paste old block & replacement (Ctrl/Cmd + Shift + H)"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            <span className="hidden md:inline">Swap</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              title="Keyboard Shortcuts (Ctrl/Cmd + / or ?)"
-              aria-label="Keyboard Shortcuts"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-white dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Keyboard className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setTodoPanelOpen(true)}
+            title={activeCollabId ? 'Shared Room To-Do List' : 'Open To-Do List'}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+          >
+            <ListTodo className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            <span className="hidden md:inline">To-Do</span>
+            {activeWorkspaceTodoCount > 0 && (
+              <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                {activeWorkspaceTodoCount}
+              </span>
+            )}
+          </button>
 
-          <span className="hidden sm:block h-4 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5 shrink-0" />
+          <button
+            type="button"
+            onClick={handleSaveProject}
+            title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
+            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
+          >
+            <Save className="w-3.5 h-3.5 text-zinc-400" />
+            <span className="hidden lg:inline">{activeCollabId ? 'Sync' : 'Save'}</span>
+            {unsavedPaths.length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            title="Keyboard Shortcuts (Ctrl/Cmd + / or ?)"
+            aria-label="Keyboard Shortcuts"
+            className="inline-flex items-center justify-center w-8 h-8 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+          </button>
+
+          <span className="hidden sm:block h-4 w-px bg-zinc-200/80 dark:bg-zinc-800 mx-0.5 shrink-0" />
 
           {/* Export .zip Menu */}
           <div ref={exportMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setExportMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
             >
-              <Download className="w-3.5 h-3.5 text-zinc-400" />
+              <Download className="w-3.5 h-3.5 text-zinc-500" />
               <span>Export</span>
               <ChevronDown className="w-3 h-3 text-zinc-400" />
             </button>
 
             {exportMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-68 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-40">
+              <div className="animate-ui-pop absolute right-0 mt-1.5 w-68 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-40">
                 <div className="px-3.5 pb-2 mb-1.5 border-b border-zinc-200 dark:border-zinc-800">
                   <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                     Custom Domain (CNAME + SEO)
@@ -4663,6 +4959,53 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
                 <button
                   type="button"
+                  onClick={async () => {
+                    setExportMenuOpen(false);
+                    if (!hasFiles) {
+                      onNotify('Upload files or create code before exporting.');
+                      return;
+                    }
+                    await downloadLocalNodeServerZip({
+                      title: workspaceProject.title,
+                      slug: workspaceProject.slug,
+                      files,
+                      folders: customFolders,
+                    });
+                    onNotify(
+                      `Downloaded ${workspaceProject.slug}-local-node-server.zip (run "node server.js")`,
+                    );
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <div className="font-medium">Local Node.js Server (.zip)</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Includes server.js — run node server.js locally
+                    </div>
+                  </div>
+                </button>
+                {!isCollabReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleAddLocalServerToWorkspace();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <div>
+                      <div className="font-medium">Add server.js to Workspace</div>
+                      <div className="text-[11px] text-zinc-400">
+                        Adds zero-dependency Node.js HTTP server
+                      </div>
+                    </div>
+                  </button>
+                )}
+                <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                <button
+                  type="button"
                   onClick={() => {
                     setExportMenuOpen(false);
                     openPublishModal('site');
@@ -4683,39 +5026,39 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             type="button"
             onClick={() => openPublishModal('site')}
             title="Publish to site or deploy live (Cmd/Ctrl + Enter to Deploy)"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-2xs transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
           >
             <span>Publish</span>
           </button>
 
           {user ? (
-            <div ref={accountMenuRef} className="relative ml-1">
+            <div ref={accountMenuRef} className="relative ml-0.5">
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((v) => !v)}
                 title={`Signed in as ${user.email || user.displayName || 'Google User'}`}
-                className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200/80 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 pl-1.5 pr-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-800 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
               >
                 {user.photoURL ? (
                   <img
                     src={user.photoURL}
                     alt={user.displayName || 'Profile avatar'}
                     referrerPolicy="no-referrer"
-                    className="w-5 h-5 rounded object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                    className="w-5 h-5 rounded-md object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
                   />
                 ) : (
-                  <span className="w-5 h-5 rounded bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                  <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
                     {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                   </span>
                 )}
-                <span className="hidden md:inline max-w-[96px] truncate">
+                <span className="hidden md:inline max-w-[110px] truncate">
                   {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Account'}
                 </span>
                 <ChevronDown className="w-3 h-3 text-zinc-400" />
               </button>
 
               {accountMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-50">
+                <div className="animate-ui-pop absolute right-0 mt-1.5 w-64 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-xl shadow-lg py-2 z-50">
                   <div className="px-3.5 py-2 border-b border-zinc-200 dark:border-zinc-800 space-y-0.5">
                     <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
                       {user.displayName || 'Google Account'}
@@ -4835,11 +5178,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       )}
 
       {/* Main Studio Body: Explorer | Editor | Preview */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-hidden">
         {/* Left Explorer Sidebar */}
         {sidebarOpen && (
-        <aside className="w-full lg:w-[252px] shrink-0 bg-[#FAFAFA] dark:bg-[#09090B] border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0">
-          <div className="flex-1 min-h-0 flex flex-col px-3 pt-3 pb-2">
+        <aside className="w-full lg:w-[256px] shrink-0 bg-[#FAFAFA] dark:bg-[#09090B] border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0">
+          <div className="flex-1 min-h-0 flex flex-col">
             <div
               onDragOver={(e) => {
                 if (!draggedTreeItem || !draggedTreeItem.path.includes('/')) return;
@@ -4858,9 +5201,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 e.stopPropagation();
                 handleDropIntoDirectory('');
               }}
-              className={`px-1.5 pb-2 flex items-center justify-between shrink-0 rounded-md transition-colors ${
+              className={`h-10 px-3.5 border-b border-zinc-200/70 dark:border-zinc-800/70 flex items-center justify-between shrink-0 transition-colors ${
                 dropTargetDir === '__root__'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-blue-500'
+                  ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-inset ring-blue-500'
                   : ''
               }`}
             >
@@ -4879,13 +5222,22 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setQuickOpenQuery('');
-                      setQuickOpenIndex(0);
-                      setQuickOpenVisible(true);
+                      if (explorerFilterOpen && !explorerFilter) {
+                        setExplorerFilterOpen(false);
+                      } else {
+                        setExplorerFilterOpen(true);
+                        window.setTimeout(() => {
+                          explorerFilterInputRef.current?.focus();
+                        }, 20);
+                      }
                     }}
-                    title="Quick Open (Ctrl/Cmd + P)"
-                    aria-label="Quick open file"
-                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                    title="Filter files"
+                    aria-label="Filter files"
+                    className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                      explorerFilterOpen || explorerFilter.length > 0
+                        ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
+                        : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                    }`}
                   >
                     <Search className="w-3.5 h-3.5" />
                   </button>
@@ -4896,7 +5248,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     onClick={handleToggleAllFolders}
                     title={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
                     aria-label={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
-                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
                   >
                     {areAllDirsCollapsed ? (
                       <ChevronsUpDown className="w-3.5 h-3.5" />
@@ -4916,7 +5268,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }}
                       title="New file"
                       aria-label="New file"
-                      className={`p-1 rounded cursor-pointer transition-colors ${
+                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
                         creatingFile
                           ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
                           : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
@@ -4933,7 +5285,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }}
                       title="New folder"
                       aria-label="New folder"
-                      className={`p-1 rounded cursor-pointer transition-colors ${
+                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
                         creatingFolder
                           ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
                           : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
@@ -4944,12 +5296,24 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setBulkStructureBaseDir('');
+                        setBulkStructureOpen(true);
+                      }}
+                      title="Bulk create folders & files from tree"
+                      aria-label="Bulk create folders and files"
+                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
+                    >
+                      <FolderTree className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setAddFilesTargetDir('');
                         addFilesInputRef.current?.click();
                       }}
                       title="Upload files"
                       aria-label="Upload files"
-                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
                     </button>
@@ -4959,7 +5323,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         onClick={handleResetWorkspace}
                         title="Clear workspace"
                         aria-label="Clear workspace"
-                        className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
+                        className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
@@ -4969,8 +5333,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               </div>
             </div>
 
+            <div className="flex-1 min-h-0 flex flex-col px-3 pt-2.5 pb-2">
             {creatingFile && (
-              <form onSubmit={handleCreateNewFile} className="px-1 pb-2 flex items-center gap-1 shrink-0">
+              <form onSubmit={handleCreateNewFile} className="pb-2.5 flex items-center gap-1.5 shrink-0 animate-ui-pop">
                 <input
                   type="text"
                   autoFocus
@@ -4980,11 +5345,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     if (e.key === 'Escape') setCreatingFile(false);
                   }}
                   placeholder="index.html or src/app.js"
-                  className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                  className="flex-1 min-w-0 h-8 px-2.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 />
                 <button
                   type="submit"
-                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                  className="h-8 px-3 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shrink-0"
                 >
                   Add
                 </button>
@@ -4992,7 +5357,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             )}
 
             {creatingFolder && (
-              <form onSubmit={handleCreateNewFolder} className="px-1 pb-2 flex items-center gap-1 shrink-0">
+              <form onSubmit={handleCreateNewFolder} className="pb-2.5 flex items-center gap-1.5 shrink-0 animate-ui-pop">
                 <input
                   type="text"
                   autoFocus
@@ -5002,11 +5367,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     if (e.key === 'Escape') setCreatingFolder(false);
                   }}
                   placeholder="components or src/ui"
-                  className="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                  className="flex-1 min-w-0 h-8 px-2.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 />
                 <button
                   type="submit"
-                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                  className="h-8 px-3 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shrink-0"
                 >
                   Create
                 </button>
@@ -5016,12 +5381,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             {hasTreeEntries ? (
               <div className="flex-1 min-h-0 flex flex-col gap-1.5">
                 {assetFilesCount > 0 && (
-                  <div className="px-1 shrink-0">
-                    <div className="grid grid-cols-2 p-0.5 bg-zinc-200/70 dark:bg-zinc-900 rounded-md border border-zinc-200/70 dark:border-zinc-800/80">
+                  <div className="shrink-0">
+                    <div className="grid grid-cols-2 p-0.5 bg-zinc-200/70 dark:bg-zinc-900 rounded-lg border border-zinc-200/70 dark:border-zinc-800/80">
                       <button
                         type="button"
                         onClick={() => setExplorerScope('all')}
-                        className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                           effectiveExplorerScope === 'all'
                             ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -5032,7 +5397,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       <button
                         type="button"
                         onClick={() => setExplorerScope('assets')}
-                        className={`py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                           effectiveExplorerScope === 'assets'
                             ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -5043,25 +5408,32 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     </div>
                   </div>
                 )}
-                {(files.length > 4 || explorerFilter.length > 0) && (
-                  <div className="px-1 relative shrink-0">
-                    <Search className="w-3 h-3 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                {(explorerFilterOpen || files.length > 4 || explorerFilter.length > 0) && (
+                  <div className="relative shrink-0">
+                    <Search className="w-3 h-3 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      ref={explorerFilterInputRef}
                       type="text"
                       value={explorerFilter}
                       onChange={(e) => setExplorerFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setExplorerFilter('');
+                          setExplorerFilterOpen(false);
+                        }
+                      }}
                       placeholder={
                         effectiveExplorerScope === 'assets' ? 'Filter assets...' : 'Filter files...'
                       }
                       aria-label="Filter workspace files"
-                      className="w-full pl-7 pr-6 py-1 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="w-full h-7.5 pl-7 pr-6 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                     />
                     {explorerFilter && (
                       <button
                         type="button"
                         onClick={() => setExplorerFilter('')}
                         aria-label="Clear file filter"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -5093,12 +5465,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   )}
                 </div>
               </div>
-            ) : (
-              <div className="px-1.5 py-2 space-y-2.5">
+            ) : !creatingFile && !creatingFolder ? (
+              <div className="px-1 py-2 space-y-3">
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Create a file or folder, or upload from your device.
+                  No files yet. Create a file or folder, or drop your project anywhere on the canvas.
                 </p>
-                <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -5106,30 +5478,42 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       setCreatingFile(true);
                       setNewFilename('index.html');
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 cursor-pointer active:scale-[0.98]"
                   >
-                    <FilePlus className="w-3 h-3" />
+                    <FilePlus className="w-3.5 h-3.5 text-zinc-500" />
                     <span>New File</span>
                   </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFile(false);
+                        setCreatingFolder(true);
+                        setNewFolderName('');
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 cursor-pointer active:scale-[0.98]"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>Folder</span>
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
-                      setCreatingFile(false);
-                      setCreatingFolder(true);
-                      setNewFolderName('');
+                      setBulkStructureBaseDir('');
+                      setBulkStructureOpen(true);
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 bg-white/80 dark:bg-zinc-900/60 border border-dashed border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 cursor-pointer active:scale-[0.98]"
                   >
-                    <FolderPlus className="w-3 h-3" />
-                    <span>Folder</span>
+                    <FolderTree className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Bulk Create Structure</span>
                   </button>
                 </div>
-              </div>
-            )}
+            ) : null}
+            </div>
           </div>
 
-          {/* Compact Sidebar Footer: Quick Add + New Project */}
-          <div className="px-3 py-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2 shrink-0 bg-[#FAFAFA] dark:bg-[#09090B]">
+          {/* Balanced Sidebar Footer */}
+          <div className="px-3 py-3 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2 shrink-0 bg-[#FAFAFA] dark:bg-[#09090B]">
             {hasTreeEntries && !isCollabReadOnly && (
               <div className="grid grid-cols-2 gap-1.5">
                 <button
@@ -5138,10 +5522,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     setAddFilesTargetDir('');
                     addFilesInputRef.current?.click();
                   }}
-                  className="flex items-center justify-center gap-1.5 h-7.5 px-2 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                  className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
                   title="Add files into the open project"
                 >
-                  <FilePlus className="w-3 h-3 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <FilePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                   <span>Add Files</span>
                 </button>
                 <button
@@ -5150,10 +5534,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     setAddFilesTargetDir('');
                     addFolderInputRef.current?.click();
                   }}
-                  className="flex items-center justify-center gap-1.5 h-7.5 px-2 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                  className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
                   title="Add a folder into the open project"
                 >
-                  <FolderPlus className="w-3 h-3 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <FolderPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                   <span>Add Folder</span>
                 </button>
               </div>
@@ -5162,31 +5546,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <button
               type="button"
               onClick={() => openNewProjectModal('fresh')}
-              className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+              className="w-full flex items-center justify-center gap-1.5 h-8.5 px-3 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap shadow-2xs active:scale-[0.985]"
               title="Create a fresh project or upload a folder, files, or .zip archive"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
               <span>New Project</span>
             </button>
 
-            <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
-              <button
-                type="button"
-                onClick={() => guardUnsavedAction({ kind: 'open_templates' })}
-                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <Layers className="w-3 h-3" />
-                <span>Templates</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
-                className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <GitHubLogo className="w-3 h-3" />
-                <span>Import GitHub</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
+              className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.985]"
+            >
+              <GitHubLogo className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
+              <span>Import from GitHub</span>
+            </button>
           </div>
         </aside>
         )}
@@ -5202,7 +5576,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           >
             {activeFile ? (
               <>
-                <div className="h-9 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-950 flex items-stretch justify-between gap-2 shrink-0">
+                <div className="h-10 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-[#FAFAFA] dark:bg-[#09090B] flex items-stretch justify-between gap-2 shrink-0">
                   <div className="flex items-stretch min-w-0 overflow-x-auto">
                     {openTabs.map((tabPath) => {
                       const base = tabPath.split('/').pop() || tabPath;
@@ -5350,6 +5724,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                           </span>
                         </span>
                       ))}
+                    {activeFile &&
+                      !activeFile.isBinary &&
+                      /\.(js|mjs|cjs|ts)$/i.test(activeFile.path) &&
+                      !/\.d\.ts$/i.test(activeFile.path) && (
+                        <button
+                          type="button"
+                          disabled={isRunningNodeFile}
+                          onClick={() => void handleRunActiveNodeFile(activeFile.path)}
+                          title={`Run ${activeFile.path.split('/').pop()} on local Node.js server`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-900/70 rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          <Play className="w-3 h-3 shrink-0" />
+                          <span>{isRunningNodeFile ? 'Running...' : 'Run'}</span>
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => {
@@ -5368,6 +5757,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     >
                       <Search className="w-3 h-3" />
                       <span className="hidden sm:inline">Find</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCodeSwapPrefillFind('');
+                        setCodeSwapOpen(true);
+                      }}
+                      title="Quick Code Swap — paste old block & replacement (Ctrl/Cmd + Shift + H)"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      <span className="hidden sm:inline">Swap</span>
                     </button>
                     <button
                       type="button"
@@ -5428,6 +5829,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   onReplaceAllInProject={handleReplaceAllInProject}
                   isReadOnly={isCollabReadOnly}
                   hasActiveTextFile={Boolean(activeFile && !activeFile.isBinary)}
+                  onOpenCodeSwap={(pasted) => {
+                    setFindReplaceOpen(false);
+                    setCodeSwapPrefillFind(pasted || '');
+                    setCodeSwapOpen(true);
+                  }}
                   onClose={() => setFindReplaceOpen(false)}
                 />
 
@@ -5525,6 +5931,60 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     minHeightClass="min-h-0"
                   />
                 )}
+                {consoleOpen && viewMode === 'code' && !previewFullscreen && (
+                  <div className="h-44 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 flex flex-col shrink-0">
+                    <div className="h-8 px-3 border-b border-zinc-800 flex items-center justify-between text-[11px]">
+                      <div className="flex items-center gap-2 font-mono text-zinc-400">
+                        <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>Node.js &amp; Preview Console</span>
+                        <span className="text-zinc-600">({consoleLogs.length})</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConsoleLogs([])}
+                          className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConsoleOpen(false)}
+                          aria-label="Close console"
+                          className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-1">
+                      {consoleLogs.length === 0 ? (
+                        <div className="text-zinc-500">Click Run on any .js or .ts file to execute it on Node.js.</div>
+                      ) : (
+                        consoleLogs.map((entry) => (
+                          <div
+                            key={entry.id}
+                            className={`flex items-start gap-2 leading-relaxed ${
+                              entry.level === 'error'
+                                ? 'text-red-400'
+                                : entry.level === 'warn'
+                                  ? 'text-amber-300'
+                                  : entry.level === 'info'
+                                    ? 'text-emerald-300'
+                                    : 'text-zinc-300'
+                            }`}
+                          >
+                            <span className="text-zinc-600 shrink-0">{entry.time}</span>
+                            <span className="uppercase text-[10px] font-semibold w-10 shrink-0">
+                              {entry.level}
+                            </span>
+                            <span className="break-all whitespace-pre-wrap">{entry.message}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center p-6 bg-zinc-50/50 dark:bg-zinc-950/50">
@@ -5602,7 +6062,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   } min-h-[420px] lg:min-h-0 flex flex-col bg-[#F4F4F5] dark:bg-[#0B0B0F]`
             }
           >
-            <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-between gap-3 shrink-0">
+            <div className="h-10 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 {previewHistory.length > 0 && (
                   <button
@@ -5615,12 +6075,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     }}
                     title="Back to previous page"
                     aria-label="Back to previous page"
-                    className="p-1 rounded hover:bg-zinc-200/60 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+                    className="p-1.5 rounded-md hover:bg-zinc-200/60 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer shrink-0 transition-colors"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[320px]">
+                <div className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[320px]">
                   <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
                   <span className="truncate">
                     {Object.values(deployments)[0]?.liveUrl ||
@@ -5645,7 +6105,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }
                     }}
                     aria-label="Switch preview page"
-                    className="h-6 px-2 text-[11px] font-mono bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded cursor-pointer max-w-[160px] truncate"
+                    className="h-7 px-2 text-[11px] font-mono bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-800 rounded-lg cursor-pointer max-w-[160px] truncate"
                   >
                     {htmlPages.map((page) => (
                       <option key={page.path} value={page.path}>
@@ -5662,17 +6122,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     Bundling...
                   </span>
                 )}
-                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hidden sm:inline">
+                <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 hidden sm:inline">
                   {viewport === 'desktop' ? '100%' : viewport === 'tablet' ? '768px' : '375px'}
                 </span>
-                <div className="flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-md">
+                <div className="flex items-center h-7 p-0.5 bg-zinc-100/90 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setViewport('desktop')}
                     aria-label="Desktop preview"
-                    className={`p-1 rounded cursor-pointer ${
+                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
                       viewport === 'desktop'
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
                         : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
@@ -5682,9 +6142,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     type="button"
                     onClick={() => setViewport('tablet')}
                     aria-label="Tablet preview"
-                    className={`p-1 rounded cursor-pointer ${
+                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
                       viewport === 'tablet'
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
                         : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
@@ -5694,9 +6154,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     type="button"
                     onClick={() => setViewport('mobile')}
                     aria-label="Mobile preview"
-                    className={`p-1 rounded cursor-pointer ${
+                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
                       viewport === 'mobile'
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
                         : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
@@ -5707,7 +6167,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 {hasFiles && (
                   <label
                     title="Theme accent color"
-                    className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 h-7 px-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span className="hidden sm:inline">Accent</span>
                     <input
@@ -5723,10 +6183,42 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 {hasFiles && (
                   <button
                     type="button"
+                    onClick={() => void handleToggleLocalServer()}
+                    aria-pressed={localServerEnabled}
+                    title="Serve workspace files over HTTP via the local Node.js server"
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                      localServerEnabled
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-900/70'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">
+                      {isServingLocal ? 'Starting...' : 'Local Server'}
+                    </span>
+                  </button>
+                )}
+
+                {hasFiles && localServerEnabled && localServerUrl && (
+                  <a
+                    href={localServerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open local Node.js server URL in a new tab"
+                    aria-label="Open local server preview in new tab"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+
+                {hasFiles && (
+                  <button
+                    type="button"
                     onClick={() => setPreviewNonce((n) => n + 1)}
                     aria-label="Reload preview"
                     title="Reload preview"
-                    className="p-1.5 rounded text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-md text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
@@ -5737,8 +6229,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     type="button"
                     onClick={() => setConsoleOpen((v) => !v)}
                     aria-label="Toggle preview console"
-                    title="Preview console & build errors"
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    title="Preview console & Node.js output"
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
                       consoleOpen
                         ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
                         : consoleLogs.some((l) => l.level === 'error')
@@ -5762,7 +6254,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     onClick={() => setPreviewFullscreen((v) => !v)}
                     aria-label={previewFullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
                     title={previewFullscreen ? 'Exit fullscreen (Esc)' : 'Preview in full screen'}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
                       previewFullscreen
                         ? 'bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200'
                         : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
@@ -5786,76 +6278,100 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
             <div
               className={`flex-1 flex justify-center overflow-auto ${
-                previewFullscreen && viewport === 'desktop' ? 'p-0' : 'p-3 sm:p-4'
-              }`}
+                hasFiles ? '' : 'bg-studio-grid'
+              } ${previewFullscreen && viewport === 'desktop' ? 'p-0' : 'p-4 sm:p-6'}`}
             >
               {hasFiles ? (
                 <div
                   className={`${viewportWidthClass} h-full bg-white overflow-hidden transition-all duration-200 ${
                     previewFullscreen && viewport === 'desktop'
                       ? 'rounded-none border-0 shadow-none'
-                      : 'rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm'
+                      : 'rounded-xl border border-zinc-200/90 dark:border-zinc-800 shadow-xs'
                   }`}
                 >
-                  <iframe
-                    key={previewNonce}
-                    ref={previewIframeRef}
-                    title="Workspace live preview"
-                    srcDoc={debouncedDoc}
-                    sandbox="allow-scripts allow-forms allow-modals"
-                    className="w-full h-full border-0 bg-white"
-                  />
+                  {localServerEnabled && localServerUrl ? (
+                    <iframe
+                      key={`${previewNonce}:${localServerUrl}`}
+                      ref={previewIframeRef}
+                      title="Local Node.js server preview"
+                      src={`${localServerUrl}?v=${previewNonce}`}
+                      sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                      className="w-full h-full border-0 bg-white"
+                    />
+                  ) : (
+                    <iframe
+                      key={previewNonce}
+                      ref={previewIframeRef}
+                      title="Workspace live preview"
+                      srcDoc={debouncedDoc}
+                      sandbox="allow-scripts allow-forms allow-modals"
+                      className="w-full h-full border-0 bg-white"
+                    />
+                  )}
                 </div>
               ) : (
-                <div className="w-full h-full bg-white dark:bg-zinc-900 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 flex items-center justify-center p-6">
-                  <div className="max-w-md w-full text-center space-y-5">
-                    <div className="w-11 h-11 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center mx-auto">
+                <div className="w-full h-full flex items-center justify-center">
+                  <div className="max-w-md w-full bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 shadow-[0_4px_20px_rgba(0,0,0,0.03)] p-8 text-center space-y-6">
+                    <div className="w-11 h-11 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center mx-auto">
                       <Upload className="w-5 h-5 text-zinc-700 dark:text-zinc-300" />
                     </div>
-                    <div className="space-y-1.5">
-                      <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
+                    <div className="space-y-2">
+                      <h2 className="font-display text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
                         Create or upload your project
                       </h2>
                       <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                        Create files &amp; folders, upload files, a folder, or a .zip archive, edit with live preview, export .zip, or publish directly to your site.
+                        Create files and folders, upload a folder or .zip archive, edit with live preview, and publish or export anytime.
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
+                    <div className="space-y-2.5">
                       <button
                         type="button"
                         onClick={() => folderInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        className="w-full h-9 inline-flex items-center justify-center gap-2 px-4 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-2xs transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.985]"
                       >
                         <FolderUp className="w-3.5 h-3.5" />
                         <span>Upload Folder</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => zipInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <FolderArchive className="w-3.5 h-3.5 text-zinc-500" />
-                        <span>Upload .ZIP</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-zinc-500" />
-                        <span>Upload Files</span>
-                      </button>
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => zipInputRef.current?.click()}
+                          className="h-8.5 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
+                        >
+                          <FolderArchive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span>.ZIP</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="h-8.5 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span>Files</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreatingFolder(false);
+                            setCreatingFile(true);
+                            setNewFilename('index.html');
+                          }}
+                          className="h-8.5 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
+                        >
+                          <FilePlus className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <span>New File</span>
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
-                          setCreatingFolder(false);
-                          setCreatingFile(true);
-                          setNewFilename('index.html');
+                          setBulkStructureBaseDir('');
+                          setBulkStructureOpen(true);
                         }}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/70 rounded-lg transition-colors cursor-pointer"
                       >
-                        <FilePlus className="w-3.5 h-3.5 text-zinc-500" />
-                        <span>New File</span>
+                        <FolderTree className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Or paste a folder &amp; file structure</span>
                       </button>
                     </div>
                   </div>
@@ -6395,54 +6911,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         </div>
       )}
 
-      {/* Starter Templates Picker Modal */}
-      {templatesModalOpen && (
-        <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Load starter template"
-        >
-          <div className="w-full max-w-lg max-h-[80vh] flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
-              <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                Load Starter Template
-              </h3>
-              <button
-                type="button"
-                onClick={() => setTemplatesModalOpen(false)}
-                aria-label="Close templates dialog"
-                className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800">
-              {templates.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => handleLoadTemplate(tpl)}
-                  className="w-full px-5 py-3.5 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/60 flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100 truncate">
-                      {tpl.title}
-                    </div>
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                      {tpl.category} · {tpl.stackLabel}
-                    </div>
-                  </div>
-                  <span className="text-xs font-medium text-blue-700 dark:text-blue-400 shrink-0">
-                    Load
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Import GitHub Repo Modal */}
       {importModalOpen && (
         <div
@@ -6809,87 +7277,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         </div>
       )}
 
-      {/* Quick-Open File Search Modal (Ctrl/Cmd + P) */}
-      {quickOpenVisible && (
-        <div
-          className="fixed inset-0 z-60 flex items-start justify-center pt-20 bg-zinc-950/60 backdrop-blur-xs p-4"
-          onClick={() => setQuickOpenVisible(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick open file"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden"
-          >
-            <div className="px-3.5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2.5">
-              <Search className="w-4 h-4 text-zinc-400 shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={quickOpenQuery}
-                onChange={(e) => {
-                  setQuickOpenQuery(e.target.value);
-                  setQuickOpenIndex(0);
-                }}
-                onKeyDown={(e) => {
-                  const filtered = files.filter((f) =>
-                    f.path.toLowerCase().includes(quickOpenQuery.trim().toLowerCase()),
-                  );
-                  if (e.key === 'Escape') {
-                    setQuickOpenVisible(false);
-                  } else if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setQuickOpenIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setQuickOpenIndex((i) =>
-                      filtered.length ? (i - 1 + filtered.length) % filtered.length : 0,
-                    );
-                  } else if (e.key === 'Enter' && filtered[quickOpenIndex]) {
-                    e.preventDefault();
-                    handleOpenFile(filtered[quickOpenIndex].path);
-                    setQuickOpenVisible(false);
-                  }
-                }}
-                placeholder="Type a file path to open..."
-                className="flex-1 bg-transparent text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none"
-              />
-              <span className="text-[10px] font-mono text-zinc-400">Esc</span>
-            </div>
-            <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
-              {files
-                .filter((f) =>
-                  f.path.toLowerCase().includes(quickOpenQuery.trim().toLowerCase()),
-                )
-                .slice(0, 30)
-                .map((file, idx) => (
-                  <button
-                    key={file.path}
-                    type="button"
-                    onClick={() => {
-                      handleOpenFile(file.path);
-                      setQuickOpenVisible(false);
-                    }}
-                    className={`w-full px-3 py-2 text-left text-xs font-mono rounded-lg flex items-center justify-between gap-2 cursor-pointer ${
-                      idx === quickOpenIndex
-                        ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100'
-                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <LanguageFileIcon language={file.path} className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{file.path}</span>
-                    </span>
-                    <span className="text-[10px] font-sans text-zinc-400 shrink-0">
-                      {getFileExtensionBadge(file.path)}
-                    </span>
-                  </button>
-                ))}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Checkpoints / Snapshots Modal */}
       {snapshotsOpen && (
@@ -7492,11 +7879,146 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         onClearCompleted={handleWorkspaceClearCompletedTodos}
       />
 
+      {/* Quick Multi-Line Code Swap Modal */}
+      <CodeSwapModal
+        isOpen={codeSwapOpen}
+        onClose={() => setCodeSwapOpen(false)}
+        files={files}
+        activeFilePath={activeFilePath}
+        initialFindCode={codeSwapPrefillFind}
+        isReadOnly={isCollabReadOnly}
+        onApplyFileUpdates={(updates) => {
+          for (const u of updates) {
+            handleUpdateFileContentByPath(u.path, u.nextContent);
+          }
+          const primary = updates[0];
+          if (primary) {
+            handleOpenFile(primary.path);
+            if (viewMode === 'preview') {
+              setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+            }
+            if (primary.focusLine) {
+              setFocusLineRequest({
+                path: primary.path,
+                line: primary.focusLine,
+                nonce: Date.now(),
+              });
+            }
+          }
+        }}
+        onJumpToMatch={(filePath, line, start, end) => {
+          handleOpenFile(filePath);
+          if (viewMode === 'preview') {
+            setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+          }
+          window.setTimeout(() => {
+            setFocusSearchRequest({
+              path: filePath,
+              line,
+              start,
+              end,
+              focusTextarea: false,
+              nonce: Date.now(),
+            });
+          }, 30);
+        }}
+        onNotify={onNotify}
+      />
+
+      {/* Bulk Create Folders & Files Modal */}
+      <BulkStructureModal
+        isOpen={bulkStructureOpen}
+        onClose={() => setBulkStructureOpen(false)}
+        existingFiles={files}
+        existingFolders={customFolders}
+        initialBaseFolder={bulkStructureBaseDir}
+        isReadOnly={isCollabReadOnly}
+        onCreateStructure={handleBulkCreateStructure}
+        onNotify={onNotify}
+      />
+
       {/* Keyboard Shortcuts List Modal */}
       <ShortcutsModal
         isOpen={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+
+      {/* Delete File / Folder Yes-No Confirmation Modal */}
+      {pendingDeleteTarget && (
+        <div
+          className="fixed inset-0 z-70 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-title"
+          onClick={() => setPendingDeleteTarget(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setPendingDeleteTarget(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3
+                  id="confirm-delete-title"
+                  className="text-sm font-semibold text-zinc-950 dark:text-zinc-100"
+                >
+                  {pendingDeleteTarget.kind === 'folder' ? 'Delete this folder?' : 'Delete this file?'}
+                </h3>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed break-all">
+                  Are you sure you want to delete{' '}
+                  <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200">
+                    {pendingDeleteTarget.path}
+                    {pendingDeleteTarget.kind === 'folder' ? '/' : ''}
+                  </span>
+                  {pendingDeleteTarget.kind === 'folder' &&
+                  typeof pendingDeleteTarget.affectedCount === 'number' &&
+                  pendingDeleteTarget.affectedCount > 0
+                    ? ` and ${pendingDeleteTarget.affectedCount} ${
+                        pendingDeleteTarget.affectedCount === 1 ? 'file' : 'files'
+                      } inside it`
+                    : ''}
+                  ?
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setPendingDeleteTarget(null)}
+                className="px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 cursor-pointer whitespace-nowrap"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingDeleteTarget;
+                  setPendingDeleteTarget(null);
+                  if (target.kind === 'folder') {
+                    executeDeleteFolder(target.path);
+                  } else {
+                    executeDeleteFile(target.path);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-500 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 cursor-pointer whitespace-nowrap"
+              >
+                Yes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

@@ -5,7 +5,9 @@ import crypto from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import net from 'net';
+import os from 'os';
 import path from 'path';
+import { spawn } from 'child_process';
 import { Readable } from 'stream';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
@@ -926,6 +928,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use('/api/preview/bundle', express.json({ limit: '6mb' }));
+  app.use('/api/local-run', express.json({ limit: '6mb' }));
   app.use('/api/deploy', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '1mb' }));
 
@@ -964,6 +967,395 @@ async function startServer() {
           },
         ],
       });
+    }
+  });
+
+  // 0b. Local Node.js HTTP File Server & Script Runner
+  interface LocalPreviewSession {
+    files: Map<string, { buffer: Buffer; contentType: string }>;
+    entryHtmlPath: string;
+    updatedAt: number;
+  }
+  const localPreviewSessions = new Map<string, LocalPreviewSession>();
+  const LOCAL_PREVIEW_TTL_MS = 2 * 60 * 60 * 1000;
+  const MAX_LOCAL_PREVIEW_SESSIONS = 40;
+
+  function pruneLocalPreviewSessions(): void {
+    const now = Date.now();
+    for (const [key, sess] of localPreviewSessions.entries()) {
+      if (now - sess.updatedAt > LOCAL_PREVIEW_TTL_MS) {
+        localPreviewSessions.delete(key);
+      }
+    }
+    while (localPreviewSessions.size > MAX_LOCAL_PREVIEW_SESSIONS) {
+      const oldestKey = localPreviewSessions.keys().next().value;
+      if (!oldestKey) break;
+      localPreviewSessions.delete(oldestKey);
+    }
+  }
+
+  app.post('/api/local-run/serve', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    if (!rawFiles || rawFiles.length === 0) {
+      res.status(400).json({ error: 'Workspace files are required to start local preview server.' });
+      return;
+    }
+    if (rawFiles.length > 300) {
+      res.status(400).json({ error: 'Too many files (max 300).' });
+      return;
+    }
+
+    const incomingList: IncomingDeployFile[] = [];
+    for (const item of rawFiles) {
+      if (!item || typeof item.path !== 'string') continue;
+      const cleanPath = sanitizeDeployRelativePath(item.path);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
+      incomingList.push({
+        path: cleanPath,
+        content: typeof item.content === 'string' ? item.content.slice(0, 300000) : '',
+        isBinary: Boolean(item.isBinary),
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 3000000) : undefined,
+      });
+    }
+
+    if (incomingList.length === 0) {
+      res.status(400).json({ error: 'No servable files found in workspace.' });
+      return;
+    }
+
+    const requestedToken =
+      typeof req.body?.token === 'string' && /^[a-f0-9]{24}$/.test(req.body.token)
+        ? req.body.token
+        : null;
+    const requestedEntry =
+      typeof req.body?.entryPath === 'string' ? sanitizeDeployRelativePath(req.body.entryPath) : '';
+
+    try {
+      const fileMap = new Map<string, { buffer: Buffer; contentType: string }>();
+      let entryHtmlPath = 'index.html';
+
+      if (needsServerDeployBundle(incomingList)) {
+        const bundleRes = await bundleWorkspaceForPreview(incomingList, requestedEntry || null);
+        if (!bundleRes.ok) {
+          const firstErr = bundleRes.errors[0];
+          res.status(400).json({
+            error: firstErr
+              ? `Build failed in ${firstErr.file} (line ${firstErr.line}): ${firstErr.text}`
+              : 'Unable to compile workspace files.',
+          });
+          return;
+        }
+
+        const htmlSource =
+          incomingList.find(
+            (f) => !f.isBinary && f.path.toLowerCase() === bundleRes.bundledFromHtml.toLowerCase(),
+          ) || incomingList.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html');
+
+        const hasCss = Boolean(bundleRes.cssCode.trim());
+        const cssPath = hasCss ? 'assets/app.bundle.css' : null;
+        const jsPath = 'assets/app.bundle.js';
+        const prodHtml = buildProductionHtmlFromBundle(
+          htmlSource?.content || '',
+          bundleRes,
+          cssPath ? `./${cssPath}` : null,
+          `./${jsPath}`,
+        );
+
+        fileMap.set('index.html', {
+          buffer: Buffer.from(prodHtml, 'utf8'),
+          contentType: 'text/html; charset=utf-8',
+        });
+        fileMap.set(jsPath, {
+          buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
+          contentType: 'application/javascript; charset=utf-8',
+        });
+        if (hasCss && cssPath) {
+          fileMap.set(cssPath, {
+            buffer: Buffer.from(bundleRes.cssCode, 'utf8'),
+            contentType: 'text/css; charset=utf-8',
+          });
+        }
+
+        for (const f of incomingList) {
+          if (f.path.toLowerCase() === 'index.html') continue;
+          if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
+            continue;
+          }
+          if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
+            const base64Part = f.dataUrl.split(',')[1] || '';
+            fileMap.set(f.path.toLowerCase(), {
+              buffer: Buffer.from(base64Part, 'base64'),
+              contentType: getContentTypeForFile(f.path),
+            });
+          } else if (!f.isBinary) {
+            fileMap.set(f.path.toLowerCase(), {
+              buffer: Buffer.from(f.content, 'utf8'),
+              contentType: getContentTypeForFile(f.path),
+            });
+          }
+        }
+      } else {
+        for (const f of incomingList) {
+          if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
+            const base64Part = f.dataUrl.split(',')[1] || '';
+            fileMap.set(f.path.toLowerCase(), {
+              buffer: Buffer.from(base64Part, 'base64'),
+              contentType: getContentTypeForFile(f.path),
+            });
+          } else if (!f.isBinary) {
+            fileMap.set(f.path.toLowerCase(), {
+              buffer: Buffer.from(f.content, 'utf8'),
+              contentType: getContentTypeForFile(f.path),
+            });
+          }
+        }
+
+        if (requestedEntry && fileMap.has(requestedEntry.toLowerCase()) && /\.html?$/i.test(requestedEntry)) {
+          entryHtmlPath = requestedEntry.toLowerCase();
+        } else if (fileMap.has('index.html')) {
+          entryHtmlPath = 'index.html';
+        } else {
+          const firstHtml = incomingList.find((f) => !f.isBinary && /\.html?$/i.test(f.path));
+          if (firstHtml) {
+            entryHtmlPath = firstHtml.path.toLowerCase();
+          } else {
+            const summaryItems = incomingList
+              .slice(0, 40)
+              .map((f) => `<li><a href="./${encodeURI(f.path)}">${f.path.replace(/</g, '&lt;')}</a></li>`)
+              .join('');
+            const indexDoc = `<!doctype html><html><head><meta charset="utf-8" /><title>Local Node.js Files</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#18181b}a{color:#1d4ed8}</style></head><body><h2>Local Node.js File Server</h2><p>Files served over HTTP:</p><ul>${summaryItems}</ul></body></html>`;
+            fileMap.set('index.html', {
+              buffer: Buffer.from(indexDoc, 'utf8'),
+              contentType: 'text/html; charset=utf-8',
+            });
+            entryHtmlPath = 'index.html';
+          }
+        }
+      }
+
+      pruneLocalPreviewSessions();
+      const token = requestedToken || crypto.randomBytes(12).toString('hex');
+      localPreviewSessions.set(token, {
+        files: fileMap,
+        entryHtmlPath,
+        updatedAt: Date.now(),
+      });
+
+      res.json({
+        token,
+        previewUrl: `/local-preview/${token}/`,
+        fileCount: fileMap.size,
+        entryHtmlPath,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to start local preview server.',
+      });
+    }
+  });
+
+  const serveLocalPreviewAsset = (req: express.Request, res: express.Response) => {
+    const token = typeof req.params.token === 'string' ? req.params.token : '';
+    if (!/^[a-f0-9]{24}$/.test(token)) {
+      res.status(404).send('Local preview session not found.');
+      return;
+    }
+
+    const session = localPreviewSessions.get(token);
+    if (!session) {
+      res.status(404).send('Local preview session expired. Click Reload Local Server to refresh.');
+      return;
+    }
+    session.updatedAt = Date.now();
+
+    const rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
+    const cleanRel = sanitizeDeployRelativePath(rawRel).toLowerCase();
+    const candidates = cleanRel
+      ? [cleanRel, `${cleanRel}.html`, `${cleanRel}/index.html`]
+      : [session.entryHtmlPath, 'index.html'];
+
+    let matched: { buffer: Buffer; contentType: string } | undefined;
+    for (const candidate of candidates) {
+      const hit = session.files.get(candidate);
+      if (hit) {
+        matched = hit;
+        break;
+      }
+    }
+
+    if (!matched) {
+      res.status(404).type('text/plain').send('File not found in local workspace.');
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (matched.contentType.startsWith('text/html')) {
+      res.setHeader(
+        'Content-Security-Policy',
+        'sandbox allow-scripts allow-forms allow-modals allow-popups',
+      );
+    }
+    res.type(matched.contentType).send(matched.buffer);
+  };
+
+  app.get('/local-preview/:token', serveLocalPreviewAsset);
+  app.get('/local-preview/:token/*', serveLocalPreviewAsset);
+
+  app.post('/api/local-run/execute', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    const rawEntry = typeof req.body?.entryPath === 'string' ? req.body.entryPath : '';
+    const entryPath = sanitizeDeployRelativePath(rawEntry);
+
+    if (!rawFiles || rawFiles.length === 0 || !entryPath) {
+      res.status(400).json({ error: 'Workspace files and a valid script entryPath are required.' });
+      return;
+    }
+    if (!/\.(js|mjs|cjs|ts)$/i.test(entryPath) || /\.d\.ts$/i.test(entryPath)) {
+      res.status(400).json({ error: 'Only .js, .mjs, .cjs, or .ts files can be executed on Node.js.' });
+      return;
+    }
+
+    const cleanFiles: Array<{ path: string; content: string }> = [];
+    for (const item of rawFiles.slice(0, 200)) {
+      if (!item || typeof item.path !== 'string' || item.isBinary) continue;
+      const cleanPath = sanitizeDeployRelativePath(item.path);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
+      cleanFiles.push({
+        path: cleanPath,
+        content: typeof item.content === 'string' ? item.content.slice(0, 200000) : '',
+      });
+    }
+
+    if (!cleanFiles.some((f) => f.path === entryPath)) {
+      res.status(404).json({ error: `Entry file "${entryPath}" not found in workspace.` });
+      return;
+    }
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'draftline-node-run-'));
+    const startMs = Date.now();
+    try {
+      for (const f of cleanFiles) {
+        const resolved = path.resolve(tempDir, f.path);
+        if (!resolved.startsWith(tempDir + path.sep)) {
+          throw new Error('Unsafe file path rejected.');
+        }
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, f.content, 'utf8');
+      }
+
+      const resolvedEntry = path.resolve(tempDir, entryPath);
+      if (!resolvedEntry.startsWith(tempDir + path.sep)) {
+        throw new Error('Unsafe entry path rejected.');
+      }
+
+      const isTypeScript = /\.ts$/i.test(entryPath);
+      const tsxCli = path.resolve(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      if (isTypeScript && !fs.existsSync(tsxCli)) {
+        res.status(500).json({ error: 'TypeScript runner (tsx) is unavailable on server.' });
+        return;
+      }
+
+      const execArgs = isTypeScript ? [tsxCli, resolvedEntry] : [resolvedEntry];
+      const MAX_OUTPUT_BYTES = 64 * 1024;
+      const TIMEOUT_MS = 8000;
+
+      const result = await new Promise<{
+        exitCode: number | null;
+        timedOut: boolean;
+        stdout: string;
+        stderr: string;
+      }>((resolve) => {
+        const child = spawn(process.execPath, execArgs, {
+          cwd: tempDir,
+          shell: false,
+          env: {
+            PATH: process.env.PATH || '',
+            NODE_ENV: 'development',
+            HOME: tempDir,
+            TMPDIR: tempDir,
+          },
+        });
+
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          child.kill('SIGTERM');
+          setTimeout(() => child.kill('SIGKILL'), 600);
+        }, TIMEOUT_MS);
+
+        child.stdout.on('data', (chunk: Buffer) => {
+          if (Buffer.byteLength(stdout, 'utf8') < MAX_OUTPUT_BYTES) {
+            stdout += chunk.toString('utf8');
+            if (Buffer.byteLength(stdout, 'utf8') >= MAX_OUTPUT_BYTES) {
+              stdout = stdout.slice(0, MAX_OUTPUT_BYTES) + '\n... [stdout truncated]';
+            }
+          }
+        });
+
+        child.stderr.on('data', (chunk: Buffer) => {
+          if (Buffer.byteLength(stderr, 'utf8') < MAX_OUTPUT_BYTES) {
+            stderr += chunk.toString('utf8');
+            if (Buffer.byteLength(stderr, 'utf8') >= MAX_OUTPUT_BYTES) {
+              stderr = stderr.slice(0, MAX_OUTPUT_BYTES) + '\n... [stderr truncated]';
+            }
+          }
+        });
+
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          resolve({
+            exitCode: 1,
+            timedOut: false,
+            stdout,
+            stderr: `${stderr}\n${err.message}`.trim(),
+          });
+        });
+
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({
+            exitCode: code,
+            timedOut,
+            stdout,
+            stderr,
+          });
+        });
+      });
+
+      res.json({
+        ok: result.exitCode === 0 && !result.timedOut,
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        durationMs: Date.now() - startMs,
+        entryPath,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to execute file.',
+      });
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup errors
+      }
     }
   });
 

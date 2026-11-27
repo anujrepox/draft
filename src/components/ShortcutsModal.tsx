@@ -49,6 +49,11 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
             keys: [modKey, 'Shift', 'F'],
           },
           {
+            label: 'Quick Code Swap (multi-line)',
+            description: 'Paste old code block and replacement to swap in seconds',
+            keys: [modKey, 'Shift', 'H'],
+          },
+          {
             label: 'Next / Previous match',
             description: 'Cycle matches while typing in the Find bar',
             keys: ['Enter', '/', 'Shift', 'Enter'],
@@ -68,11 +73,6 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
       {
         category: 'Files & Workspace',
         items: [
-          {
-            label: 'Quick Open file',
-            description: 'Jump directly to any file by name or path',
-            keys: [modKey, 'P'],
-          },
           {
             label: 'Save project / Sync room',
             description: 'Save files locally & to Firebase, or sync live room',

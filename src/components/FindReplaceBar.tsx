@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -42,6 +43,7 @@ interface FindReplaceBarProps {
   onReplaceAllInProject: () => void;
   isReadOnly?: boolean;
   hasActiveTextFile: boolean;
+  onOpenCodeSwap?: (pastedFindCode?: string) => void;
   onClose: () => void;
 }
 
@@ -71,6 +73,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   onReplaceAllInProject,
   isReadOnly = false,
   hasActiveTextFile,
+  onOpenCodeSwap,
   onClose,
 }) => {
   const findInputRef = useRef<HTMLInputElement | null>(null);
@@ -166,6 +169,14 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
             type="text"
             value={findQuery}
             onChange={(e) => onFindQueryChange(e.target.value)}
+            onPaste={(e) => {
+              if (!onOpenCodeSwap) return;
+              const pasted = e.clipboardData?.getData('text') || '';
+              if (pasted.includes('\n')) {
+                e.preventDefault();
+                onOpenCodeSwap(pasted);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && scope === 'file') {
                 e.preventDefault();
@@ -267,6 +278,18 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
           </div>
+        )}
+
+        {onOpenCodeSwap && (
+          <button
+            type="button"
+            onClick={() => onOpenCodeSwap(findQuery)}
+            title="Paste multi-line code blocks to find & replace (Ctrl/Cmd + Shift + H)"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/80 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/60 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+            <span>Code Swap</span>
+          </button>
         )}
 
         <button

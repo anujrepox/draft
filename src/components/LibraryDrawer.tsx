@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Download, Trash2, Code2, LogOut, RefreshCw, GitBranch, ExternalLink } from 'lucide-react';
+import { X, Download, Trash2, Code2, LogOut, GitBranch, ExternalLink } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { GitHubStatus, InquiryRecord, InquiryStatus, ProjectItem, PurchaseRecord } from '../types';
 import { formatPrice } from '../utils/zipDownload';
@@ -14,7 +14,6 @@ interface LibraryDrawerProps {
   myProjects: ProjectItem[];
   inquiries: InquiryRecord[];
   allProjects: ProjectItem[];
-  hasUnseededStarterTemplates: boolean;
   onClose: () => void;
   onSignOut: () => Promise<void>;
   onConnectGitHub: () => Promise<void>;
@@ -23,7 +22,6 @@ interface LibraryDrawerProps {
   onInspectProject: (project: ProjectItem) => void;
   onDeleteProject: (projectId: string) => Promise<void>;
   onUpdateInquiryStatus: (inquiryId: string, status: InquiryStatus) => Promise<void>;
-  onSeedStarterTemplates: () => Promise<void>;
 }
 
 type DrawerTab = 'licenses' | 'uploads' | 'inquiries';
@@ -37,7 +35,6 @@ export const LibraryDrawer: React.FC<LibraryDrawerProps> = ({
   myProjects,
   inquiries,
   allProjects,
-  hasUnseededStarterTemplates,
   onClose,
   onSignOut,
   onConnectGitHub,
@@ -46,10 +43,8 @@ export const LibraryDrawer: React.FC<LibraryDrawerProps> = ({
   onInspectProject,
   onDeleteProject,
   onUpdateInquiryStatus,
-  onSeedStarterTemplates,
 }) => {
   const [activeTab, setActiveTab] = useState<DrawerTab>('licenses');
-  const [seeding, setSeeding] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -65,15 +60,6 @@ export const LibraryDrawer: React.FC<LibraryDrawerProps> = ({
   }, [isOpen, onClose]);
 
   if (!isOpen || !user) return null;
-
-  const handleSeed = async () => {
-    setSeeding(true);
-    try {
-      await onSeedStarterTemplates();
-    } finally {
-      setSeeding(false);
-    }
-  };
 
   return (
     <div
@@ -170,23 +156,6 @@ export const LibraryDrawer: React.FC<LibraryDrawerProps> = ({
           )}
         </div>
 
-        {/* Admin Cloud Sync Bar (only shown if starter templates aren't synced yet) */}
-        {isAdmin && hasUnseededStarterTemplates && (
-          <div className="px-6 py-3 bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900 flex items-center justify-between gap-3">
-            <p className="text-xs text-blue-900 dark:text-blue-200">
-              Starter showcase templates are ready to sync to your Firestore database.
-            </p>
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={handleSeed}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${seeding ? 'animate-spin' : ''}`} />
-              <span>{seeding ? 'Syncing...' : 'Sync to Cloud'}</span>
-            </button>
-          </div>
-        )}
 
         {/* Tabs */}
         <div className="px-6 pt-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-6">

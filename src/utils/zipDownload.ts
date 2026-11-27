@@ -1406,5 +1406,147 @@ export function buildPublishableSitePayload(
   };
 }
 
+export function buildLocalNodeServerFiles(projectName = 'local-web-project'): {
+  serverJs: string;
+  packageJson: string;
+  readmeMd: string;
+} {
+  const safePkgName = slugify(projectName).slice(0, 50) || 'local-web-project';
+
+  const serverJs = `import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = __dirname;
+const PORT = Number(process.env.PORT) || 3000;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+};
+
+function resolveSafeFile(urlPath) {
+  let cleanUrlPath = '/';
+  try {
+    cleanUrlPath = decodeURIComponent((urlPath || '/').split('?')[0]);
+  } catch {
+    return null;
+  }
+  const rel = cleanUrlPath.replace(/^\\/+/, '');
+  const candidates = rel
+    ? [rel, rel + '.html', path.join(rel, 'index.html')]
+    : ['index.html'];
+
+  for (const candidate of candidates) {
+    const resolved = path.resolve(ROOT_DIR, candidate);
+    if (resolved !== ROOT_DIR && !resolved.startsWith(ROOT_DIR + path.sep)) {
+      continue;
+    }
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
+const server = http.createServer((req, res) => {
+  const targetFile = resolveSafeFile(req.url || '/');
+  if (!targetFile) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404 Not Found');
+    return;
+  }
+
+  const ext = path.extname(targetFile).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  fs.createReadStream(targetFile).pipe(res);
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(\`Local Node.js server running at http://localhost:\${PORT}\`);
+});
+`;
+
+  const packageJson =
+    JSON.stringify(
+      {
+        name: safePkgName,
+        version: '1.0.0',
+        private: true,
+        type: 'module',
+        scripts: {
+          start: 'node server.js',
+          dev: 'node server.js',
+        },
+      },
+      null,
+      2,
+    ) + '\n';
+
+  const readmeMd = [
+    `# ${projectName}`,
+    ``,
+    `## Run Locally with Node.js`,
+    `1. Make sure Node.js (v18+) is installed.`,
+    `2. Open a terminal inside this folder and run:`,
+    `   \`\`\`bash`,
+    `   node server.js`,
+    `   \`\`\``,
+    `3. Open http://localhost:3000 in your browser.`,
+  ].join('\n');
+
+  return { serverJs, packageJson, readmeMd };
+}
+
+export async function downloadLocalNodeServerZip(params: {
+  title: string;
+  slug: string;
+  files: WorkspaceFile[];
+  folders?: string[];
+}): Promise<void> {
+  const zip = new JSZip();
+  addWorkspaceFilesToZip(zip, params.files, params.folders);
+
+  const starter = buildLocalNodeServerFiles(params.title || params.slug);
+  if (!params.files.some((f) => f.path.toLowerCase() === 'server.js')) {
+    zip.file('server.js', starter.serverJs);
+  }
+  if (!params.files.some((f) => f.path.toLowerCase() === 'package.json')) {
+    zip.file('package.json', starter.packageJson);
+  }
+  if (!params.files.some((f) => f.path.toLowerCase() === 'readme.md')) {
+    zip.file('README.md', starter.readmeMd);
+  }
+
+  const blob = await zip.generateAsync({ type: 'blob' });
+  triggerBlobDownload(blob, `${params.slug || 'site'}-local-node-server.zip`);
+}
+
+
 
 
