@@ -32,6 +32,9 @@ interface CodeEditorProps {
     focusTextarea?: boolean;
     nonce: number;
   } | null;
+  onUndo?: () => boolean | void;
+  onRedo?: () => boolean | void;
+  pitchBlack?: boolean;
   className?: string;
   minHeightClass?: string;
 }
@@ -186,6 +189,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   searchMatches,
   activeSearchMatchIndex = -1,
   focusSearchRequest = null,
+  onUndo,
+  onRedo,
+  pitchBlack = false,
   className = '',
   minHeightClass = 'min-h-[260px]',
 }) => {
@@ -193,10 +199,25 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wheelAnimRef = useRef<{
     rafId: number | null;
+    currentTop: number;
+    currentLeft: number;
     targetTop: number;
     targetLeft: number;
+    lastTime: number;
+    lastWrittenTop: number;
+    lastWrittenLeft: number;
     active: boolean;
-  }>({ rafId: null, targetTop: 0, targetLeft: 0, active: false });
+  }>({
+    rafId: null,
+    currentTop: 0,
+    currentLeft: 0,
+    targetTop: 0,
+    targetLeft: 0,
+    lastTime: 0,
+    lastWrittenTop: 0,
+    lastWrittenLeft: 0,
+    active: false,
+  });
   const [overrideLang, setOverrideLang] = React.useState<'auto' | CodeLanguage>('auto');
   const [showLiveDiff, setShowLiveDiff] = React.useState(true);
   const [hoveredDiffTarget, setHoveredDiffTarget] = React.useState<number | null>(null);
@@ -218,6 +239,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       wheelAnimRef.current.rafId = null;
     }
     wheelAnimRef.current.active = false;
+    wheelAnimRef.current.currentTop = 0;
+    wheelAnimRef.current.currentLeft = 0;
+    wheelAnimRef.current.targetTop = 0;
+    wheelAnimRef.current.targetLeft = 0;
     if (editorScrollRef.current) {
       editorScrollRef.current.scrollTop = 0;
       editorScrollRef.current.scrollLeft = 0;
@@ -255,6 +280,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     [value, activeLanguage],
   );
 
+  const renderedTokenNodes = useMemo(
+    () =>
+      tokens.map((token, idx) => (
+        <span key={idx} className={tokenClasses[token.type]}>
+          {token.value}
+        </span>
+      )),
+    [tokens, tokenClasses],
+  );
+
   const linesArray = useMemo(() => (value ? value.split('\n') : ['']), [value]);
   const lineCount = linesArray.length;
 
@@ -280,36 +315,118 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  const startSmoothScrollTo = (
+    nextTargetTop: number,
+    nextTargetLeft: number,
+    speed = 16,
+  ) => {
+    const scroller = editorScrollRef.current;
+    if (!scroller) return;
+
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const clampedTop = Math.max(0, Math.min(maxTop, nextTargetTop));
+    const clampedLeft = Math.max(0, Math.min(maxLeft, nextTargetLeft));
+
+    if (prefersReducedMotion()) {
+      if (wheelAnimRef.current.rafId !== null) {
+        window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+        wheelAnimRef.current.rafId = null;
+      }
+      wheelAnimRef.current.active = false;
+      scroller.scrollTop = clampedTop;
+      scroller.scrollLeft = clampedLeft;
+      return;
+    }
+
+    const anim = wheelAnimRef.current;
+    if (!anim.active) {
+      anim.currentTop = scroller.scrollTop;
+      anim.currentLeft = scroller.scrollLeft;
+      anim.lastWrittenTop = scroller.scrollTop;
+      anim.lastWrittenLeft = scroller.scrollLeft;
+      anim.lastTime = performance.now();
+    }
+
+    anim.targetTop = clampedTop;
+    anim.targetLeft = clampedLeft;
+    anim.active = true;
+
+    if (anim.rafId === null) {
+      const step = (now: number) => {
+        const el = editorScrollRef.current;
+        if (!el || !anim.active) {
+          anim.rafId = null;
+          anim.active = false;
+          return;
+        }
+
+        // Yield cleanly if user manually dragged the scrollbar thumb
+        if (
+          Math.abs(el.scrollTop - anim.lastWrittenTop) > 4 ||
+          Math.abs(el.scrollLeft - anim.lastWrittenLeft) > 4
+        ) {
+          anim.active = false;
+          anim.rafId = null;
+          anim.currentTop = el.scrollTop;
+          anim.currentLeft = el.scrollLeft;
+          anim.targetTop = el.scrollTop;
+          anim.targetLeft = el.scrollLeft;
+          return;
+        }
+
+        const dt = Math.min(0.05, Math.max(0.001, (now - anim.lastTime) / 1000));
+        anim.lastTime = now;
+
+        const diffTop = anim.targetTop - anim.currentTop;
+        const diffLeft = anim.targetLeft - anim.currentLeft;
+
+        if (Math.abs(diffTop) < 0.35 && Math.abs(diffLeft) < 0.35) {
+          el.scrollTop = anim.targetTop;
+          el.scrollLeft = anim.targetLeft;
+          anim.currentTop = anim.targetTop;
+          anim.currentLeft = anim.targetLeft;
+          anim.lastWrittenTop = el.scrollTop;
+          anim.lastWrittenLeft = el.scrollLeft;
+          anim.active = false;
+          anim.rafId = null;
+          return;
+        }
+
+        const factor = 1 - Math.exp(-speed * dt);
+        anim.currentTop += diffTop * factor;
+        anim.currentLeft += diffLeft * factor;
+        el.scrollTop = anim.currentTop;
+        el.scrollLeft = anim.currentLeft;
+        anim.lastWrittenTop = el.scrollTop;
+        anim.lastWrittenLeft = el.scrollLeft;
+        anim.rafId = window.requestAnimationFrame(step);
+      };
+      anim.rafId = window.requestAnimationFrame(step);
+    }
+  };
+
   const scrollToLine = (lineNum: number, columnOffset?: number) => {
     const scroller = editorScrollRef.current;
     if (!scroller) return;
-    if (wheelAnimRef.current.rafId !== null) {
-      window.cancelAnimationFrame(wheelAnimRef.current.rafId);
-      wheelAnimRef.current.rafId = null;
-    }
-    wheelAnimRef.current.active = false;
     const clamped = Math.max(1, Math.min(lineCount, lineNum));
     const targetTop = Math.max(
       0,
       EDITOR_PAD_TOP_PX + (clamped - 1) * LINE_HEIGHT_PX - scroller.clientHeight * 0.35,
     );
-    let targetLeft = scroller.scrollLeft;
+    let targetLeft = wheelAnimRef.current.active ? wheelAnimRef.current.targetLeft : scroller.scrollLeft;
     if (typeof columnOffset === 'number') {
       const approxCharPx = 7.8;
       const caretX = 20 + columnOffset * approxCharPx;
       const visibleWidth = Math.max(120, scroller.clientWidth - 56);
-      if (caretX < scroller.scrollLeft + 24 || caretX > scroller.scrollLeft + visibleWidth - 48) {
+      if (caretX < targetLeft + 24 || caretX > targetLeft + visibleWidth - 48) {
         targetLeft = Math.max(0, caretX - visibleWidth * 0.4);
       }
     }
-    scroller.scrollTo({
-      top: targetTop,
-      left: targetLeft,
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    });
+    startSmoothScrollTo(targetTop, targetLeft, 14);
   };
 
-  const keepCaretVisible = (textOverride?: string) => {
+  const keepCaretVisible = (textOverride?: string, smooth = true) => {
     const ta = textareaRef.current;
     const scroller = editorScrollRef.current;
     if (!ta || !scroller) return;
@@ -322,7 +439,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     const caretTop = EDITOR_PAD_TOP_PX + lineIdx * LINE_HEIGHT_PX;
     const caretBottom = caretTop + LINE_HEIGHT_PX;
-    const viewTop = scroller.scrollTop;
+    const viewTop = wheelAnimRef.current.active ? wheelAnimRef.current.targetTop : scroller.scrollTop;
     const viewBottom = viewTop + scroller.clientHeight;
 
     let nextTop = viewTop;
@@ -335,7 +452,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const approxCharPx = 7.8;
     const caretX = 20 + colIdx * approxCharPx;
     const codeViewWidth = Math.max(100, scroller.clientWidth - 56);
-    const viewLeft = scroller.scrollLeft;
+    const viewLeft = wheelAnimRef.current.active ? wheelAnimRef.current.targetLeft : scroller.scrollLeft;
     let nextLeft = viewLeft;
     if (caretX < viewLeft + 20) {
       nextLeft = Math.max(0, caretX - 32);
@@ -344,8 +461,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
 
     if (nextTop !== viewTop || nextLeft !== viewLeft) {
-      scroller.scrollTop = nextTop;
-      scroller.scrollLeft = nextLeft;
+      if (smooth && !prefersReducedMotion()) {
+        startSmoothScrollTo(nextTop, nextLeft, 20);
+      } else {
+        if (wheelAnimRef.current.rafId !== null) {
+          window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+          wheelAnimRef.current.rafId = null;
+        }
+        wheelAnimRef.current.active = false;
+        scroller.scrollTop = nextTop;
+        scroller.scrollLeft = nextLeft;
+      }
     }
   };
 
@@ -373,82 +499,72 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [focusSearchRequest?.nonce]);
 
-  const handleContainerWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  // Attach non-passive wheel listener so preventDefault cancels native abrupt scroll jumps cleanly
+  React.useEffect(() => {
     const scroller = editorScrollRef.current;
-    if (!scroller || e.ctrlKey || e.metaKey || prefersReducedMotion()) return;
+    if (!scroller) return;
 
-    const linePx = LINE_HEIGHT_PX;
-    const pagePx = Math.max(120, scroller.clientHeight * 0.85);
-    const rawY =
-      e.deltaMode === 1 ? e.deltaY * linePx : e.deltaMode === 2 ? e.deltaY * pagePx : e.deltaY;
-    const rawX =
-      e.deltaMode === 1 ? e.deltaX * linePx : e.deltaMode === 2 ? e.deltaX * pagePx : e.deltaX;
+    const handleNativeWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || prefersReducedMotion()) return;
 
-    // Smooth coarse mouse-wheel ticks; pass precision trackpad gestures straight through natively
-    const isDiscreteWheel =
-      e.deltaMode !== 0 ||
-      (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 48);
+      const linePx = LINE_HEIGHT_PX;
+      const pagePx = Math.max(120, scroller.clientHeight * 0.85);
+      const rawY =
+        e.deltaMode === 1 ? e.deltaY * linePx : e.deltaMode === 2 ? e.deltaY * pagePx : e.deltaY;
+      const rawX =
+        e.deltaMode === 1 ? e.deltaX * linePx : e.deltaMode === 2 ? e.deltaX * pagePx : e.deltaX;
 
-    if (!isDiscreteWheel) {
-      if (wheelAnimRef.current.active) {
-        wheelAnimRef.current.targetTop = scroller.scrollTop;
-        wheelAnimRef.current.targetLeft = scroller.scrollLeft;
-        wheelAnimRef.current.active = false;
+      // Detect notched mouse wheels (including DPI-scaled fractional deltas) vs fine touchpad gestures
+      const legacyWheelDeltaY = (e as unknown as { wheelDeltaY?: number }).wheelDeltaY;
+      const legacyWheelDeltaX = (e as unknown as { wheelDeltaX?: number }).wheelDeltaX;
+      const isNotchedMouseWheel =
+        e.deltaMode !== 0 ||
+        (typeof legacyWheelDeltaY === 'number' &&
+          legacyWheelDeltaY !== 0 &&
+          Math.abs(legacyWheelDeltaY) % 120 === 0) ||
+        (typeof legacyWheelDeltaX === 'number' &&
+          legacyWheelDeltaX !== 0 &&
+          Math.abs(legacyWheelDeltaX) % 120 === 0) ||
+        Math.abs(rawY) >= 28 ||
+        Math.abs(rawX) >= 28;
+
+      if (!isNotchedMouseWheel) {
+        if (wheelAnimRef.current.active) {
+          wheelAnimRef.current.targetTop = scroller.scrollTop;
+          wheelAnimRef.current.targetLeft = scroller.scrollLeft;
+          wheelAnimRef.current.active = false;
+        }
+        return;
       }
-      return;
-    }
 
-    const deltaY = e.shiftKey && rawX === 0 ? 0 : rawY;
-    const deltaX = e.shiftKey && rawX === 0 ? rawY : rawX;
-    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      const deltaY = e.shiftKey && rawX === 0 ? 0 : rawY;
+      const deltaX = e.shiftKey && rawX === 0 ? rawY : rawX;
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
 
-    const anim = wheelAnimRef.current;
-    if (!anim.active) {
-      anim.targetTop = scroller.scrollTop;
-      anim.targetLeft = scroller.scrollLeft;
-    }
+      const anim = wheelAnimRef.current;
+      const baseTop = anim.active ? anim.targetTop : scroller.scrollTop;
+      const baseLeft = anim.active ? anim.targetLeft : scroller.scrollLeft;
+      const nextTargetTop = Math.max(0, Math.min(maxTop, baseTop + deltaY));
+      const nextTargetLeft = Math.max(0, Math.min(maxLeft, baseLeft + deltaX));
 
-    const nextTargetTop = Math.max(0, Math.min(maxTop, anim.targetTop + deltaY));
-    const nextTargetLeft = Math.max(0, Math.min(maxLeft, anim.targetLeft + deltaX));
+      if (
+        !anim.active &&
+        Math.abs(nextTargetTop - scroller.scrollTop) < 0.5 &&
+        Math.abs(nextTargetLeft - scroller.scrollLeft) < 0.5
+      ) {
+        return;
+      }
 
-    if (nextTargetTop === scroller.scrollTop && nextTargetLeft === scroller.scrollLeft) {
-      return;
-    }
+      e.preventDefault();
+      startSmoothScrollTo(nextTargetTop, nextTargetLeft, 15);
+    };
 
-    e.preventDefault();
-    anim.targetTop = nextTargetTop;
-    anim.targetLeft = nextTargetLeft;
-    anim.active = true;
-
-    if (anim.rafId === null) {
-      const step = () => {
-        const el = editorScrollRef.current;
-        if (!el || !anim.active) {
-          anim.rafId = null;
-          anim.active = false;
-          return;
-        }
-        const curTop = el.scrollTop;
-        const curLeft = el.scrollLeft;
-        const diffTop = anim.targetTop - curTop;
-        const diffLeft = anim.targetLeft - curLeft;
-
-        if (Math.abs(diffTop) < 0.6 && Math.abs(diffLeft) < 0.6) {
-          el.scrollTop = anim.targetTop;
-          el.scrollLeft = anim.targetLeft;
-          anim.active = false;
-          anim.rafId = null;
-          return;
-        }
-
-        el.scrollTop = curTop + diffTop * 0.28;
-        el.scrollLeft = curLeft + diffLeft * 0.28;
-        anim.rafId = window.requestAnimationFrame(step);
-      };
-      anim.rafId = window.requestAnimationFrame(step);
-    }
-  };
+    scroller.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => {
+      scroller.removeEventListener('wheel', handleNativeWheel);
+    };
+  }, []);
 
   const activeInspectTarget = pinnedDiffTarget ?? hoveredDiffTarget;
   const inspectedLineInfo: LiveDiffLineInfo | null =
@@ -501,7 +617,36 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   }, [searchMatches, activeSearchMatchIndex, value]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight' ||
+      e.key === 'Home' ||
+      e.key === 'End' ||
+      e.key === 'PageUp' ||
+      e.key === 'PageDown'
+    ) {
+      const isJump = e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Home' || e.key === 'End';
+      window.requestAnimationFrame(() => keepCaretVisible(undefined, isJump));
+    }
     if (readOnly) return;
+    const isMod = (e.metaKey || e.ctrlKey) && !e.altKey;
+    if (isMod) {
+      const lower = e.key.toLowerCase();
+      if (lower === 'z' && !e.shiftKey && onUndo) {
+        e.preventDefault();
+        e.stopPropagation();
+        onUndo();
+        return;
+      }
+      if (((lower === 'z' && e.shiftKey) || (lower === 'y' && !e.shiftKey)) && onRedo) {
+        e.preventDefault();
+        e.stopPropagation();
+        onRedo();
+        return;
+      }
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
       const ta = e.currentTarget;
@@ -513,7 +658,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         if (textareaRef.current) {
           textareaRef.current.selectionStart = start + 2;
           textareaRef.current.selectionEnd = start + 2;
-          keepCaretVisible(next);
+          keepCaretVisible(next, false);
         }
       });
     }
@@ -530,23 +675,35 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   return (
     <div
-      className={`relative flex flex-col flex-1 min-h-0 bg-white dark:bg-zinc-900 ${minHeightClass} ${className}`}
+      className={`relative flex flex-col flex-1 min-h-0 ${
+        pitchBlack ? 'bg-white dark:bg-black' : 'bg-white dark:bg-zinc-900'
+      } ${minHeightClass} ${className}`}
     >
       {/* Unified Scroll Viewport: Line-Number Gutter + Live-Diff + Match Highlights + Syntax Layer + Textarea */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
         <div
           ref={editorScrollRef}
-          onWheel={handleContainerWheel}
           style={{
             WebkitOverflowScrolling: 'touch',
             scrollbarGutter: 'stable',
             scrollbarWidth: 'thin',
+            scrollBehavior: 'auto',
+            willChange: 'scroll-position',
           }}
-          className="flex-1 min-h-0 overflow-auto overscroll-contain touch-pan-x touch-pan-y bg-white dark:bg-zinc-900"
+          className={`flex-1 min-h-0 overflow-auto overscroll-contain touch-pan-x touch-pan-y ${
+            pitchBlack ? 'bg-white dark:bg-black' : 'bg-white dark:bg-zinc-900'
+          }`}
         >
           <div className="relative flex min-h-full w-max min-w-full">
             {/* Sticky Left Line Numbers + Live-Diff Gutter */}
-            <div className="sticky left-0 z-20 w-14 shrink-0 pt-4 pb-12 text-right font-mono text-[12px] leading-[22px] text-zinc-400/80 dark:text-zinc-600 bg-white dark:bg-zinc-900 border-r border-zinc-100 dark:border-zinc-800/80 select-none tabular-nums">
+            <div
+              style={{ contain: 'layout style' }}
+              className={`sticky left-0 z-20 w-14 shrink-0 pt-4 pb-12 text-right font-mono text-[12px] leading-[22px] text-zinc-400/80 dark:text-zinc-600 border-r select-none tabular-nums ${
+                pitchBlack
+                  ? 'bg-white dark:bg-black border-zinc-100 dark:border-white/[0.08]'
+                  : 'bg-white dark:bg-zinc-900 border-zinc-100 dark:border-zinc-800/80'
+              }`}
+            >
               {Array.from({ length: lineCount }, (_, idx) => {
                 const lineNum = idx + 1;
                 const dLine = showLiveDiff ? diffLinesMap[lineNum] : undefined;
@@ -626,7 +783,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             </div>
 
             {/* Code Surface: Diff Backdrop + Match Layer + Syntax Layer + Full-Size Editable Textarea */}
-            <div className="relative flex-1 min-w-0 min-h-full bg-white dark:bg-zinc-900">
+            <div
+              className={`relative flex-1 min-w-0 min-h-full ${
+                pitchBlack ? 'bg-white dark:bg-black' : 'bg-white dark:bg-zinc-900'
+              }`}
+            >
               {showLiveDiff && hasAnyLiveDiff && (
                 <div
                   aria-hidden="true"
@@ -684,16 +845,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
               <pre
                 aria-hidden="true"
-                style={MONO_SYNC_STYLE}
+                style={{ ...MONO_SYNC_STYLE, contain: 'layout style' }}
                 className="relative z-[1] min-h-full m-0 pt-4 pb-12 pl-5 pr-10 font-mono text-[13px] leading-[22px] whitespace-pre select-none pointer-events-none"
               >
                 {value ? (
                   <>
-                    {tokens.map((token, idx) => (
-                      <span key={idx} className={tokenClasses[token.type]}>
-                        {token.value}
-                      </span>
-                    ))}
+                    {renderedTokenNodes}
                     {value.endsWith('\n') ? <span className="invisible"> </span> : null}
                   </>
                 ) : (
@@ -815,7 +972,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       </div>
 
       {/* Crisp Status Bar */}
-      <div className="h-8 shrink-0 flex items-center justify-between gap-3 px-4 border-t border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950 text-[11px] text-zinc-500 dark:text-zinc-400">
+      <div
+        className={`h-8 shrink-0 flex items-center justify-between gap-3 px-4 border-t text-[11px] text-zinc-500 dark:text-zinc-400 ${
+          pitchBlack
+            ? 'border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#050506]'
+            : 'border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950'
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <span className={`font-medium whitespace-nowrap ${LANGUAGE_ACCENT_LABELS[activeLanguage]}`}>
             {overrideLang === 'auto'

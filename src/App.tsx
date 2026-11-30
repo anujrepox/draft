@@ -9,6 +9,18 @@ import {
   Layers,
   LogOut,
   BookmarkPlus,
+  LayoutGrid,
+  Home,
+  Folder,
+  Settings,
+  Menu,
+  Palette,
+  Check,
+  X,
+  Copy,
+  ExternalLink,
+  ClipboardPaste,
+  TextSelect,
 } from 'lucide-react';
 import {
   User,
@@ -41,7 +53,8 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import {
-  BudgetRange,
+  CommunityPostRecord,
+  CommunityTopic,
   DeployStatusResponse,
   GitHubRepoItem,
   GitHubStatus,
@@ -52,7 +65,6 @@ import {
   ProjectItem,
   ProjectVersionRecord,
   PurchaseRecord,
-  TimelineOption,
 } from './types';
 import {
   downloadProjectZip,
@@ -61,6 +73,8 @@ import {
 } from './utils/zipDownload';
 import { parseCollabHashParams } from './utils/workspaceCollab';
 import {
+  completeGitHubOAuth,
+  connectGitHubWithToken,
   disconnectGitHub,
   fetchGitHubAuthUrl,
   fetchGitHubRepos,
@@ -72,9 +86,10 @@ import { ProjectCard } from './components/ProjectCard';
 import { WorkbenchModal } from './components/WorkbenchModal';
 import { PublishPage } from './components/PublishPage';
 import { PurchaseModal } from './components/PurchaseModal';
-import { CustomRequestSection } from './components/CustomRequestSection';
+import { CommunitySection } from './components/CommunitySection';
 import { LibraryDrawer } from './components/LibraryDrawer';
 import { WorkspacePage } from './components/WorkspacePage';
+import { GitHubLogo } from './components/ProviderLogos';
 
 type PriceFilter = 'all' | 'free' | 'paid';
 type SortOption = 'featured' | 'views' | 'downloads' | 'recent';
@@ -88,6 +103,61 @@ const CATEGORIES: ('All' | ProjectCategory)[] = [
   'Editorial',
 ];
 
+function LostAtomWordmark({
+  className = 'text-xl',
+  forceDarkText = false,
+  forceLightText = false,
+}: {
+  className?: string;
+  forceDarkText?: boolean;
+  forceLightText?: boolean;
+}) {
+  const gradId = React.useId();
+  return (
+    <span
+      aria-label="LostAtom"
+      className={`inline-flex items-baseline font-robotic font-extrabold tracking-[0.02em] leading-none select-none ${className}`}
+    >
+      <span
+        aria-hidden="true"
+        className={
+          forceLightText
+            ? 'text-white'
+            : forceDarkText
+              ? 'text-slate-950'
+              : 'text-slate-950 dark:text-white'
+        }
+      >
+        Lost
+      </span>
+      <svg
+        className="h-[0.88em] w-auto self-baseline mx-[0.02em] shrink-0 translate-y-[0.03em]"
+        viewBox="0 0 24 22"
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="1" y1="1" x2="22" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#38BDF8" />
+            <stop offset="55%" stopColor="#2563EB" />
+            <stop offset="100%" stopColor="#1D4ED8" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M0.6 21.2L11.6 0.4H12.8L23.4 21.2H18.4L12.2 8.2L5.6 21.2H0.6Z"
+          fill={`url(#${gradId})`}
+        />
+      </svg>
+      <span
+        aria-hidden="true"
+        className="bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#1D4ED8] bg-clip-text text-transparent"
+      >
+        tom
+      </span>
+    </span>
+  );
+}
+
 function StudioApp() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof document !== 'undefined') {
@@ -95,6 +165,20 @@ function StudioApp() {
     }
     return 'light';
   });
+  const [darkSurface, setDarkSurface] = useState<'default' | 'black'>(() => {
+    try {
+      return localStorage.getItem('lostatom-dark-surface') === 'black' ? 'black' : 'default';
+    } catch {
+      return 'default';
+    }
+  });
+  const [appContextMenu, setAppContextMenu] = useState<{
+    x: number;
+    y: number;
+    selectedText: string;
+    targetEditable: HTMLInputElement | HTMLTextAreaElement | null;
+  } | null>(null);
+  const appContextMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -111,6 +195,9 @@ function StudioApp() {
     }
   });
   const [inquiries, setInquiries] = useState<InquiryRecord[]>([]);
+  const [communityPosts, setCommunityPosts] = useState<CommunityPostRecord[]>([]);
+  const [communityLoading, setCommunityLoading] = useState(true);
+  const [likedPostIds, setLikedPostIds] = useState<Set<string>>(() => new Set());
   const [localProjectMetrics, setLocalProjectMetrics] = useState<
     Record<string, { views: number; downloads: number }>
   >(() => {
@@ -129,11 +216,11 @@ function StudioApp() {
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
   // Page Routing & Modals / Drawers
-  const [activePage, setActivePage] = useState<'home' | 'projects' | 'workspace' | 'custom-work' | 'publish'>(() => {
+  const [activePage, setActivePage] = useState<'home' | 'projects' | 'workspace' | 'community' | 'publish'>(() => {
     if (typeof window !== 'undefined') {
       const h = window.location.hash;
       if (h.startsWith('#/projects')) return 'projects';
-      if (h.startsWith('#/custom-work')) return 'custom-work';
+      if (h.startsWith('#/community') || h.startsWith('#/custom-work')) return 'community';
       if (h.startsWith('#/workspace')) return 'workspace';
       if (h.startsWith('#/publish')) return 'publish';
     }
@@ -193,7 +280,7 @@ function StudioApp() {
   };
 
   const navigateTo = (
-    page: 'home' | 'projects' | 'workspace' | 'custom-work' | 'publish',
+    page: 'home' | 'projects' | 'workspace' | 'community' | 'publish',
     sectionId?: string,
   ) => {
     setActivePage(page);
@@ -203,8 +290,8 @@ function StudioApp() {
     const targetHash =
       page === 'projects'
         ? '#/projects'
-        : page === 'custom-work'
-          ? '#/custom-work'
+        : page === 'community'
+          ? '#/community'
           : page === 'workspace'
             ? '#/workspace'
             : page === 'publish'
@@ -300,6 +387,11 @@ function StudioApp() {
   const [githubStatus, setGithubStatus] = useState<GitHubStatus | null>(null);
   const [githubRepos, setGithubRepos] = useState<GitHubRepoItem[]>([]);
   const [githubSetupCallback, setGithubSetupCallback] = useState<string | null>(null);
+  const [githubTokenInput, setGithubTokenInput] = useState('');
+  const [githubTokenSubmitting, setGithubTokenSubmitting] = useState(false);
+  const [githubTokenError, setGithubTokenError] = useState<string | null>(null);
+  const [githubCopiedCallback, setGithubCopiedCallback] = useState(false);
+  const [githubShowOAuthInfo, setGithubShowOAuthInfo] = useState(false);
   const [deployStatus, setDeployStatus] = useState<DeployStatusResponse | null>(null);
 
   // Status banner notification
@@ -352,6 +444,45 @@ function StudioApp() {
     }
   };
 
+  const handleChangeDarkSurface = (next: 'default' | 'black') => {
+    setDarkSurface(next);
+    setTheme('dark');
+    document.documentElement.classList.add('dark');
+    document.documentElement.dataset.darkSurface = next;
+    try {
+      localStorage.setItem('draftline-theme', 'dark');
+      localStorage.setItem('lostatom-dark-surface', next);
+    } catch {
+      // ignore storage errors
+    }
+    showToast(next === 'black' ? 'Background set to Dark Black' : 'Background set to Default');
+  };
+
+  useEffect(() => {
+    if (!appContextMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (appContextMenuRef.current && !appContextMenuRef.current.contains(e.target as Node)) {
+        setAppContextMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAppContextMenu(null);
+      }
+    };
+    const handleDismiss = () => setAppContextMenu(null);
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleDismiss);
+    window.addEventListener('scroll', handleDismiss, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleDismiss);
+      window.removeEventListener('scroll', handleDismiss, true);
+    };
+  }, [appContextMenu]);
+
   // Boot connection check, auth listener & OAuth status/postMessage listener
   useEffect(() => {
     testFirestoreConnection();
@@ -369,8 +500,16 @@ function StudioApp() {
         return;
       }
       if (event.data?.type === 'GITHUB_OAUTH_SUCCESS') {
-        refreshGitHubConnection();
-        showToast('GitHub account connected.');
+        const handoff = typeof event.data?.handoff === 'string' ? event.data.handoff : '';
+        const finalize = async () => {
+          if (handoff) {
+            await completeGitHubOAuth(handoff).catch(() => undefined);
+          }
+          await refreshGitHubConnection();
+          setGithubSetupCallback(null);
+          showToast('GitHub account connected.');
+        };
+        void finalize();
       } else if (event.data?.type === 'NETLIFY_OAUTH_SUCCESS') {
         refreshDeployConnections();
         showToast('Netlify account connected.');
@@ -381,8 +520,8 @@ function StudioApp() {
       const h = window.location.hash;
       if (h.startsWith('#/projects')) {
         setActivePage('projects');
-      } else if (h.startsWith('#/custom-work')) {
-        setActivePage('custom-work');
+      } else if (h.startsWith('#/community') || h.startsWith('#/custom-work')) {
+        setActivePage('community');
       } else if (h.startsWith('#/workspace')) {
         setActivePage('workspace');
         setCollabRouteParams(parseCollabHashParams(h));
@@ -522,6 +661,75 @@ function StudioApp() {
       unsubInquiries();
     };
   }, [authReady, user, isAdmin]);
+
+  // Public Community posts listener + per-user liked posts listener
+  useEffect(() => {
+    const postsQuery = query(
+      collection(db, 'communityPosts'),
+      orderBy('createdAt', 'desc'),
+      limit(60),
+    );
+    const unsub = onSnapshot(
+      postsQuery,
+      (snapshot) => {
+        const items: CommunityPostRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            authorId: data.authorId || '',
+            authorName: data.authorName || 'Creator',
+            authorPhoto: data.authorPhoto || '',
+            topic: (data.topic as CommunityTopic) || 'Showcase',
+            title: data.title || '',
+            body: data.body || '',
+            projectId: data.projectId || 'none',
+            projectTitle: data.projectTitle || '',
+            codeSnippet: data.codeSnippet || '',
+            likesCount: typeof data.likesCount === 'number' ? data.likesCount : 0,
+            repliesCount: typeof data.repliesCount === 'number' ? data.repliesCount : 0,
+            createdAtMs: data.createdAt?.toMillis?.() || Date.now(),
+            updatedAtMs: data.updatedAt?.toMillis?.() || Date.now(),
+          };
+        });
+        setCommunityPosts(items);
+        setCommunityLoading(false);
+      },
+      (error) => {
+        setCommunityLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'communityPosts');
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setLikedPostIds(new Set());
+      return;
+    }
+    const likesQuery = query(
+      collection(db, 'users', user.uid, 'communityLikes'),
+      where('userId', '==', user.uid),
+    );
+    const unsub = onSnapshot(
+      likesQuery,
+      (snapshot) => {
+        const next = new Set<string>();
+        for (const d of snapshot.docs) {
+          next.add(d.id);
+        }
+        setLikedPostIds(next);
+      },
+      (error) => {
+        handleFirestoreError(
+          error,
+          OperationType.LIST,
+          `users/${user.uid}/communityLikes`,
+        );
+      },
+    );
+    return () => unsub();
+  }, [authReady, user]);
 
   // Project version history listener (when editing an owned/admin cloud project in Workbench)
   const activeWorkbenchId = workbenchProject?.id || null;
@@ -671,18 +879,56 @@ function StudioApp() {
   };
 
   const handleConnectGitHub = async () => {
+    setGithubTokenError(null);
+    setGithubCopiedCallback(false);
     try {
       const data = await fetchGitHubAuthUrl();
+      const cbUrl = data.callbackUrl || githubStatus?.callbackUrl || `${window.location.origin}/auth/github/callback`;
       if (!data.url) {
-        setGithubSetupCallback(data.callbackUrl || `${window.location.origin}/auth/github/callback`);
+        setGithubShowOAuthInfo(false);
+        setGithubSetupCallback(cbUrl);
         return;
       }
       const popup = window.open(data.url, 'github_oauth_popup', 'width=600,height=700');
       if (!popup) {
-        showToast('Please allow popups for this site to connect your GitHub account.');
+        showToast('Popup blocked — connect using a Personal Access Token instead.');
+        setGithubShowOAuthInfo(false);
+        setGithubSetupCallback(cbUrl);
+        return;
       }
+      // Fallback poll in case browser strips window.opener across redirects
+      const startedAt = Date.now();
+      const timer = window.setInterval(() => {
+        if (popup.closed || Date.now() - startedAt > 5 * 60 * 1000) {
+          window.clearInterval(timer);
+          void refreshGitHubConnection();
+        }
+      }, 650);
     } catch {
-      showToast('Unable to start GitHub connection.');
+      setGithubShowOAuthInfo(false);
+      setGithubSetupCallback(githubStatus?.callbackUrl || `${window.location.origin}/auth/github/callback`);
+    }
+  };
+
+  const handleConnectGitHubToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = githubTokenInput.trim();
+    if (!token) {
+      setGithubTokenError('Paste a GitHub Personal Access Token first.');
+      return;
+    }
+    setGithubTokenSubmitting(true);
+    setGithubTokenError(null);
+    try {
+      const res = await connectGitHubWithToken(token);
+      setGithubTokenInput('');
+      setGithubSetupCallback(null);
+      await refreshGitHubConnection();
+      showToast(res.user?.login ? `GitHub connected (@${res.user.login}).` : 'GitHub account connected.');
+    } catch (err) {
+      setGithubTokenError(err instanceof Error ? err.message : 'Unable to connect GitHub.');
+    } finally {
+      setGithubTokenSubmitting(false);
     }
   };
 
@@ -706,6 +952,7 @@ function StudioApp() {
     priceCents: number;
     stackLabel: string;
     licenseType: LicenseType;
+    coverImage?: string;
     htmlCode: string;
     cssCode: string;
     jsCode: string;
@@ -716,6 +963,11 @@ function StudioApp() {
     const path = `projects/${id}`;
     const authorName = (user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
     const versionId = `v1-${Date.now().toString(36)}`;
+    const safeCoverImage =
+      typeof payload.coverImage === 'string' &&
+      (payload.coverImage.startsWith('data:image/') || payload.coverImage.startsWith('https://'))
+        ? payload.coverImage.slice(0, 250000)
+        : '';
 
     try {
       const batch = writeBatch(db);
@@ -726,7 +978,7 @@ function StudioApp() {
         category: payload.category,
         priceCents: payload.priceCents,
         stackLabel: payload.stackLabel,
-        coverImage: '',
+        coverImage: safeCoverImage,
         htmlCode: payload.htmlCode,
         cssCode: payload.cssCode,
         jsCode: payload.jsCode,
@@ -970,7 +1222,7 @@ function StudioApp() {
           projectId: project.id,
           projectTitle: project.title,
           buyerId: user.uid,
-          buyerEmail: user.email || 'verified-user@draftline.local',
+          buyerEmail: user.email || 'verified-user@lostatom.local',
           amountCents: project.priceCents,
           licenseKey,
           createdAt: serverTimestamp(),
@@ -1001,38 +1253,131 @@ function StudioApp() {
     return licenseKey;
   };
 
-  // Submit custom modification request
-  const handleSubmitInquiry = async (payload: {
-    senderName: string;
-    senderEmail: string;
+  // Community post, like, and reply handlers
+  const handleCreateCommunityPost = async (payload: {
+    topic: CommunityTopic;
+    title: string;
+    body: string;
     projectId: string;
     projectTitle: string;
-    budgetRange: BudgetRange;
-    timeline: TimelineOption;
-    details: string;
-    customCodeSnippet: string;
+    codeSnippet: string;
   }) => {
     if (!user) throw new Error('Please sign in first.');
-    const inquiryId = `inq_${user.uid.slice(0, 20)}_${Date.now().toString(36)}`;
-    const path = `inquiries/${inquiryId}`;
+    if (!user.emailVerified) throw new Error('A verified Google account is required to post.');
+    const postId = `post_${user.uid.slice(0, 16)}_${Date.now().toString(36)}`;
+    const path = `communityPosts/${postId}`;
+    const authorName = (user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
+    const authorPhoto = (user.photoURL || '').slice(0, 500);
     try {
-      await setDoc(doc(db, 'inquiries', inquiryId), {
-        senderId: user.uid,
-        senderName: payload.senderName,
-        senderEmail: payload.senderEmail,
-        projectId: payload.projectId,
-        projectTitle: payload.projectTitle,
-        budgetRange: payload.budgetRange,
-        timeline: payload.timeline,
-        details: payload.details,
-        customCodeSnippet: payload.customCodeSnippet,
-        status: 'New',
+      await setDoc(doc(db, 'communityPosts', postId), {
+        authorId: user.uid,
+        authorName,
+        authorPhoto,
+        topic: payload.topic,
+        title: payload.title.slice(0, 120),
+        body: payload.body.slice(0, 3000),
+        projectId: payload.projectId || 'none',
+        projectTitle: payload.projectTitle.slice(0, 100),
+        codeSnippet: payload.codeSnippet.slice(0, 20000),
+        likesCount: 0,
+        repliesCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast('Custom modification request sent.');
+      showToast('Posted to Community.');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const handleToggleCommunityLike = async (post: CommunityPostRecord) => {
+    if (!user) return;
+    if (!user.emailVerified) {
+      showToast('Verify your email to upvote posts.');
+      return;
+    }
+    const alreadyLiked = likedPostIds.has(post.id);
+    const likeRef = doc(db, 'users', user.uid, 'communityLikes', post.id);
+    const postRef = doc(db, 'communityPosts', post.id);
+    try {
+      const batch = writeBatch(db);
+      if (alreadyLiked) {
+        batch.delete(likeRef);
+        batch.update(postRef, { likesCount: increment(-1) });
+      } else {
+        batch.set(likeRef, {
+          postId: post.id,
+          userId: user.uid,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(postRef, { likesCount: increment(1) });
+      }
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `communityPosts/${post.id}`);
+    }
+  };
+
+  const handleDeleteCommunityPost = async (postId: string) => {
+    if (!user) return;
+    const path = `communityPosts/${postId}`;
+    try {
+      await deleteDoc(doc(db, 'communityPosts', postId));
+      showToast('Post deleted.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const handleCreateCommunityReply = async (postId: string, body: string) => {
+    if (!user) return;
+    if (!user.emailVerified) {
+      showToast('Verify your email to post replies.');
+      return;
+    }
+    const replyId = `rep_${user.uid.slice(0, 16)}_${Date.now().toString(36)}`;
+    const authorName = (user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 80);
+    const authorPhoto = (user.photoURL || '').slice(0, 500);
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'communityPosts', postId, 'replies', replyId), {
+        postId,
+        authorId: user.uid,
+        authorName,
+        authorPhoto,
+        body: body.slice(0, 1500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'communityPosts', postId), {
+        repliesCount: increment(1),
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `communityPosts/${postId}/replies/${replyId}`,
+      );
+    }
+  };
+
+  const handleDeleteCommunityReply = async (postId: string, replyId: string) => {
+    if (!user) return;
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'communityPosts', postId, 'replies', replyId));
+      batch.update(doc(db, 'communityPosts', postId), {
+        repliesCount: increment(-1),
+      });
+      await batch.commit();
+      showToast('Reply deleted.');
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `communityPosts/${postId}/replies/${replyId}`,
+      );
     }
   };
 
@@ -1051,50 +1396,68 @@ function StudioApp() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#09090B] text-zinc-950 dark:text-zinc-100 transition-colors duration-150">
+    <div
+      onContextMenu={(e) => {
+        if (activePage === 'workspace') return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('select, [contenteditable="true"], a')) return;
+        const editable = target?.closest('input, textarea') as
+          | HTMLInputElement
+          | HTMLTextAreaElement
+          | null;
+        if (
+          editable &&
+          editable instanceof HTMLInputElement &&
+          ['button', 'submit', 'checkbox', 'radio', 'file', 'color', 'range'].includes(
+            editable.type,
+          )
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const selectedText = editable
+          ? editable.value.slice(editable.selectionStart ?? 0, editable.selectionEnd ?? 0)
+          : window.getSelection()?.toString() || '';
+        const menuW = 208;
+        const menuH = 228;
+        const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+        const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+        setAppContextMenu({ x, y, selectedText, targetEditable: editable });
+      }}
+      className={`${
+        activePage === 'home'
+          ? 'h-dvh overflow-hidden flex flex-col'
+          : 'min-h-screen flex flex-col'
+      } bg-[#F8FAFC] ${
+        activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
+      } text-slate-950 dark:text-slate-100 transition-colors duration-150`}
+    >
       {/* Strict 3-Zone Top Bar (hidden only on standalone Open Workspace IDE view) */}
       {activePage !== 'workspace' && (
-        <header className="sticky top-0 z-40 bg-[#FAFAFA]/90 dark:bg-[#09090B]/90 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80">
-          <div className="max-w-6xl mx-auto px-6 h-15 flex items-center justify-between gap-8">
+        <header
+          className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/85 ${
+            activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black/80' : 'dark:bg-[#020307]/85'
+          } backdrop-blur-xl border-b border-slate-200/80 dark:border-white/[0.08]`}
+        >
+          <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between gap-6">
             {/* Zone 1: Clean Brand Lockup */}
             <button
               type="button"
               onClick={() => navigateTo('home')}
-              className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-zinc-950 dark:text-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <svg
-                className="w-4 h-4 text-blue-700 dark:text-blue-500 shrink-0"
-                viewBox="0 0 20 20"
-                fill="none"
-                aria-hidden="true"
-              >
-                <rect
-                  x="2"
-                  y="2"
-                  width="16"
-                  height="16"
-                  rx="3"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                />
-                <path
-                  d="M7 2V18M7 9H18"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                />
-              </svg>
-              <span>Draftline</span>
+              <LostAtomWordmark className="text-[21px]" />
             </button>
 
             {/* Zone 2: Concise single-line nav links with real active states */}
-            <nav className="hidden sm:flex items-center gap-6 md:gap-7 text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+            <nav className="hidden sm:flex items-center gap-7 md:gap-9 text-[13px] font-medium text-slate-600 dark:text-slate-300/90">
               <button
                 type="button"
                 onClick={() => navigateTo('projects')}
                 className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
                   activePage === 'projects'
-                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
-                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                    ? 'text-blue-600 dark:text-white font-semibold'
+                    : 'hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 Projects
@@ -1102,41 +1465,41 @@ function StudioApp() {
               <button
                 type="button"
                 onClick={() => navigateTo('workspace')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+                className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
               >
                 Open Workspace
               </button>
               <button
                 type="button"
-                onClick={() => navigateTo('custom-work')}
+                onClick={() => navigateTo('community')}
                 className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
-                  activePage === 'custom-work'
-                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
-                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                  activePage === 'community'
+                    ? 'text-blue-600 dark:text-white font-semibold'
+                    : 'hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
-                Custom Work
+                Community
               </button>
               <button
                 type="button"
                 onClick={() => openPublishPage(null)}
                 className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
                   activePage === 'publish'
-                    ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
-                    : 'hover:text-zinc-950 dark:hover:text-zinc-100'
+                    ? 'text-blue-600 dark:text-white font-semibold'
+                    : 'hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 Publish
               </button>
             </nav>
 
-            {/* Zone 3: Theme Switch + Single Primary Action */}
+            {/* Zone 3: Theme Switch + Single Account Pill */}
             <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={toggleTheme}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="p-2 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800 rounded-lg bg-white dark:bg-zinc-900 transition-colors cursor-pointer"
+                className="w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border border-slate-200 dark:border-white/15 rounded-full bg-white dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
                 {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -1151,7 +1514,7 @@ function StudioApp() {
                     title={`${user.displayName || user.email || 'Account'} · ${
                       isAdmin ? 'Studio Owner' : 'Creator Profile'
                     }`}
-                    className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100/80 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.1] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {user.photoURL ? (
                       <img
@@ -1268,7 +1631,7 @@ function StudioApp() {
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.1] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -1297,13 +1660,13 @@ function StudioApp() {
           {/* Mobile Page Navigation */}
           <nav
             aria-label="Mobile page navigation"
-            className="sm:hidden border-t border-zinc-200/80 dark:border-zinc-800/80 px-4 py-2 flex items-center gap-5 overflow-x-auto text-xs font-medium text-zinc-500 dark:text-zinc-400"
+            className="sm:hidden border-t border-slate-200/80 dark:border-white/[0.07] px-4 py-2 flex items-center gap-5 overflow-x-auto text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             <button
               type="button"
               onClick={() => navigateTo('projects')}
               className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'projects' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+                activePage === 'projects' ? 'text-blue-600 dark:text-white font-semibold' : ''
               }`}
             >
               Projects
@@ -1317,18 +1680,18 @@ function StudioApp() {
             </button>
             <button
               type="button"
-              onClick={() => navigateTo('custom-work')}
+              onClick={() => navigateTo('community')}
               className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'custom-work' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+                activePage === 'community' ? 'text-blue-600 dark:text-white font-semibold' : ''
               }`}
             >
-              Custom Work
+              Community
             </button>
             <button
               type="button"
               onClick={() => openPublishPage(null)}
               className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'publish' ? 'text-zinc-950 dark:text-zinc-100 font-semibold' : ''
+                activePage === 'publish' ? 'text-blue-600 dark:text-white font-semibold' : ''
               }`}
             >
               Publish
@@ -1347,7 +1710,7 @@ function StudioApp() {
         </div>
       )}
 
-      <main className="flex-1">
+      <main className={activePage === 'home' ? 'flex-1 min-h-0 flex flex-col' : 'flex-1'}>
         {activePage === 'workspace' ? (
           <WorkspacePage
             templates={allProjects}
@@ -1384,23 +1747,41 @@ function StudioApp() {
             onSaveToCatalog={(draft) => openPublishPage(draft)}
             onBackToProjects={() => navigateTo('home')}
             onToggleLibrary={handleToggleLibraryDrawer}
+            darkSurface={darkSurface}
+            onChangeDarkSurface={handleChangeDarkSurface}
             onNotify={showToast}
           />
-        ) : activePage === 'custom-work' ? (
-          <CustomRequestSection
+        ) : activePage === 'community' ? (
+          <CommunitySection
+            posts={communityPosts}
+            postsLoading={communityLoading}
+            likedPostIds={likedPostIds}
             projects={allProjects}
             user={user}
+            isAdmin={isAdmin}
+            darkSurface={darkSurface}
             selectedProjectForModify={modifyProjectTarget}
             attachedCodeSnippet={attachedCodeSnippet}
             onClearAttachedSnippet={() => setAttachedCodeSnippet('')}
-            onBackToProjects={() => navigateTo('home')}
+            onBackToHome={() => navigateTo('home')}
+            onOpenProject={(proj) => {
+              void recordProjectMetric(proj, 'views');
+              setWorkbenchEditStart(false);
+              setWorkbenchProject(proj);
+            }}
             onSignIn={handleSignIn}
-            onSubmitInquiry={handleSubmitInquiry}
+            onCreatePost={handleCreateCommunityPost}
+            onToggleLike={handleToggleCommunityLike}
+            onDeletePost={handleDeleteCommunityPost}
+            onCreateReply={handleCreateCommunityReply}
+            onDeleteReply={handleDeleteCommunityReply}
+            onNotify={showToast}
           />
         ) : activePage === 'publish' ? (
           <PublishPage
             initialDraft={publishDraft}
             user={user}
+            darkSurface={darkSurface}
             githubStatus={githubStatus}
             githubRepos={githubRepos}
             onBackToProjects={() => {
@@ -1575,80 +1956,181 @@ function StudioApp() {
               )}
             </section>
         ) : (
-          /* Editorial Split Hero (Homepage) */
-          <section className="max-w-6xl mx-auto px-6 pt-12 pb-16">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-              <div className="lg:col-span-6 flex flex-col justify-center">
-                <p className="text-xs font-medium text-blue-700 dark:text-blue-400 mb-3">
-                  Browser IDE &amp; Template Catalog
-                </p>
-                <h1 className="font-display text-4xl sm:text-[46px] font-bold tracking-tight text-zinc-950 dark:text-zinc-50 leading-[1.06] text-balance mb-4">
-                  Websites you can inspect, edit live, and deploy.
-                </h1>
-                <p className="text-[15px] text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-lg mb-7">
-                  Preview source templates in real time, customize code or collaborate in the browser workspace, and publish straight to your preferred host.
-                </p>
+          /* Glossy Pitch-Black Single-Screen Hero */
+          <section className="relative flex-1 min-h-0 overflow-hidden flex items-center py-6 sm:py-8">
+            {/* Subtle Obsidian Specular Atmosphere */}
+            <div className="pointer-events-none select-none absolute inset-0 overflow-hidden" aria-hidden="true">
+              <div className="hidden dark:block absolute inset-0 bg-[radial-gradient(ellipse_75%_45%_at_50%_-8%,rgba(255,255,255,0.065)_0%,rgba(255,255,255,0.015)_35%,transparent_70%)]" />
+              <div className="hidden dark:block absolute top-[18%] right-[8%] w-[460px] h-[340px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.12)_0%,rgba(14,165,233,0.04)_42%,transparent_72%)] blur-2xl" />
+            </div>
 
-                <div className="flex flex-wrap items-center gap-3 mb-9">
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('workspace')}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Code2 className="w-4 h-4" />
-                    <span>Open Workspace</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('projects')}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <span>Browse Projects</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+            <div className="relative w-full max-w-6xl mx-auto px-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+                {/* Left Column: Clean Typography, Single Focused Value Prop & Glossy Actions */}
+                <div className="lg:col-span-5 flex flex-col justify-center">
+                  <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[40px] xl:text-[44px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
+                    <span className="block">Build. Edit.</span>
+                    <span className="block bg-gradient-to-b from-blue-600 to-blue-700 dark:from-white dark:via-slate-200 dark:to-slate-400 bg-clip-text text-transparent">
+                      Deploy.
+                    </span>
+                  </h1>
+
+                  <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed max-w-sm mb-7">
+                    Clean web templates, live code editing, and instant hosting in one workspace.
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3 mb-8">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('workspace')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg border border-blue-500/40 shadow-[0_12px_28px_-8px_rgba(37,99,235,0.55)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Open Workspace</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('projects')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-900 dark:text-zinc-100 bg-white hover:bg-slate-100 dark:bg-[#0c0c10] dark:hover:bg-[#16161c] border border-slate-300 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <LayoutGrid className="w-4 h-4 text-blue-600 dark:text-zinc-300" />
+                      <span>Browse Templates</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-zinc-500 whitespace-nowrap">
+                    <span className="text-slate-700 dark:text-zinc-300">Instant Deploy</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-700 dark:text-zinc-300">Clean Code</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-700 dark:text-zinc-300">Global Hosting</span>
+                  </div>
                 </div>
 
-                <dl className="grid grid-cols-3 gap-5 pt-6 border-t border-zinc-200/80 dark:border-zinc-800/80 max-w-lg">
-                  <div>
-                    <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      Multi-file Editor
-                    </dt>
-                    <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Folders, ZIP &amp; GitHub
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      Collaboration
-                    </dt>
-                    <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Live rooms &amp; diffs
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      One-click Ship
-                    </dt>
-                    <dd className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      6 hosting targets
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+                {/* Right Column: Compact Glossy Pitch-Black Dual Showcase */}
+                <div className="hidden sm:block lg:col-span-7 relative">
+                  <div className="relative mx-auto max-w-[600px] pb-12 lg:pb-14">
+                    {/* Back Frame: Glossy Pitch-Black Code Editor */}
+                    <div className="relative w-full lg:w-[86%] rounded-xl overflow-hidden border border-slate-300/80 dark:border-white/[0.14] bg-[#050507] dark:bg-black shadow-[0_28px_70px_-18px_rgba(0,0,0,0.9)]">
+                      {/* Glossy Diagonal Specular Sheen */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.06] via-transparent to-transparent"
+                      />
 
-              <div className="lg:col-span-6">
-                <div className="rounded-xl overflow-hidden border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900">
-                  <div className="h-9 px-3.5 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-950 flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                    <span className="truncate">draftline.studio / architecture-editorial</span>
-                    <span className="text-zinc-400 dark:text-zinc-500 shrink-0">Responsive Preview</span>
-                  </div>
-                  <div className="aspect-[16/10] bg-zinc-100 dark:bg-zinc-950 overflow-hidden">
-                    <img
-                      src="/src/assets/images/showcase_architecture_editorial_1795321335904.jpg"
-                      alt="Architectural website project preview"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
+                      <div className="relative h-8 px-3.5 border-b border-white/[0.08] bg-[#08080b] flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
+                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
+                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
+                        </div>
+                        <span className="text-[11px] font-mono text-zinc-400">index.html</span>
+                        <span className="w-8" aria-hidden="true" />
+                      </div>
+
+                      <div className="relative flex min-h-[225px] lg:min-h-[245px]">
+                        <div
+                          aria-hidden="true"
+                          className="w-10 shrink-0 border-r border-white/[0.06] bg-[#030305] py-3.5 flex flex-col items-center gap-4 text-zinc-600"
+                        >
+                          <Home className="w-3.5 h-3.5 text-zinc-300" />
+                          <Folder className="w-3.5 h-3.5" />
+                          <Search className="w-3.5 h-3.5" />
+                          <Settings className="w-3.5 h-3.5" />
+                        </div>
+
+                        <div className="flex-1 px-4 py-4 font-mono text-xs leading-6 select-none overflow-hidden">
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">1</span>
+                            <span className="text-zinc-500">&lt;!DOCTYPE html&gt;</span>
+                          </div>
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">2</span>
+                            <span>
+                              <span className="text-sky-400">&lt;html </span>
+                              <span className="text-emerald-400">lang</span>
+                              <span className="text-zinc-400">=</span>
+                              <span className="text-amber-300">&quot;en&quot;</span>
+                              <span className="text-sky-400">&gt;</span>
+                            </span>
+                          </div>
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">3</span>
+                            <span className="text-sky-400">&lt;head&gt;</span>
+                          </div>
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">4</span>
+                            <span className="pl-4">
+                              <span className="text-sky-400">&lt;title&gt;</span>
+                              <span className="text-zinc-100">LostAtom</span>
+                              <span className="text-sky-400">&lt;/title&gt;</span>
+                            </span>
+                          </div>
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">5</span>
+                            <span className="text-sky-400">&lt;/head&gt;</span>
+                          </div>
+                          <div className="flex gap-4">
+                            <span className="text-zinc-600 w-3 text-right tabular-nums">6</span>
+                            <span className="text-sky-400">&lt;body&gt;</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Front Frame: Glossy Obsidian Live Preview Window */}
+                    <div className="relative mt-[-84px] lg:mt-0 lg:absolute lg:right-0 lg:bottom-0 ml-auto w-[72%] lg:w-[62%] rounded-xl overflow-hidden border border-white/[0.18] bg-black shadow-[0_28px_68px_-12px_rgba(0,0,0,0.98)]">
+                      <div className="h-7 px-3 bg-[#08080b] border-b border-white/[0.08] flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-white/20" />
+                          <span className="w-2 h-2 rounded-full bg-white/20" />
+                          <span className="w-2 h-2 rounded-full bg-white/20" />
+                        </div>
+                        <LostAtomWordmark className="text-[11px]" forceLightText />
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('projects')}
+                          aria-label="Explore projects from preview"
+                          className="p-0.5 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Menu className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <div className="relative aspect-[16/9] bg-black overflow-hidden flex flex-col justify-center px-5">
+                        <img
+                          src="/src/assets/images/hero_alpine_night_1795939642107.jpg"
+                          alt="LostAtom dark mountain website preview"
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover object-center grayscale brightness-[0.72] contrast-[1.22]"
+                        />
+                        <div
+                          className="absolute inset-0 bg-gradient-to-r from-black/95 via-black/70 to-black/25"
+                          aria-hidden="true"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.07] via-transparent to-transparent"
+                        />
+
+                        <div className="relative z-10 flex flex-col items-start text-left">
+                          <p className="font-display text-base sm:text-lg font-bold tracking-tight text-white leading-tight">
+                            Dream Bigger.
+                          </p>
+                          <p className="font-display text-base sm:text-lg font-semibold tracking-tight text-zinc-400 leading-tight mb-3">
+                            Build Better.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => navigateTo('workspace')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[11px] font-medium text-white bg-white/[0.1] border border-white/[0.2] hover:bg-white/[0.18] transition-colors backdrop-blur-md cursor-pointer"
+                          >
+                            <span>Get Started</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1659,44 +2141,17 @@ function StudioApp() {
 
       {/* Clean Studio Footer (shown outside standalone Workspace view) */}
       {activePage !== 'workspace' && (
-        <footer className="border-t border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-[#09090B]">
-          <div className="max-w-6xl mx-auto px-6 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
-            <div className="flex items-center gap-3">
-              <span className="font-display font-semibold text-zinc-950 dark:text-zinc-100">
-                Draftline
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>© 2026 Personal Use Website Templates &amp; Source Code</span>
+        <footer
+          className={`shrink-0 border-t border-slate-200/80 dark:border-white/[0.08] bg-white ${
+            activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
+          }`}
+        >
+          <div className="max-w-6xl mx-auto px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-zinc-500">
+            <div className="flex items-center">
+              <LostAtomWordmark className="text-sm" />
             </div>
-            <div className="flex items-center gap-6">
-              <button
-                type="button"
-                onClick={() => navigateTo('workspace')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
-              >
-                Workspace
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('projects')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
-              >
-                Catalog
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('custom-work')}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
-              >
-                Custom Requests
-              </button>
-              <button
-                type="button"
-                onClick={() => openPublishPage(null)}
-                className="hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
-              >
-                Publish Project
-              </button>
+            <div className="flex items-center tabular-nums">
+              <span>© 2026 Lostatom</span>
             </div>
           </div>
         </footer>
@@ -1745,7 +2200,7 @@ function StudioApp() {
           setModifyProjectTarget(proj);
           setAttachedCodeSnippet(modifiedSnippet);
           setWorkbenchProject(null);
-          navigateTo('custom-work');
+          navigateTo('community');
         }}
         onSaveCloudProject={handleSaveCloudProject}
         onRollbackVersion={handleRollbackVersion}
@@ -1819,42 +2274,302 @@ function StudioApp() {
         onUpdateInquiryStatus={handleUpdateInquiryStatus}
       />
 
-      {/* GitHub OAuth Setup Guidance Dialog (when Client ID/Secret not yet added) */}
+      {/* GitHub Connect Dialog (supports immediate Personal Access Token + OAuth App setup) */}
       {githubSetupCallback && (
         <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="GitHub OAuth Setup"
+          aria-label="Connect GitHub"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setGithubSetupCallback(null);
+          }}
         >
-          <div className="w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 shadow-xl space-y-4">
-            <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              Configure GitHub OAuth App
-            </h3>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              To enable one-click GitHub sign-in and repository pushing, create a GitHub OAuth App and add <span className="font-mono text-xs">GITHUB_CLIENT_ID</span> and <span className="font-mono text-xs">GITHUB_CLIENT_SECRET</span> in AI Studio Secrets.
-            </p>
-            <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
-              <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-1">
-                Authorization callback URL
+          <div
+            className={`w-full max-w-md border rounded-2xl shadow-2xl overflow-hidden ${
+              darkSurface === 'black'
+                ? 'bg-white dark:bg-[#08080a] border-zinc-200 dark:border-white/[0.1]'
+                : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+            }`}
+          >
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] flex items-center justify-center shrink-0">
+                  <GitHubLogo className="w-4 h-4 text-zinc-950 dark:text-zinc-100" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                    Connect GitHub
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                    Authorize repository imports and direct pushes.
+                  </p>
+                </div>
               </div>
-              <code className="text-xs font-mono text-zinc-950 dark:text-zinc-100 break-all">
-                {githubSetupCallback}
-              </code>
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Note: You can still import any public GitHub repository right now inside Publish without configuring OAuth.
-            </p>
-            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setGithubSetupCallback(null)}
-                className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                aria-label="Close Connect GitHub dialog"
+                className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
               >
-                Got it
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="p-5 space-y-4">
+              <form onSubmit={handleConnectGitHubToken} className="space-y-4">
+                {githubTokenError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300">
+                    {githubTokenError}
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label
+                      htmlFor="github-pat-input"
+                      className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                    >
+                      Personal Access Token
+                    </label>
+                    <a
+                      href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=Lostatom+Studio"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                    >
+                      <span>Create token</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                  <input
+                    id="github-pat-input"
+                    type="password"
+                    required
+                    autoFocus
+                    value={githubTokenInput}
+                    onChange={(e) => setGithubTokenInput(e.target.value)}
+                    placeholder="ghp_... or github_pat_..."
+                    className={`w-full h-10 px-3 text-sm font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none transition-colors ${
+                      darkSurface === 'black'
+                        ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
+                        : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
+                    }`}
+                  />
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-2 leading-relaxed">
+                    Requires classic scopes <span className="font-mono text-zinc-700 dark:text-zinc-300">repo</span> &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">read:user</span>, or fine-grained contents access.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setGithubSetupCallback(null)}
+                    className="h-9 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={githubTokenSubmitting}
+                    className="h-9 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {githubTokenSubmitting ? 'Connecting...' : 'Connect GitHub'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="pt-3.5 border-t border-zinc-200 dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setGithubShowOAuthInfo((v) => !v)}
+                  className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                >
+                  {githubShowOAuthInfo ? 'Hide one-click OAuth setup' : 'Use one-click OAuth sign-in instead'}
+                </button>
+
+                {githubShowOAuthInfo && (
+                  <div className="mt-2.5 space-y-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <p>
+                      Add <span className="font-mono text-zinc-700 dark:text-zinc-300">GITHUB_CLIENT_ID</span> and <span className="font-mono text-zinc-700 dark:text-zinc-300">GITHUB_CLIENT_SECRET</span> from <span className="font-mono">github.com/settings/developers</span>.
+                    </p>
+                    <div
+                      className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                        darkSurface === 'black'
+                          ? 'bg-zinc-50 dark:bg-black border-zinc-200 dark:border-white/[0.1]'
+                          : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      <code className="font-mono text-[11px] text-zinc-900 dark:text-zinc-200 break-all">
+                        {githubSetupCallback}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(githubSetupCallback).then(() => {
+                            setGithubCopiedCallback(true);
+                            window.setTimeout(() => setGithubCopiedCallback(false), 2000);
+                          });
+                        }}
+                        className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                        title="Copy callback URL"
+                      >
+                        {githubCopiedCallback ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
+        </div>
+      )}
+
+      {appContextMenu && activePage !== 'workspace' && (
+        <div
+          ref={appContextMenuRef}
+          role="menu"
+          aria-label="Context actions"
+          style={{ left: `${appContextMenu.x}px`, top: `${appContextMenu.y}px` }}
+          className={`fixed z-[95] w-52 border rounded-xl shadow-xl py-1.5 animate-ui-pop ${
+            darkSurface === 'black'
+              ? 'bg-white dark:bg-[#070709] border-zinc-200 dark:border-white/[0.1]'
+              : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+          }`}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!appContextMenu.selectedText}
+            onClick={async () => {
+              const textToCopy = appContextMenu.selectedText;
+              setAppContextMenu(null);
+              if (!textToCopy) return;
+              try {
+                await navigator.clipboard.writeText(textToCopy);
+                showToast('Copied to clipboard');
+              } catch {
+                showToast('Clipboard copy blocked — press Ctrl/Cmd + C');
+              }
+            }}
+            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <Copy className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span>Copy</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">⌘C</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!appContextMenu.targetEditable || appContextMenu.targetEditable.readOnly || appContextMenu.targetEditable.disabled}
+            onClick={async () => {
+              const el = appContextMenu.targetEditable;
+              setAppContextMenu(null);
+              if (!el || el.readOnly || el.disabled) return;
+              try {
+                const clipText = await navigator.clipboard.readText();
+                if (typeof clipText !== 'string') return;
+                const start = el.selectionStart ?? el.value.length;
+                const end = el.selectionEnd ?? start;
+                const nextVal = el.value.slice(0, start) + clipText + el.value.slice(end);
+                const proto =
+                  el instanceof HTMLTextAreaElement
+                    ? HTMLTextAreaElement.prototype
+                    : HTMLInputElement.prototype;
+                const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                el.focus();
+                if (nativeSetter) {
+                  nativeSetter.call(el, nextVal);
+                } else {
+                  el.setRangeText(clipText, start, end, 'end');
+                }
+                try {
+                  const caret = start + clipText.length;
+                  el.setSelectionRange(caret, caret);
+                } catch {
+                  // Input types such as email/number may disallow setSelectionRange
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+              } catch {
+                showToast('Clipboard paste blocked — press Ctrl/Cmd + V');
+              }
+            }}
+            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 disabled:pointer-events-none flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <ClipboardPaste className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span>Paste</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">⌘V</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const el = appContextMenu.targetEditable;
+              setAppContextMenu(null);
+              if (el) {
+                el.focus();
+                el.select();
+                return;
+              }
+              const selection = window.getSelection();
+              if (selection) {
+                const range = document.createRange();
+                range.selectNodeContents(document.body);
+                selection.removeAllRanges();
+                selection.addRange(range);
+              }
+            }}
+            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <TextSelect className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span>Select All</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">⌘A</span>
+          </button>
+
+          <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+
+          <div className="px-3.5 py-1.5 flex items-center gap-2 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+            <Palette className="w-3 h-3 shrink-0" />
+            <span>Personalise</span>
+          </div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={darkSurface === 'default'}
+            onClick={() => {
+              setAppContextMenu(null);
+              handleChangeDarkSurface('default');
+            }}
+            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="w-3 h-3 rounded-full bg-[#18181b] border border-zinc-400/50 dark:border-white/25 shrink-0" />
+              <span>Default</span>
+            </span>
+            {darkSurface === 'default' && <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={darkSurface === 'black'}
+            onClick={() => {
+              setAppContextMenu(null);
+              handleChangeDarkSurface('black');
+            }}
+            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="w-3 h-3 rounded-full bg-black border border-zinc-400/50 dark:border-white/30 shrink-0" />
+              <span>Dark Black</span>
+            </span>
+            {darkSurface === 'black' && <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />}
+          </button>
         </div>
       )}
     </div>

@@ -274,7 +274,7 @@ export async function createSharedWorkspace(params: {
     syncableFiles.push({
       ...file,
       path: cleanPath,
-      content: clampStr(file.content || '', 300000),
+      content: clampStr(file.content || '', 800000),
       mimeType: clampStr(file.mimeType || '', 100),
       dataUrl: clampStr(file.dataUrl || '', 400000),
     });
@@ -494,7 +494,7 @@ export async function syncWorkspaceFileToCloud(params: {
   const fileRef = doc(db, 'workspaces', workspaceId, 'files', fileId);
   const displayName = sanitizeCollabDisplayName(user);
   const payloadFields = {
-    content: file.isBinary ? '' : clampStr(file.content || '', 300000),
+    content: file.isBinary ? '' : clampStr(file.content || '', 800000),
     isBinary: Boolean(file.isBinary),
     mimeType: clampStr(file.mimeType || '', 100),
     dataUrl: clampStr(file.dataUrl || '', 400000),
@@ -563,7 +563,7 @@ export async function batchSyncNewFilesToCloud(params: {
         const fileId = pathToFileDocId(cleanPath);
         const ref = doc(db, 'workspaces', workspaceId, 'files', fileId);
         const fields = {
-          content: file.isBinary ? '' : clampStr(file.content || '', 300000),
+          content: file.isBinary ? '' : clampStr(file.content || '', 800000),
           isBinary: Boolean(file.isBinary),
           mimeType: clampStr(file.mimeType || '', 100),
           dataUrl: clampStr(file.dataUrl || '', 400000),
@@ -610,7 +610,7 @@ export async function renameWorkspaceFileInCloud(params: {
     batch.set(doc(db, 'workspaces', workspaceId, 'files', newId), {
       workspaceId,
       path: cleanNewPath,
-      content: newFile.isBinary ? '' : clampStr(newFile.content || '', 300000),
+      content: newFile.isBinary ? '' : clampStr(newFile.content || '', 800000),
       isBinary: Boolean(newFile.isBinary),
       mimeType: clampStr(newFile.mimeType || '', 100),
       dataUrl: clampStr(newFile.dataUrl || '', 400000),

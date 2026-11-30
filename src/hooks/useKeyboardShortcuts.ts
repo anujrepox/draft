@@ -16,6 +16,10 @@ export interface KeyboardShortcutHandlers {
   onFindInFiles?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Shift + H */
   onCodeSwap?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + Z (outside inputs) */
+  onUndo?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + Shift + Z or Cmd/Ctrl + Y (outside inputs) */
+  onRedo?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + / or ? (outside inputs) */
   onToggleShortcuts?: () => boolean | void;
   /** Triggered on Escape */
@@ -66,6 +70,14 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
           }
           return;
         }
+        if (lowerKey === 'z' && current.onRedo && !isEditableElement(e.target)) {
+          const handled = current.onRedo();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
       }
 
       if (isMod && !e.shiftKey) {
@@ -109,6 +121,24 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
         if (lowerKey === 'h' && current.onReplace) {
           const handled = current.onReplace();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'z' && current.onUndo && !isEditableElement(e.target)) {
+          const handled = current.onUndo();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'y' && current.onRedo && !isEditableElement(e.target)) {
+          const handled = current.onRedo();
           if (handled !== false) {
             e.preventDefault();
             e.stopPropagation();

@@ -143,7 +143,7 @@ export async function saveUserWorkspaceProjectToCloud(params: {
     }
     syncableFiles.push({
       path: cleanPath,
-      content: file.isBinary ? '' : clampStr(file.content || '', 300000),
+      content: file.isBinary ? '' : clampStr(file.content || '', 800000),
       isBinary: Boolean(file.isBinary),
       mimeType: clampStr(file.mimeType || '', 100),
       dataUrl: clampStr(file.dataUrl || '', 400000),

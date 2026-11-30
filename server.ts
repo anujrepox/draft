@@ -34,9 +34,12 @@ const SESSION_KEY = crypto
   .update(
     process.env.SESSION_SECRET ||
       process.env.GITHUB_CLIENT_SECRET ||
+      process.env.CLIENT_SECRET ||
       crypto.randomBytes(32).toString('hex'),
   )
   .digest();
+
+const oauthHandoffs = new Map<string, { encryptedSession: string; user: { login: string; name: string; avatarUrl: string; profileUrl: string }; expiresAt: number }>();
 
 interface GitHubSessionPayload {
   accessToken: string;
@@ -101,10 +104,16 @@ function getNetlifyRedirectUri(): string {
   return `${getAppBaseUrl()}/auth/netlify/callback`;
 }
 
+function getGitHubClientId(): string {
+  return (process.env.GITHUB_CLIENT_ID || process.env.CLIENT_ID || '').trim();
+}
+
+function getGitHubClientSecret(): string {
+  return (process.env.GITHUB_CLIENT_SECRET || process.env.CLIENT_SECRET || '').trim();
+}
+
 function isOAuthConfigured(): boolean {
-  const id = (process.env.GITHUB_CLIENT_ID || '').trim();
-  const secret = (process.env.GITHUB_CLIENT_SECRET || '').trim();
-  return Boolean(id && secret);
+  return Boolean(getGitHubClientId() && getGitHubClientSecret());
 }
 
 function isNetlifyOAuthConfigured(): boolean {
@@ -219,7 +228,7 @@ function setNamedCookie(
   const encoded = encodeURIComponent(tokenValue);
   res.setHeader(
     'Set-Cookie',
-    `${cookieName}=${encoded}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`,
+    `${cookieName}=${encoded}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None`,
   );
 }
 
@@ -514,13 +523,13 @@ async function buildStaticDeployFiles(params: {
 }): Promise<DeployReadyFile[]> {
   const incomingList: IncomingDeployFile[] = [];
   if (Array.isArray(params.rawFiles)) {
-    for (const item of params.rawFiles.slice(0, 200)) {
+    for (const item of params.rawFiles.slice(0, 300)) {
       if (!item || typeof item.path !== 'string') continue;
       const cleanPath = sanitizeDeployRelativePath(item.path);
       if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
       incomingList.push({
         path: cleanPath,
-        content: typeof item.content === 'string' ? item.content.slice(0, 300000) : '',
+        content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
         isBinary: Boolean(item.isBinary),
         dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 3000000) : undefined,
       });
@@ -780,7 +789,7 @@ async function githubFetch(
 ): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Draftline-Studio-App',
+    'User-Agent': 'Lostatom-Studio-App',
     'X-GitHub-Api-Version': '2022-11-28',
     ...(init.headers as Record<string, string> | undefined),
   };
@@ -833,7 +842,7 @@ async function extractWebsiteFilesFromRepo(
     (item) =>
       item.type === 'blob' &&
       typeof item.size === 'number' &&
-      item.size <= 200000 &&
+      item.size <= 1000000 &&
       !item.path.includes('node_modules/') &&
       !item.path.startsWith('.'),
   );
@@ -883,7 +892,7 @@ async function extractWebsiteFilesFromRepo(
       };
       return score(a.path) - score(b.path);
     })
-    .slice(0, 90);
+    .slice(0, 150);
 
   const primarySet = new Set(
     [htmlFile?.path, cssFile?.path, jsFile?.path].filter((p): p is string => Boolean(p)),
@@ -896,9 +905,9 @@ async function extractWebsiteFilesFromRepo(
   }
 
   const fetchedFiles = await Promise.all(
-    candidateBlobs.slice(0, 90).map(async (item) => ({
+    candidateBlobs.slice(0, 150).map(async (item) => ({
       path: item.path,
-      content: (await readBlobText(item.path)).slice(0, 200000),
+      content: (await readBlobText(item.path)).slice(0, 1000000),
     })),
   );
 
@@ -927,10 +936,11 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-  app.use('/api/preview/bundle', express.json({ limit: '6mb' }));
-  app.use('/api/local-run', express.json({ limit: '6mb' }));
-  app.use('/api/deploy', express.json({ limit: '6mb' }));
-  app.use(express.json({ limit: '1mb' }));
+  app.use('/api/preview/bundle', express.json({ limit: '50mb' }));
+  app.use('/api/local-run', express.json({ limit: '50mb' }));
+  app.use('/api/github', express.json({ limit: '50mb' }));
+  app.use('/api/deploy', express.json({ limit: '50mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   // 0. Server-side in-memory TSX/TS/JSX/CSS preview bundler
   app.post('/api/preview/bundle', async (req, res) => {
@@ -1017,7 +1027,7 @@ async function startServer() {
       if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
       incomingList.push({
         path: cleanPath,
-        content: typeof item.content === 'string' ? item.content.slice(0, 300000) : '',
+        content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
         isBinary: Boolean(item.isBinary),
         dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 3000000) : undefined,
       });
@@ -1148,7 +1158,10 @@ async function startServer() {
 
       res.json({
         token,
-        previewUrl: `/local-preview/${token}/`,
+        previewUrl:
+          entryHtmlPath && entryHtmlPath !== 'index.html'
+            ? `/local-preview/${token}/${entryHtmlPath}`
+            : `/local-preview/${token}/`,
         fileCount: fileMap.size,
         entryHtmlPath,
       });
@@ -1175,9 +1188,39 @@ async function startServer() {
 
     const rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
     const cleanRel = sanitizeDeployRelativePath(rawRel).toLowerCase();
-    const candidates = cleanRel
-      ? [cleanRel, `${cleanRel}.html`, `${cleanRel}/index.html`]
-      : [session.entryHtmlPath, 'index.html'];
+    const entryDir = session.entryHtmlPath.includes('/')
+      ? session.entryHtmlPath.slice(0, session.entryHtmlPath.lastIndexOf('/') + 1)
+      : '';
+
+    let refererDir = '';
+    const referer = req.get('referer') || '';
+    const refMarker = `/local-preview/${token}/`;
+    const refIdx = referer.indexOf(refMarker);
+    if (refIdx >= 0) {
+      const refRel = sanitizeDeployRelativePath(
+        referer.slice(refIdx + refMarker.length).split('?')[0].split('#')[0],
+      ).toLowerCase();
+      if (refRel.includes('/')) {
+        refererDir = refRel.slice(0, refRel.lastIndexOf('/') + 1);
+      }
+    }
+
+    const buildCandidates = (rel: string): string[] => [
+      rel,
+      `${rel}.html`,
+      `${rel}.htm`,
+      `${rel}/index.html`,
+      `${rel}/index.htm`,
+    ];
+
+    const candidates: string[] = [];
+    if (!cleanRel) {
+      candidates.push(session.entryHtmlPath, 'index.html', 'index.htm');
+    } else {
+      candidates.push(...buildCandidates(cleanRel));
+      if (refererDir) candidates.push(...buildCandidates(`${refererDir}${cleanRel}`));
+      if (entryDir) candidates.push(...buildCandidates(`${entryDir}${cleanRel}`));
+    }
 
     let matched: { buffer: Buffer; contentType: string } | undefined;
     for (const candidate of candidates) {
@@ -1185,6 +1228,21 @@ async function startServer() {
       if (hit) {
         matched = hit;
         break;
+      }
+    }
+
+    // Suffix fallback across nested workspace folders (e.g. Frontend/about.html)
+    if (!matched && cleanRel) {
+      const suffixCandidates = buildCandidates(cleanRel);
+      for (const suffix of suffixCandidates) {
+        const dotSlashSuffix = `/${suffix}`;
+        for (const [fileKey, fileVal] of session.files.entries()) {
+          if (fileKey === suffix || fileKey.endsWith(dotSlashSuffix)) {
+            matched = fileVal;
+            break;
+          }
+        }
+        if (matched) break;
       }
     }
 
@@ -1201,6 +1259,14 @@ async function startServer() {
         'Content-Security-Policy',
         'sandbox allow-scripts allow-forms allow-modals allow-popups',
       );
+      const htmlStr = matched.buffer
+        .toString('utf8')
+        .replace(
+          /(\b(?:href|src|action|poster)\s*=\s*["'])\/(?!\/|local-preview\/)([^"']*)(["'])/gi,
+          `$1/local-preview/${token}/$2$3`,
+        );
+      res.type(matched.contentType).send(htmlStr);
+      return;
     }
     res.type(matched.contentType).send(matched.buffer);
   };
@@ -1228,13 +1294,13 @@ async function startServer() {
     }
 
     const cleanFiles: Array<{ path: string; content: string }> = [];
-    for (const item of rawFiles.slice(0, 200)) {
+    for (const item of rawFiles.slice(0, 300)) {
       if (!item || typeof item.path !== 'string' || item.isBinary) continue;
       const cleanPath = sanitizeDeployRelativePath(item.path);
       if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
       cleanFiles.push({
         path: cleanPath,
-        content: typeof item.content === 'string' ? item.content.slice(0, 200000) : '',
+        content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
       });
     }
 
@@ -1382,7 +1448,7 @@ async function startServer() {
   app.get('/api/github/auth-url', (_req, res) => {
     if (!isOAuthConfigured()) {
       res.status(503).json({
-        error: 'GitHub OAuth is not configured yet. Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in AI Studio Secrets.',
+        error: 'GitHub OAuth is not configured yet. Connect with a Personal Access Token or add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in AI Studio Secrets.',
         callbackUrl: getRedirectUri(),
       });
       return;
@@ -1390,7 +1456,7 @@ async function startServer() {
 
     const state = createSignedState();
     const params = new URLSearchParams({
-      client_id: process.env.GITHUB_CLIENT_ID!.trim(),
+      client_id: getGitHubClientId(),
       redirect_uri: getRedirectUri(),
       scope: 'read:user repo',
       state,
@@ -1398,16 +1464,27 @@ async function startServer() {
 
     res.json({
       url: `https://github.com/login/oauth/authorize?${params.toString()}`,
+      callbackUrl: getRedirectUri(),
     });
   });
 
   // 3. GitHub OAuth Callback (handles both /auth/github/callback and trailing slash)
   const callbackHandler = async (req: express.Request, res: express.Response) => {
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const oauthErrorDesc =
+      typeof req.query.error_description === 'string' ? req.query.error_description : '';
+    if (oauthError) {
+      res.status(400).send(
+        `<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:24px"><p>GitHub sign-in was cancelled or denied (${oauthErrorDesc || oauthError}). You can close this window.</p></body></html>`,
+      );
+      return;
+    }
+
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
 
     if (!code || !state || !verifySignedState(state)) {
-      res.status(400).send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><p>GitHub sign-in verification failed or expired. Please close this window and try again.</p></body></html>`);
+      res.status(400).send(`<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:24px"><p>GitHub sign-in verification failed or expired. Please close this window and try again.</p></body></html>`);
       return;
     }
 
@@ -1424,8 +1501,8 @@ async function startServer() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          client_id: process.env.GITHUB_CLIENT_ID!.trim(),
-          client_secret: process.env.GITHUB_CLIENT_SECRET!.trim(),
+          client_id: getGitHubClientId(),
+          client_secret: getGitHubClientSecret(),
           code,
           redirect_uri: getRedirectUri(),
         }),
@@ -1438,7 +1515,8 @@ async function startServer() {
       };
 
       if (!tokenJson.access_token) {
-        res.status(400).send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><p>GitHub authorization could not be completed. Please close this window and retry.</p></body></html>`);
+        const detail = tokenJson.error_description || tokenJson.error || 'authorization failed';
+        res.status(400).send(`<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:24px"><p>GitHub authorization could not be completed (${detail}). Please close this window and retry.</p></body></html>`);
         return;
       }
 
@@ -1455,25 +1533,41 @@ async function startServer() {
         html_url: string;
       };
 
-      const encrypted = encryptSession({
-        accessToken: tokenJson.access_token,
+      const userSummary = {
         login: ghUser.login,
         name: ghUser.name || ghUser.login,
         avatarUrl: ghUser.avatar_url,
         profileUrl: ghUser.html_url,
+      };
+
+      const encrypted = encryptSession({
+        accessToken: tokenJson.access_token,
+        ...userSummary,
         issuedAt: Date.now(),
       });
 
       setSessionCookie(res, encrypted, 60 * 60 * 24 * 7);
 
+      // Single-use handoff token so the iframe can set its own cookie even if browser isolates popup cookies
+      const now = Date.now();
+      for (const [k, v] of oauthHandoffs.entries()) {
+        if (v.expiresAt <= now) oauthHandoffs.delete(k);
+      }
+      const handoff = crypto.randomBytes(24).toString('hex');
+      oauthHandoffs.set(handoff, {
+        encryptedSession: encrypted,
+        user: userSummary,
+        expiresAt: now + 2 * 60 * 1000,
+      });
+
       res.send(`<!doctype html>
 <html>
   <head><meta charset="utf-8" /><title>GitHub Connected</title></head>
   <body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;">
-    <p>GitHub connected. Returning to Draftline...</p>
+    <p>GitHub connected. Returning to Lostatom...</p>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS' }, '*');
+        window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', handoff: ${JSON.stringify(handoff)} }, '*');
         window.close();
       } else {
         window.location.href = '/';
@@ -1488,6 +1582,103 @@ async function startServer() {
   };
 
   app.get(['/auth/github/callback', '/auth/github/callback/'], callbackHandler);
+
+  // 3b. Complete OAuth session handoff inside the iframe context
+  app.post('/api/github/complete', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const handoff = typeof req.body?.handoff === 'string' ? req.body.handoff.trim() : '';
+    const record = handoff ? oauthHandoffs.get(handoff) : undefined;
+    if (!record || record.expiresAt <= Date.now()) {
+      if (handoff) oauthHandoffs.delete(handoff);
+      const existing = getSessionFromReq(req);
+      if (existing) {
+        res.json({
+          connected: true,
+          user: {
+            login: existing.login,
+            name: existing.name,
+            avatarUrl: existing.avatarUrl,
+            profileUrl: existing.profileUrl,
+          },
+        });
+        return;
+      }
+      res.status(400).json({ error: 'OAuth handoff expired or invalid.' });
+      return;
+    }
+    oauthHandoffs.delete(handoff);
+    setSessionCookie(res, record.encryptedSession, 60 * 60 * 24 * 7);
+    res.json({ connected: true, user: record.user });
+  });
+
+  // 3c. Connect GitHub via Personal Access Token (works immediately without OAuth App setup)
+  app.post('/api/github/token', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const token = typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
+    if (!token || token.length < 16 || token.length > 512) {
+      res.status(400).json({ error: 'Enter a valid GitHub Personal Access Token.' });
+      return;
+    }
+
+    try {
+      const userRes = await githubFetch('/user', token);
+      if (!userRes.ok) {
+        res.status(401).json({
+          error:
+            userRes.status === 401
+              ? 'GitHub rejected that Personal Access Token. Check that it has not expired.'
+              : 'Unable to verify GitHub Personal Access Token.',
+        });
+        return;
+      }
+
+      const rawScopes = userRes.headers.get('x-oauth-scopes');
+      if (rawScopes !== null) {
+        const scopes = rawScopes
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        if (!scopes.includes('repo') && !scopes.includes('public_repo')) {
+          res.status(400).json({
+            error:
+              "Your GitHub token is missing the 'repo' scope. Create a classic token with 'repo' checked so Lostatom can create and push repositories.",
+          });
+          return;
+        }
+      }
+
+      const ghUser = (await userRes.json()) as {
+        login: string;
+        name: string | null;
+        avatar_url: string;
+        html_url: string;
+      };
+
+      const userSummary = {
+        login: ghUser.login,
+        name: ghUser.name || ghUser.login,
+        avatarUrl: ghUser.avatar_url,
+        profileUrl: ghUser.html_url,
+      };
+
+      const encrypted = encryptSession({
+        accessToken: token,
+        ...userSummary,
+        issuedAt: Date.now(),
+      });
+
+      setSessionCookie(res, encrypted, 60 * 60 * 24 * 7);
+      res.json({ connected: true, user: userSummary });
+    } catch {
+      res.status(502).json({ error: 'Failed to reach GitHub API.' });
+    }
+  });
 
   // 4. Disconnect GitHub session
   app.post('/api/github/disconnect', (req, res) => {
@@ -1609,17 +1800,25 @@ async function startServer() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: rawName,
-            description: `${title} — Published from Draftline`,
+            description: `${title} — Published from Lostatom`,
             private: isPrivate,
             auto_init: true,
           }),
         });
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Could not create GitHub repository.');
+          const msg = errBody.message || 'Could not create GitHub repository.';
+          if (createRes.status === 404 || createRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
+            throw new Error(
+              "GitHub denied repository creation. Reconnect GitHub with a Classic Personal Access Token that has the 'repo' scope (or create the repo on GitHub first).",
+            );
+          }
+          throw new Error(msg);
         }
         const created = (await createRes.json()) as { html_url: string };
         targetRepoUrl = created.html_url;
+        // Brief wait for GitHub auto_init commit propagation
+        await new Promise((resolve) => setTimeout(resolve, 600));
       } else if (!checkRes.ok) {
         throw new Error('Unable to access target GitHub repository.');
       }
@@ -1641,16 +1840,16 @@ async function startServer() {
         { path: 'index.html', content: exportHtml },
         {
           path: 'README.md',
-          content: `# ${title}\n\nExported from Draftline.\n\nOpen \`index.html\` in your browser or enable GitHub Pages on this repository to host live.\n`,
+          content: `# ${title}\n\nExported from Lostatom.\n\nOpen \`index.html\` in your browser or enable GitHub Pages on this repository to host live.\n`,
         },
       ];
       if (cssCode.trim()) filesToCommit.push({ path: 'styles.css', content: cssCode });
       if (jsCode.trim()) filesToCommit.push({ path: 'script.js', content: jsCode });
 
       for (const file of filesToCommit) {
-        // Check existing file sha if updating
+        const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
         const existingRes = await githubFetch(
-          `/repos/${session.login}/${rawName}/contents/${file.path}`,
+          `/repos/${session.login}/${rawName}/contents/${encodedPath}`,
           session.accessToken,
         );
         let sha: string | undefined;
@@ -1660,13 +1859,13 @@ async function startServer() {
         }
 
         const putRes = await githubFetch(
-          `/repos/${session.login}/${rawName}/contents/${file.path}`,
+          `/repos/${session.login}/${rawName}/contents/${encodedPath}`,
           session.accessToken,
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              message: `Update ${file.path} from Draftline`,
+              message: `Update ${file.path} from Lostatom`,
               content: Buffer.from(file.content, 'utf8').toString('base64'),
               ...(sha ? { sha } : {}),
             }),
@@ -1720,10 +1919,10 @@ async function startServer() {
           )
           .map((f) => ({
             path: f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
-            content: f.content.slice(0, 250000),
+            content: f.content.slice(0, 1500000),
           }))
           .filter((f) => f.path && !f.path.includes('..') && !f.path.startsWith('.git/'))
-          .slice(0, 80)
+          .slice(0, 200)
       : [];
 
     if (!htmlCode.trim() && rawFiles.length === 0) {
@@ -1790,7 +1989,7 @@ async function startServer() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: rawNewRepoName,
-            description: `${title} — Synced from Draftline Workbench`,
+            description: `${title} — Synced from Lostatom Workbench`,
             private: isPrivate,
             auto_init: true,
           }),
@@ -1798,7 +1997,13 @@ async function startServer() {
 
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Could not create GitHub repository.');
+          const msg = errBody.message || 'Could not create GitHub repository.';
+          if (createRes.status === 404 || createRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
+            throw new Error(
+              "GitHub denied repository creation (token lacks repo permission). Update your connection using a Classic Personal Access Token with the 'repo' scope, or create the repository on GitHub first and choose 'Existing Repository'.",
+            );
+          }
+          throw new Error(msg);
         }
 
         const created = (await createRes.json()) as {
@@ -1840,7 +2045,7 @@ async function startServer() {
       }
 
       const targetBranch = rawBranch || defaultBranch;
-      const commitMessage = rawCommitMessage || `Sync ${title} updates from Draftline`;
+      const commitMessage = rawCommitMessage || `Sync ${title} updates from Lostatom`;
 
       const prefix = cleanDir ? `${cleanDir}/` : '';
       let filesToSync: Array<{ path: string; content: string }> = [];
@@ -1880,31 +2085,41 @@ async function startServer() {
       if (createdNewRepo && !filesToSync.some((f) => f.path.toLowerCase() === 'readme.md')) {
         filesToSync.push({
           path: 'README.md',
-          content: `# ${title}\n\nSynced from Draftline Workspace.\n\nDeploy directly to GitHub Pages, Netlify, Vercel, Cloudflare Pages, Firebase Hosting, or Hostinger.\n`,
+          content: `# ${title}\n\nPushed from Lostatom Workspace.\n`,
         });
       }
 
       // Try atomic Git Trees + Commit flow against targetBranch or defaultBranch
+      // When a repository was just created with auto_init: true, retry briefly for GitHub's async initial commit.
       let branchExists = false;
       let baseCommitSha: string | null = null;
+      const retryDelays = createdNewRepo ? [0, 450, 750, 1100] : [0];
 
-      const targetRefRes = await githubFetch(
-        `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(targetBranch)}`,
-        session.accessToken,
-      );
+      for (const delayMs of retryDelays) {
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
 
-      if (targetRefRes.ok) {
-        const refData = (await targetRefRes.json()) as { object?: { sha?: string } };
-        baseCommitSha = refData.object?.sha || null;
-        branchExists = Boolean(baseCommitSha);
-      } else if (targetBranch !== defaultBranch) {
-        const defaultRefRes = await githubFetch(
-          `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+        const targetRefRes = await githubFetch(
+          `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(targetBranch)}`,
           session.accessToken,
         );
-        if (defaultRefRes.ok) {
-          const defData = (await defaultRefRes.json()) as { object?: { sha?: string } };
-          baseCommitSha = defData.object?.sha || null;
+
+        if (targetRefRes.ok) {
+          const refData = (await targetRefRes.json()) as { object?: { sha?: string } };
+          baseCommitSha = refData.object?.sha || null;
+          branchExists = Boolean(baseCommitSha);
+          if (baseCommitSha) break;
+        } else if (targetBranch !== defaultBranch) {
+          const defaultRefRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+            session.accessToken,
+          );
+          if (defaultRefRes.ok) {
+            const defData = (await defaultRefRes.json()) as { object?: { sha?: string } };
+            baseCommitSha = defData.object?.sha || null;
+            if (baseCommitSha) break;
+          }
         }
       }
 
@@ -1997,9 +2212,21 @@ async function startServer() {
         }
       } else {
         // Fallback for completely empty repositories without initial commits
+        let activeFallbackBranch = branchExists ? targetBranch : '';
         for (const file of filesToSync) {
+          const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
+          const existingFileRes = await githubFetch(
+            `/repos/${owner}/${repo}/contents/${encodedPath}${activeFallbackBranch ? `?ref=${encodeURIComponent(activeFallbackBranch)}` : ''}`,
+            session.accessToken,
+          );
+          let existingSha: string | undefined;
+          if (existingFileRes.ok) {
+            const existingFileJson = (await existingFileRes.json()) as { sha?: string };
+            existingSha = existingFileJson.sha;
+          }
+
           const putRes = await githubFetch(
-            `/repos/${owner}/${repo}/contents/${file.path}`,
+            `/repos/${owner}/${repo}/contents/${encodedPath}`,
             session.accessToken,
             {
               method: 'PUT',
@@ -2007,17 +2234,27 @@ async function startServer() {
               body: JSON.stringify({
                 message: commitMessage,
                 content: Buffer.from(file.content, 'utf8').toString('base64'),
-                branch: targetBranch,
+                ...(activeFallbackBranch ? { branch: activeFallbackBranch } : {}),
+                ...(existingSha ? { sha: existingSha } : {}),
               }),
             },
           );
           if (!putRes.ok) {
             const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errBody.message || `Failed to commit ${file.path}.`);
+            const msg = errBody.message || `Failed to commit ${file.path}.`;
+            if (putRes.status === 404 || putRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
+              throw new Error(
+                `GitHub could not write "${file.path}" to ${owner}/${repo} (${msg}). Make sure your GitHub token has repository write permission ('repo' scope on classic PAT, or Contents: Read & write on fine-grained PAT).`,
+              );
+            }
+            throw new Error(msg);
           }
           const putJson = (await putRes.json()) as { commit?: { sha?: string } };
           if (putJson.commit?.sha) {
             commitSha = putJson.commit.sha;
+            if (!activeFallbackBranch) {
+              activeFallbackBranch = defaultBranch;
+            }
           }
         }
       }
@@ -2223,7 +2460,7 @@ async function startServer() {
 <html>
   <head><meta charset="utf-8" /><title>Netlify Connected</title></head>
   <body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;">
-    <p>Netlify connected. Returning to Draftline...</p>
+    <p>Netlify connected. Returning to Lostatom...</p>
     <script>
       if (window.opener) {
         window.opener.postMessage({ type: 'NETLIFY_OAUTH_SUCCESS' }, '*');
@@ -2408,7 +2645,7 @@ async function startServer() {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            title: `Draftline: ${title}`.slice(0, 120),
+            title: `Lostatom: ${title}`.slice(0, 120),
             files: manifest,
           }),
         },
@@ -3061,7 +3298,7 @@ async function startServer() {
         {
           method: 'POST',
           headers: fbHeaders,
-          body: JSON.stringify({ message: 'Deployed from Draftline Workbench' }),
+          body: JSON.stringify({ message: 'Deployed from Lostatom Workbench' }),
         },
       );
       if (!releaseRes.ok) {
@@ -3429,6 +3666,28 @@ async function startServer() {
       client.close();
     }
   });
+
+  app.use(
+    '/api',
+    (
+      err: { status?: number; type?: string; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (err?.type === 'entity.too.large' || err?.status === 413) {
+        res.status(413).json({
+          error: 'Project payload exceeds the 50 MB upload limit. Exclude large binary assets and try again.',
+        });
+        return;
+      }
+      if (err?.type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      next(err);
+    },
+  );
 
   // Mount Vite middleware in dev, or serve static dist/ in production
   if (process.env.NODE_ENV !== 'production') {

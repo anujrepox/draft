@@ -3,6 +3,7 @@
 
 @theme {
   --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-robotic: "Orbitron", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -62,6 +63,16 @@
 .dark .bg-studio-grid {
   background-color: #0b0b0f;
   background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark[data-dark-surface="black"] body {
+  background-color: #000000;
+}
+
+.dark[data-dark-surface="black"] .bg-studio-grid {
+  background-color: #000000;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 

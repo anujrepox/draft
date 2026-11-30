@@ -41,6 +41,7 @@ import {
   fetchVercelProjects,
 } from '../utils/deployApi';
 import { downloadHostingerZip, slugify } from '../utils/zipDownload';
+import { prebundleWorkspaceFilesForStaticDeploy } from '../utils/clientPreviewBundler';
 import { ProviderLogo } from './ProviderLogos';
 
 interface DeployModalProps {
@@ -123,7 +124,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     setResult(null);
     setCopiedUrl(false);
     const defaultSlug =
-      slugify(project.slug || project.title).slice(0, 40) || 'draftline-site';
+      slugify(project.slug || project.title).slice(0, 40) || 'lostatom-site';
     setCfProjectName(defaultSlug);
     setVcProjectName(defaultSlug);
     setNfNewSiteName(`${defaultSlug}-${Math.floor(100 + Math.random() * 900)}`);
@@ -352,62 +353,81 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     setError(null);
     setDeploying(true);
     try {
-      let deployed: DeployResult;
-      const sharedFiles = files && files.length > 0 ? files : undefined;
-      const sharedDomain = customDomain?.trim() || undefined;
-      if (provider === 'netlify') {
-        deployed = await deployToNetlify({
-          mode: nfMode,
-          siteId: nfMode === 'existing' ? nfSelectedSiteId : undefined,
-          siteName: nfMode === 'new' ? nfNewSiteName.trim() : undefined,
-          title: project.title,
-          htmlCode,
-          cssCode,
-          jsCode,
-          files: sharedFiles,
-          customDomain: sharedDomain,
-        });
-      } else if (provider === 'vercel') {
-        deployed = await deployToVercel({
-          projectName: vcProjectName.trim().toLowerCase(),
-          title: project.title,
-          htmlCode,
-          cssCode,
-          jsCode,
-          files: sharedFiles,
-          customDomain: sharedDomain,
-        });
-      } else if (provider === 'cloudflare') {
-        deployed = await deployToCloudflare({
-          projectName: cfProjectName.trim().toLowerCase(),
-          title: project.title,
-          htmlCode,
-          cssCode,
-          jsCode,
-          files: sharedFiles,
-          customDomain: sharedDomain,
-        });
-      } else if (provider === 'firebase') {
-        deployed = await deployToFirebase({
-          siteId: fbSiteId.trim().toLowerCase(),
-          title: project.title,
-          htmlCode,
-          cssCode,
-          jsCode,
-          files: sharedFiles,
-          customDomain: sharedDomain,
-        });
-      } else {
-        deployed = await deployToHostinger({
+      const executeProviderDeploy = async (deployFiles?: WorkspaceFile[]): Promise<DeployResult> => {
+        const sharedDomain = customDomain?.trim() || undefined;
+        if (provider === 'netlify') {
+          return deployToNetlify({
+            mode: nfMode,
+            siteId: nfMode === 'existing' ? nfSelectedSiteId : undefined,
+            siteName: nfMode === 'new' ? nfNewSiteName.trim() : undefined,
+            title: project.title,
+            htmlCode,
+            cssCode,
+            jsCode,
+            files: deployFiles,
+            customDomain: sharedDomain,
+          });
+        }
+        if (provider === 'vercel') {
+          return deployToVercel({
+            projectName: vcProjectName.trim().toLowerCase(),
+            title: project.title,
+            htmlCode,
+            cssCode,
+            jsCode,
+            files: deployFiles,
+            customDomain: sharedDomain,
+          });
+        }
+        if (provider === 'cloudflare') {
+          return deployToCloudflare({
+            projectName: cfProjectName.trim().toLowerCase(),
+            title: project.title,
+            htmlCode,
+            cssCode,
+            jsCode,
+            files: deployFiles,
+            customDomain: sharedDomain,
+          });
+        }
+        if (provider === 'firebase') {
+          return deployToFirebase({
+            siteId: fbSiteId.trim().toLowerCase(),
+            title: project.title,
+            htmlCode,
+            cssCode,
+            jsCode,
+            files: deployFiles,
+            customDomain: sharedDomain,
+          });
+        }
+        return deployToHostinger({
           remoteDir: hgRemoteDir.trim() || undefined,
           siteUrl: hgSiteUrl.trim() || undefined,
           title: project.title,
           htmlCode,
           cssCode,
           jsCode,
-          files: sharedFiles,
+          files: deployFiles,
           customDomain: sharedDomain,
         });
+      };
+
+      const sharedFiles = files && files.length > 0 ? files : undefined;
+      let deployed: DeployResult;
+      try {
+        deployed = await executeProviderDeploy(sharedFiles);
+      } catch (firstErr) {
+        if (
+          sharedFiles &&
+          firstErr instanceof Error &&
+          firstErr.message.includes('CLIENT_BUNDLE_REQUIRED')
+        ) {
+          const bundledFiles = await prebundleWorkspaceFilesForStaticDeploy(sharedFiles, htmlCode);
+          deployed = await executeProviderDeploy(bundledFiles);
+        } else {
+          throw firstErr;
+        }
       }
       setResult(deployed);
       onDeployed?.(deployed);
@@ -432,74 +452,86 @@ export const DeployModal: React.FC<DeployModalProps> = ({
   const firebaseConnected = Boolean(deployStatus?.firebase.connected);
   const hostingerConnected = Boolean(deployStatus?.hostinger?.connected);
 
+  const isBlackSurface =
+    typeof document !== 'undefined' && document.documentElement.dataset.darkSurface === 'black';
+
   return (
     <div
-      className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Deploy website build"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden">
+      <div
+        className={`w-full max-w-2xl max-h-[92vh] flex flex-col border rounded-2xl shadow-2xl overflow-hidden ${
+          isBlackSurface
+            ? 'bg-white dark:bg-[#08080a] border-zinc-200 dark:border-white/[0.1]'
+            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+        }`}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-          <div>
-            <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              Deploy Live Build
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Publish <span className="font-medium text-zinc-800 dark:text-zinc-200">{project.title}</span> to any hosting provider
-            </p>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-white/[0.08] shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] flex items-center justify-center shrink-0">
+              <Rocket className="w-4 h-4 text-zinc-950 dark:text-zinc-100" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                Deploy Live Build
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                Publish <span className="font-medium text-zinc-900 dark:text-zinc-200">{project.title}</span> to a hosting provider.
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close deploy dialog"
-            className="p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+            className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* 5-Host Provider Switcher */}
-        <div className="px-6 pt-4 shrink-0">
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1 bg-zinc-100 dark:bg-zinc-800 rounded-lg">
-            {(
-              [
-                { id: 'netlify', label: 'Netlify', connected: netlifyConnected },
-                { id: 'vercel', label: 'Vercel', connected: vercelConnected },
-                { id: 'cloudflare', label: 'Cloudflare', connected: cloudflareConnected },
-                { id: 'firebase', label: 'Firebase', connected: firebaseConnected },
-                { id: 'hostinger', label: 'Hostinger', connected: hostingerConnected },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setProvider(tab.id);
-                  setError(null);
-                  setResult(null);
-                }}
-                className={`py-2 px-2 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  provider === tab.id
-                    ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
-              >
-                <ProviderLogo
-                  provider={tab.id}
-                  className="w-3.5 h-3.5 shrink-0 text-zinc-950 dark:text-zinc-100"
-                />
-                <span>{tab.label}</span>
-                {tab.connected && (
-                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                )}
-              </button>
-            ))}
-          </div>
+        <div className="px-5 flex items-center gap-5 overflow-x-auto border-b border-zinc-200 dark:border-white/[0.08] shrink-0">
+          {(
+            [
+              { id: 'netlify', label: 'Netlify', connected: netlifyConnected },
+              { id: 'vercel', label: 'Vercel', connected: vercelConnected },
+              { id: 'cloudflare', label: 'Cloudflare', connected: cloudflareConnected },
+              { id: 'firebase', label: 'Firebase', connected: firebaseConnected },
+              { id: 'hostinger', label: 'Hostinger', connected: hostingerConnected },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setProvider(tab.id);
+                setError(null);
+                setResult(null);
+              }}
+              className={`py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                provider === tab.id
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <ProviderLogo
+                provider={tab.id}
+                className="w-3.5 h-3.5 shrink-0"
+              />
+              <span>{tab.label}</span>
+              {tab.connected && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-label="Connected" />
+              )}
+            </button>
+          ))}
         </div>
 
-        <div className="p-6 space-y-4 overflow-y-auto">
+        <div className="p-5 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {error}
@@ -507,65 +539,96 @@ export const DeployModal: React.FC<DeployModalProps> = ({
           )}
 
           {result ? (
-            <div className="space-y-4">
-              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
-                <div className="flex items-center gap-2 text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                  <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>Live deployment published</span>
+            <div className="space-y-5">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0 mt-0.5">
+                  <Check className="w-4 h-4 text-emerald-500" />
                 </div>
-
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Globe className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <a
-                      href={result.liveUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-mono text-blue-700 dark:text-blue-400 hover:underline truncate"
-                    >
-                      {result.liveUrl}
-                    </a>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyUrl(result.liveUrl)}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded cursor-pointer shrink-0"
-                  >
-                    {copiedUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
-                  </button>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                    Deployment live
+                  </h4>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Published cleanly to {result.targetName}.
+                  </p>
                 </div>
-
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Target: {result.targetName} · Files uploaded: {result.deployedFiles.join(', ')}
-                </p>
               </div>
 
-              <div className="flex items-center gap-3">
-                <a
-                  href={result.liveUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg"
+              <div
+                className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border ${
+                  isBlackSurface
+                    ? 'bg-zinc-50 dark:bg-black border-zinc-200 dark:border-white/[0.12]'
+                    : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <a
+                    href={result.liveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-mono text-zinc-950 dark:text-zinc-100 hover:underline truncate"
+                  >
+                    {result.liveUrl}
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyUrl(result.liveUrl)}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] rounded transition-colors cursor-pointer shrink-0"
                 >
-                  <span>Visit Live Site</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                  {copiedUrl ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+
+              <dl className="divide-y divide-zinc-200 dark:divide-white/[0.08] border-y border-zinc-200 dark:border-white/[0.08] text-xs">
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-zinc-500 dark:text-zinc-400">Provider</dt>
+                  <dd className="font-medium capitalize text-zinc-950 dark:text-zinc-100">
+                    {result.provider}
+                  </dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-zinc-500 dark:text-zinc-400">Target</dt>
+                  <dd className="font-mono text-zinc-950 dark:text-zinc-100 truncate">
+                    {result.targetName}
+                  </dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <dt className="text-zinc-500 dark:text-zinc-400">Files</dt>
+                  <dd className="font-mono tabular-nums text-zinc-950 dark:text-zinc-100">
+                    {result.deployedFiles.length}{' '}
+                    {result.deployedFiles.length === 1 ? 'file' : 'files'} uploaded
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResult(null)}
+                  className="h-9 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
+                >
+                  Redeploy
+                </button>
                 <a
                   href={result.dashboardUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg"
+                  className="h-9 inline-flex items-center justify-center px-3.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors"
                 >
-                  <span>Host Dashboard</span>
+                  Dashboard
                 </a>
-                <button
-                  type="button"
-                  onClick={() => setResult(null)}
-                  className="px-3 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
+                <a
+                  href={result.liveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors"
                 >
-                  Redeploy
-                </button>
+                  <span>Visit Live Site</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
               </div>
             </div>
           ) : provider === 'netlify' ? (
@@ -581,7 +644,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                     <button
                       type="button"
                       onClick={handleNetlifyOAuth}
-                      className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer"
+                      className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer"
                     >
                       Connect with Netlify OAuth
                     </button>
@@ -606,7 +669,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                           href="https://app.netlify.com/user/applications#personal-access-tokens"
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                          className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 inline-flex items-center gap-1 transition-colors"
                         >
                           <span>Create token</span>
                           <ExternalLink className="w-2.5 h-2.5" />
@@ -618,13 +681,13 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={nfTokenInput}
                         onChange={(e) => setNfTokenInput(e.target.value)}
                         placeholder="nfp_..."
-                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                     <button
                       type="submit"
                       disabled={connecting}
-                      className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                      className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {connecting ? 'Verifying token...' : 'Connect Netlify'}
                     </button>
@@ -633,7 +696,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
               </div>
             ) : (
               <form onSubmit={handleDeploy} className="space-y-4">
-                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-white/[0.08]">
                   <span className="text-zinc-600 dark:text-zinc-400">
                     Connected as{' '}
                     <span className="font-medium text-zinc-950 dark:text-zinc-100">
@@ -685,7 +748,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={nfNewSiteName}
                         onChange={(e) => setNfNewSiteName(e.target.value)}
                         placeholder="my-site-name"
-                        className="flex-1 px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="flex-1 px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                       <span className="px-3 py-2 text-xs font-mono bg-zinc-100 dark:bg-zinc-800 border border-l-0 border-zinc-300 dark:border-zinc-700 rounded-r-lg text-zinc-500 dark:text-zinc-400">
                         .netlify.app
@@ -712,7 +775,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       <select
                         value={nfSelectedSiteId}
                         onChange={(e) => setNfSelectedSiteId(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       >
                         {nfSites.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -731,7 +794,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 <button
                   type="submit"
                   disabled={deploying || (nfMode === 'existing' && !nfSelectedSiteId)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Rocket className="w-4 h-4" />
                   <span>{deploying ? 'Deploying to Netlify...' : 'Deploy to Netlify'}</span>
@@ -754,7 +817,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       href="https://vercel.com/account/tokens"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                      className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 inline-flex items-center gap-1 transition-colors"
                     >
                       <span>Create Vercel token</span>
                       <ExternalLink className="w-2.5 h-2.5" />
@@ -766,20 +829,20 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                     value={vcTokenInput}
                     onChange={(e) => setVcTokenInput(e.target.value)}
                     placeholder="Vercel token..."
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    className="w-full px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={connecting}
-                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {connecting ? 'Verifying Vercel token...' : 'Connect Vercel'}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleDeploy} className="space-y-4">
-                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-white/[0.08]">
                   <span className="text-zinc-600 dark:text-zinc-400">
                     Connected as{' '}
                     <span className="font-medium text-zinc-950 dark:text-zinc-100">
@@ -816,7 +879,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       onChange={(e) => {
                         if (e.target.value) setVcProjectName(e.target.value);
                       }}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     >
                       <option value="">-- Enter new or select existing Vercel project --</option>
                       {vcProjects.map((p) => (
@@ -839,7 +902,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       value={vcProjectName}
                       onChange={(e) => setVcProjectName(e.target.value)}
                       placeholder="my-vercel-site"
-                      className="flex-1 px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="flex-1 px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     />
                     <span className="px-3 py-2 text-xs font-mono bg-zinc-100 dark:bg-zinc-800 border border-l-0 border-zinc-300 dark:border-zinc-700 rounded-r-lg text-zinc-500 dark:text-zinc-400">
                       .vercel.app
@@ -850,7 +913,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 <button
                   type="submit"
                   disabled={deploying}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Rocket className="w-4 h-4" />
                   <span>{deploying ? 'Deploying to Vercel...' : 'Deploy to Vercel'}</span>
@@ -875,7 +938,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                     value={cfAccountId}
                     onChange={(e) => setCfAccountId(e.target.value)}
                     placeholder="e.g. 023e105f4ecef8ad9ca31a8372d0c353"
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    className="w-full px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                   />
                 </div>
 
@@ -888,7 +951,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       href="https://dash.cloudflare.com/profile/api-tokens"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                      className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 inline-flex items-center gap-1 transition-colors"
                     >
                       <span>Create API token</span>
                       <ExternalLink className="w-2.5 h-2.5" />
@@ -900,21 +963,21 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                     value={cfApiToken}
                     onChange={(e) => setCfApiToken(e.target.value)}
                     placeholder="Cloudflare Pages Edit Token"
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                    className="w-full px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={connecting}
-                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {connecting ? 'Verifying Cloudflare credentials...' : 'Connect Cloudflare Pages'}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleDeploy} className="space-y-4">
-                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-white/[0.08]">
                   <span className="text-zinc-600 dark:text-zinc-400">
                     Connected:{' '}
                     <span className="font-medium text-zinc-950 dark:text-zinc-100">
@@ -951,7 +1014,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       onChange={(e) => {
                         if (e.target.value) setCfProjectName(e.target.value);
                       }}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     >
                       <option value="">-- Enter new or pick existing project --</option>
                       {cfProjects.map((p) => (
@@ -974,7 +1037,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       value={cfProjectName}
                       onChange={(e) => setCfProjectName(e.target.value)}
                       placeholder="my-website-build"
-                      className="flex-1 px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="flex-1 px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     />
                     <span className="px-3 py-2 text-xs font-mono bg-zinc-100 dark:bg-zinc-800 border border-l-0 border-zinc-300 dark:border-zinc-700 rounded-r-lg text-zinc-500 dark:text-zinc-400">
                       .pages.dev
@@ -985,7 +1048,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 <button
                   type="submit"
                   disabled={deploying}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Rocket className="w-4 h-4" />
                   <span>{deploying ? 'Uploading to Cloudflare Pages...' : 'Deploy to Cloudflare Pages'}</span>
@@ -1004,7 +1067,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                   type="button"
                   disabled={connecting}
                   onClick={handleConnectFirebaseGoogle}
-                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {connecting ? 'Authorizing...' : 'Connect Firebase Hosting with Google'}
                 </button>
@@ -1026,7 +1089,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={fbTokenInput}
                         onChange={(e) => setFbTokenInput(e.target.value)}
                         placeholder="ya29...."
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                       <button
                         type="submit"
@@ -1041,7 +1104,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
               </div>
             ) : (
               <form onSubmit={handleDeploy} className="space-y-4">
-                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-white/[0.08]">
                   <span className="text-zinc-600 dark:text-zinc-400">
                     Connected:{' '}
                     <span className="font-medium text-zinc-950 dark:text-zinc-100">
@@ -1078,7 +1141,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       onChange={(e) => {
                         if (e.target.value) setFbSiteId(e.target.value);
                       }}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     >
                       <option value="">-- Select a Hosting site or type below --</option>
                       {fbSites.map((s) => (
@@ -1101,7 +1164,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       value={fbSiteId}
                       onChange={(e) => setFbSiteId(e.target.value)}
                       placeholder="your-firebase-site-id"
-                      className="flex-1 px-3 py-2 text-sm font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                      className="flex-1 px-3 py-2 text-sm font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-l-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                     />
                     <span className="px-3 py-2 text-xs font-mono bg-zinc-100 dark:bg-zinc-800 border border-l-0 border-zinc-300 dark:border-zinc-700 rounded-r-lg text-zinc-500 dark:text-zinc-400">
                       .web.app
@@ -1112,7 +1175,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                 <button
                   type="submit"
                   disabled={deploying}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Rocket className="w-4 h-4" />
                   <span>{deploying ? 'Releasing to Firebase Hosting...' : 'Deploy to Firebase Hosting'}</span>
@@ -1139,7 +1202,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgHost}
                         onChange={(e) => setHgHost(e.target.value)}
                         placeholder="ftp.yourdomain.com"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                     <div>
@@ -1149,7 +1212,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                       <select
                         value={hgPort}
                         onChange={(e) => setHgPort(e.target.value)}
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100"
                       >
                         <option value="21">21 (FTPS)</option>
                         <option value="990">990 (TLS)</option>
@@ -1168,7 +1231,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgUsername}
                         onChange={(e) => setHgUsername(e.target.value)}
                         placeholder="u123456789"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                     <div>
@@ -1181,7 +1244,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgPassword}
                         onChange={(e) => setHgPassword(e.target.value)}
                         placeholder="••••••••"
-                        className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                   </div>
@@ -1196,7 +1259,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgRemoteDir}
                         onChange={(e) => setHgRemoteDir(e.target.value)}
                         placeholder="public_html"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                     <div>
@@ -1208,7 +1271,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgSiteUrl}
                         onChange={(e) => setHgSiteUrl(e.target.value)}
                         placeholder="https://yourdomain.com"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                   </div>
@@ -1216,14 +1279,14 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                   <button
                     type="submit"
                     disabled={connecting}
-                    className="w-full px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                    className="w-full px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {connecting ? 'Testing FTP connection...' : 'Connect Hostinger FTP'}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={handleDeploy} className="space-y-4">
-                  <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                  <div className="flex items-center justify-between text-xs pb-3 border-b border-zinc-200 dark:border-white/[0.08]">
                     <span className="text-zinc-600 dark:text-zinc-400">
                       Connected:{' '}
                       <span className="font-medium font-mono text-zinc-950 dark:text-zinc-100">
@@ -1249,7 +1312,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgRemoteDir}
                         onChange={(e) => setHgRemoteDir(e.target.value)}
                         placeholder="public_html"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                     <div>
@@ -1261,7 +1324,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                         value={hgSiteUrl}
                         onChange={(e) => setHgSiteUrl(e.target.value)}
                         placeholder="https://yourdomain.com"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600"
+                        className="w-full px-3 py-2 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
                       />
                     </div>
                   </div>
@@ -1269,7 +1332,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
                   <button
                     type="submit"
                     disabled={deploying}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <Rocket className="w-4 h-4" />
                     <span>{deploying ? 'Uploading to Hostinger...' : 'Upload & Publish to Hostinger'}</span>

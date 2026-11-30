@@ -41,8 +41,8 @@
         },
         "coverImage": {
           "type": "string",
-          "description": "Optional preview asset path",
-          "maxLength": 300
+          "description": "Optional preview image URL or compressed data URL",
+          "maxLength": 250000
         },
         "htmlCode": {
           "type": "string",
@@ -1038,6 +1038,182 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "A public community post sharing builds, code snippets, questions, or feedback.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "UID of the post author",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of the author",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorPhoto": {
+          "type": "string",
+          "description": "Optional public avatar URL of the author",
+          "maxLength": 500
+        },
+        "topic": {
+          "type": "string",
+          "description": "Post category topic",
+          "enum": ["Showcase", "Snippet", "Question", "Feedback"]
+        },
+        "title": {
+          "type": "string",
+          "description": "Post headline",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "description": "Post message content",
+          "minLength": 10,
+          "maxLength": 3000
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Linked project ID or 'none'",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "projectTitle": {
+          "type": "string",
+          "description": "Optional linked project title",
+          "maxLength": 100
+        },
+        "codeSnippet": {
+          "type": "string",
+          "description": "Optional HTML/CSS/JS snippet attached to the post",
+          "maxLength": 20000
+        },
+        "likesCount": {
+          "type": "number",
+          "description": "Total upvote count"
+        },
+        "repliesCount": {
+          "type": "number",
+          "description": "Total reply count"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "authorPhoto",
+        "topic",
+        "title",
+        "body",
+        "projectId",
+        "projectTitle",
+        "codeSnippet",
+        "likesCount",
+        "repliesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityLike": {
+      "title": "CommunityLike",
+      "description": "A per-user bookmark recording an upvote on a community post.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "description": "Referenced community post ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who liked the post",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "CommunityReply": {
+      "title": "CommunityReply",
+      "description": "A reply posted under a community discussion thread.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "description": "Parent community post ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the reply author",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of the reply author",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorPhoto": {
+          "type": "string",
+          "description": "Optional public avatar URL",
+          "maxLength": 500
+        },
+        "body": {
+          "type": "string",
+          "description": "Reply text",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "postId",
+        "authorId",
+        "authorName",
+        "authorPhoto",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1130,6 +1306,24 @@
         "$ref": "#/entities/WorkspaceTodo"
       },
       "description": "Real-time shared To-Do list items inside a collaborative workspace."
+    },
+    "/communityPosts/{postId}": {
+      "schema": {
+        "$ref": "#/entities/CommunityPost"
+      },
+      "description": "Public community showcase, snippets, questions, and feedback threads."
+    },
+    "/communityPosts/{postId}/replies/{replyId}": {
+      "schema": {
+        "$ref": "#/entities/CommunityReply"
+      },
+      "description": "Public replies attached to a community post."
+    },
+    "/users/{userId}/communityLikes/{postId}": {
+      "schema": {
+        "$ref": "#/entities/CommunityLike"
+      },
+      "description": "Per-user upvote index tracking liked community posts atomically."
     }
   }
 }

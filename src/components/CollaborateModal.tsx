@@ -1,7 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
-  Clock,
   Copy,
   FileDiff,
   Link2,
@@ -10,11 +9,9 @@ import {
   LogOut,
   RefreshCw,
   Send,
-  Shield,
   Trash2,
   UserMinus,
   UserPlus,
-  Users,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -239,7 +236,6 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
     : '';
   const rawCode = collabWorkspace?.inviteCode || '';
   const formattedCode = formatCollabCodeDisplay(rawCode);
-  const codeCharacters = formattedCode.split('');
   const isCodeInputReady =
     Boolean(normalizeCollabCodeInput(joinInput)) ||
     joinInput.includes('collab=') ||
@@ -287,39 +283,33 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Collaboration and Code Access"
+      aria-label="Collaboration"
     >
-      <div className="w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 flex items-center justify-center shrink-0">
-              <Users className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-                Collaboration
-              </h2>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                Share a code to invite teammates and edit together live.
-              </p>
-            </div>
-          </div>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="animate-ui-pop w-full max-w-md bg-white dark:bg-[#111216] border border-zinc-200/90 dark:border-zinc-800/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+      >
+        {/* Clean Header */}
+        <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
+          <h2 className="font-display text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+            Collaboration
+          </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close collaboration modal"
-            className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+            className="-mr-1.5 p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-6">
+        <div className="px-5 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center gap-6">
           <button
             type="button"
             onClick={() => {
@@ -328,14 +318,14 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
             }}
             className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
               tab === 'share'
-                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
-            <span>{collabWorkspace ? `Team & Code (${members.length})` : 'Share Code'}</span>
+            <span>{collabWorkspace ? `Team (${members.length})` : 'Share Code'}</span>
             {isOwner && pendingJoinRequests.length > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 tabular-nums">
-                {pendingJoinRequests.length}
+              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                · {pendingJoinRequests.length}
               </span>
             )}
           </button>
@@ -349,8 +339,8 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               }}
               className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'changes'
-                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-zinc-100'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
               Changes ({changedFilesList.length})
@@ -365,70 +355,73 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
             }}
             className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
               tab === 'join'
-                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-zinc-100'
-                : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
             <span>Enter Code</span>
             {pendingOutgoingRequest?.status === 'pending' && (
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse" />
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">· Pending</span>
             )}
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {error && (
             <div
               role="alert"
-              className="px-3 py-2.5 rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+              className="mx-5 mt-4 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300"
             >
               {error}
             </div>
           )}
+
           {!user ? (
-            <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="p-5 flex flex-col gap-4">
               <div className="space-y-1">
-                <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
-                  Sign in required to collaborate
+                <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">
+                  Sign in to collaborate
                 </div>
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Sign in with Google so collaboration codes, join requests, and live edits stay attributed to your team.
-                </div>
+                <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Sign in with Google to generate invite codes, approve teammates, and sync edits in real time.
+                </p>
               </div>
               {onSignIn && (
-                <button
-                  type="button"
-                  onClick={onSignIn}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Sign In</span>
-                </button>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={onSignIn}
+                    className="h-9 inline-flex items-center justify-center gap-2 px-4 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign In</span>
+                  </button>
+                </div>
               )}
             </div>
           ) : tab === 'share' ? (
             collabWorkspace ? (
-              <div className="space-y-4">
-                {/* Active Code Panel */}
-                <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950 space-y-3.5">
+              <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.08]">
+                {/* Active Session & Invite Code */}
+                <div className="p-5 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                      <span className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                      <span className="text-xs font-medium text-zinc-950 dark:text-zinc-100 truncate">
                         {collabWorkspace.title}
                       </span>
                     </div>
-                    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
+                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
                       {formatRoleLabel(collabRole)}
                     </span>
                   </div>
 
                   {collabWorkspace.defaultAccess !== 'restricted' ? (
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                          Collaboration Code
+                        <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                          Invite code
                         </span>
                         <div className="flex items-center gap-3 text-[11px]">
                           <button
@@ -436,14 +429,14 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                             onClick={() =>
                               copyText(shareUrl, 'link', 'Invite link copied to clipboard.')
                             }
-                            className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap transition-colors"
                           >
                             {copiedKey === 'link' ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
+                              <Check className="w-3 h-3 text-emerald-500" />
                             ) : (
                               <Link2 className="w-3 h-3" />
                             )}
-                            <span>{copiedKey === 'link' ? 'Link Copied' : 'Copy Link'}</span>
+                            <span>{copiedKey === 'link' ? 'Copied Link' : 'Copy Link'}</span>
                           </button>
                           {isOwner && (
                             <button
@@ -465,221 +458,204 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                                 }
                               }}
                               title="Generate a fresh code (replaces old code)"
-                              className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap transition-colors"
                             >
                               <RefreshCw className="w-3 h-3" />
-                              <span>Reset Code</span>
+                              <span>Reset</span>
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Segmented High-Legibility Code Readout */}
-                      <div className="flex items-stretch gap-2">
-                        <div
-                          onClick={() =>
-                            copyText(formattedCode, 'code', `Copied code ${formattedCode}`)
-                          }
-                          title="Click to copy collaboration code"
-                          className="flex-1 min-w-0 px-3 py-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 rounded-lg flex items-center justify-center gap-1 cursor-pointer select-all transition-colors"
-                        >
-                          {codeCharacters.map((ch, idx) =>
-                            ch === '-' ? (
-                              <span
-                                key={`sep-${idx}`}
-                                className="px-1 font-mono text-base font-medium text-zinc-400 dark:text-zinc-500"
-                              >
-                                -
-                              </span>
-                            ) : (
-                              <span
-                                key={`char-${idx}`}
-                                className="w-7 h-8 rounded border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center font-mono text-base font-bold text-zinc-950 dark:text-zinc-100 tabular-nums"
-                              >
-                                {ch}
-                              </span>
-                            ),
-                          )}
-                        </div>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() =>
                             copyText(formattedCode, 'code', `Copied code ${formattedCode}`)
                           }
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                          title="Click to copy collaboration code"
+                          className="flex-1 h-10 px-3.5 bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200 dark:border-white/[0.1] hover:border-zinc-400 dark:hover:border-white/[0.2] rounded-lg flex items-center justify-between cursor-pointer transition-colors"
+                        >
+                          <span className="font-mono text-sm font-semibold tracking-[0.2em] text-zinc-950 dark:text-zinc-100 tabular-nums">
+                            {formattedCode}
+                          </span>
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                            {copiedKey === 'code' ? 'Copied' : 'Click to copy'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(formattedCode, 'code', `Copied code ${formattedCode}`)
+                          }
+                          aria-label="Copy invite code"
+                          className="h-10 inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg cursor-pointer shrink-0 whitespace-nowrap transition-colors"
                         >
                           {copiedKey === 'code' ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
-                              <span>Copied</span>
-                            </>
+                            <Check className="w-3.5 h-3.5" />
                           ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy</span>
-                            </>
+                            <Copy className="w-3.5 h-3.5" />
                           )}
+                          <span>{copiedKey === 'code' ? 'Copied' : 'Copy'}</span>
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 py-1">
+                    <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        Paused — new requests are disabled while existing members keep access.
+                        Paused — new requests are blocked while existing members keep access.
                       </span>
                     </div>
                   )}
 
                   {isOwner && (
-                    <div className="pt-2.5 border-t border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-1 min-w-0">
-                        <Shield className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        <select
-                          value={collabWorkspace.defaultAccess}
-                          disabled={busy}
-                          onChange={async (e) => {
-                            const nextAccess = e.target.value as WorkspaceAccessMode;
-                            setBusy(true);
-                            setError(null);
-                            try {
-                              await onUpdateAccess(nextAccess);
-                            } catch (err) {
-                              setError(
-                                err instanceof Error ? err.message : 'Unable to update access mode.',
-                              );
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                          aria-label="Collaboration approval mode"
-                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-md text-zinc-800 dark:text-zinc-200 cursor-pointer focus:outline-none focus:border-zinc-900 dark:focus:border-zinc-300"
-                        >
-                          <option value="approval">Require admin approval (Default)</option>
-                          <option value="link_editor">Auto-join with Write access</option>
-                          <option value="link_viewer">Auto-join with Read access</option>
-                          <option value="restricted">Paused (Block new requests)</option>
-                        </select>
-                      </div>
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <label
+                        htmlFor="collab-access-mode"
+                        className="text-xs text-zinc-500 dark:text-zinc-400 shrink-0"
+                      >
+                        Access
+                      </label>
+                      <select
+                        id="collab-access-mode"
+                        value={collabWorkspace.defaultAccess}
+                        disabled={busy}
+                        onChange={async (e) => {
+                          const nextAccess = e.target.value as WorkspaceAccessMode;
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            await onUpdateAccess(nextAccess);
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : 'Unable to update access mode.',
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="h-8 px-2.5 text-xs bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200 dark:border-white/[0.09] rounded-lg text-zinc-800 dark:text-zinc-200 cursor-pointer focus:outline-none focus:border-zinc-900 dark:focus:border-white/[0.25]"
+                      >
+                        <option value="approval">Require admin approval</option>
+                        <option value="link_editor">Auto-join with Write access</option>
+                        <option value="link_viewer">Auto-join with Read access</option>
+                        <option value="restricted">Paused (Block new requests)</option>
+                      </select>
                     </div>
                   )}
                 </div>
 
-                {/* Admin Pending Join Requests */}
-                {isOwner && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      <span>Pending Requests ({pendingJoinRequests.length})</span>
+                {/* Pending Join Requests (only shown when non-empty) */}
+                {isOwner && pendingJoinRequests.length > 0 && (
+                  <div className="py-3">
+                    <div className="px-5 pb-2 flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      <span>Pending requests</span>
+                      <span className="font-mono tabular-nums">{pendingJoinRequests.length}</span>
                     </div>
-                    {pendingJoinRequests.length > 0 ? (
-                      <div className="divide-y divide-zinc-100 dark:divide-zinc-800 border border-amber-200 dark:border-amber-900/70 rounded-lg overflow-hidden bg-amber-50/40 dark:bg-amber-950/15">
-                        {pendingJoinRequests.map((req) => {
-                          const chosenRole = requestRoleChoices[req.userId] || 'editor';
-                          const initial = (req.displayName || 'C').charAt(0).toUpperCase();
-                          return (
-                            <div
-                              key={req.userId}
-                              className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div
-                                  style={{ backgroundColor: pickCollaboratorColor(req.userId) }}
-                                  className="w-7 h-7 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0"
-                                >
-                                  {initial}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-                                    {req.displayName}
-                                  </div>
-                                  <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                                    Entered {formatCollabCodeDisplay(req.codeProvided)}
-                                  </div>
-                                </div>
+                    <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
+                      {pendingJoinRequests.map((req) => {
+                        const chosenRole = requestRoleChoices[req.userId] || 'editor';
+                        const initial = (req.displayName || 'C').charAt(0).toUpperCase();
+                        return (
+                          <div
+                            key={req.userId}
+                            className="px-5 py-2.5 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                style={{ backgroundColor: pickCollaboratorColor(req.userId) }}
+                                className="w-6 h-6 rounded-full text-white text-[11px] font-semibold flex items-center justify-center shrink-0"
+                              >
+                                {initial}
                               </div>
-
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <select
-                                  value={chosenRole}
-                                  disabled={busy}
-                                  onChange={(e) =>
-                                    setRequestRoleChoices((prev) => ({
-                                      ...prev,
-                                      [req.userId]: e.target.value as 'editor' | 'viewer',
-                                    }))
-                                  }
-                                  aria-label={`Role for ${req.displayName}`}
-                                  className="px-2 py-1 text-[11px] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded text-zinc-800 dark:text-zinc-200 cursor-pointer"
-                                >
-                                  <option value="editor">Write</option>
-                                  <option value="viewer">Read</option>
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setError(null);
-                                    try {
-                                      await onApproveJoinRequest(req, chosenRole);
-                                    } catch (err) {
-                                      setError(
-                                        err instanceof Error
-                                          ? err.message
-                                          : 'Unable to accept request.',
-                                      );
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer whitespace-nowrap"
-                                >
-                                  Accept
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setError(null);
-                                    try {
-                                      await onDeclineJoinRequest(req);
-                                    } catch (err) {
-                                      setError(
-                                        err instanceof Error
-                                          ? err.message
-                                          : 'Unable to decline request.',
-                                      );
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                  className="px-2 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded cursor-pointer"
-                                >
-                                  Decline
-                                </button>
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-zinc-950 dark:text-zinc-100 truncate">
+                                  {req.displayName}
+                                </div>
+                                <div className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 truncate">
+                                  {formatCollabCodeDisplay(req.codeProvided)}
+                                </div>
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="px-3.5 py-2.5 rounded-lg border border-dashed border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400">
-                        Share <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">{formattedCode}</span> with your teammate — their request will appear here for one-click approval.
-                      </div>
-                    )}
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <select
+                                value={chosenRole}
+                                disabled={busy}
+                                onChange={(e) =>
+                                  setRequestRoleChoices((prev) => ({
+                                    ...prev,
+                                    [req.userId]: e.target.value as 'editor' | 'viewer',
+                                  }))
+                                }
+                                aria-label={`Role for ${req.displayName}`}
+                                className="h-7 px-2 text-[11px] bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200 dark:border-white/[0.09] rounded-md text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                              >
+                                <option value="editor">Write</option>
+                                <option value="viewer">Read</option>
+                              </select>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  setError(null);
+                                  try {
+                                    await onApproveJoinRequest(req, chosenRole);
+                                  } catch (err) {
+                                    setError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Unable to accept request.',
+                                    );
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="h-7 px-2.5 text-[11px] font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-md cursor-pointer whitespace-nowrap transition-colors"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  setError(null);
+                                  try {
+                                    await onDeclineJoinRequest(req);
+                                  } catch (err) {
+                                    setError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Unable to decline request.',
+                                    );
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="h-7 px-2 text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white rounded-md cursor-pointer transition-colors"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
-                {/* Members & Live Presence */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                    <span>Collaborators ({members.length})</span>
+                {/* Collaborators List */}
+                <div className="py-3">
+                  <div className="px-5 pb-2 flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    <span>Collaborators</span>
                     <span className="font-mono tabular-nums text-[11px]">
-                      {presenceByUser.size} online
+                      {presenceByUser.size} online · {members.length} total
                     </span>
                   </div>
-                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80 border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden">
+                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
                     {members.map((member) => {
                       const live = presenceByUser.get(member.userId);
                       const isSelf = member.userId === user.uid;
@@ -688,20 +664,20 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                       return (
                         <div
                           key={member.userId}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white dark:bg-zinc-900"
+                          className="px-5 py-2.5 flex items-center justify-between gap-3"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="relative shrink-0">
                               <div
                                 style={{ backgroundColor: avatarColor }}
-                                className="w-7 h-7 rounded-full text-white text-xs font-semibold flex items-center justify-center"
+                                className="w-6 h-6 rounded-full text-white text-[11px] font-semibold flex items-center justify-center"
                               >
                                 {initial}
                               </div>
                               {live && (
                                 <span
                                   title="Online now"
-                                  className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900"
+                                  className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#111216]"
                                 />
                               )}
                             </div>
@@ -714,7 +690,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                                 {live
                                   ? live.activeFilePath
                                     ? `${live.isEditing ? 'Editing' : 'Viewing'} ${live.activeFilePath}`
-                                    : 'Online in workspace'
+                                    : 'Online'
                                   : 'Offline'}
                               </div>
                             </div>
@@ -740,7 +716,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                                     }
                                   }}
                                   aria-label={`Role for ${member.displayName}`}
-                                  className="px-2 py-1 text-[11px] bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                                  className="h-7 px-2 text-[11px] bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200 dark:border-white/[0.09] rounded-md text-zinc-700 dark:text-zinc-200 cursor-pointer"
                                 >
                                   <option value="editor">Write</option>
                                   <option value="viewer">Read</option>
@@ -762,13 +738,13 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                                   }}
                                   title={`Remove ${member.displayName}`}
                                   aria-label={`Remove ${member.displayName}`}
-                                  className="p-1.5 text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                                  className="p-1 text-zinc-400 hover:text-red-500 rounded-md cursor-pointer transition-colors"
                                 >
                                   <UserMinus className="w-3.5 h-3.5" />
                                 </button>
                               </>
                             ) : (
-                              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
                                 {formatRoleLabel(member.role)}
                               </span>
                             )}
@@ -780,22 +756,22 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                 </div>
 
                 {/* Room Footer Actions */}
-                <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       onDetachToLocal();
                       onClose();
                     }}
-                    className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer whitespace-nowrap"
+                    className="h-8 px-2.5 -ml-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                   >
                     Save Local Copy
                   </button>
 
                   {isOwner ? (
                     confirmDeleteRoom ? (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-red-600 dark:text-red-400">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">
                           End session?
                         </span>
                         <button
@@ -814,14 +790,14 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                               setBusy(false);
                             }
                           }}
-                          className="px-2.5 py-1 text-[11px] font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer whitespace-nowrap"
+                          className="h-7 px-2.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer whitespace-nowrap"
                         >
                           Confirm
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteRoom(false)}
-                          className="px-2 py-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                          className="h-7 px-2 text-xs text-zinc-500 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -830,10 +806,10 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteRoom(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md cursor-pointer whitespace-nowrap"
+                        className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>End Collaboration</span>
+                        <span>End Session</span>
                       </button>
                     )
                   ) : (
@@ -853,73 +829,58 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                           setBusy(false);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md cursor-pointer whitespace-nowrap"
+                      className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>Leave Workspace</span>
+                      <span>Leave Session</span>
                     </button>
                   )}
                 </div>
               </div>
             ) : (
-              <div className="space-y-4">
-                <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950 space-y-4">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100">
-                      Collaboration for &ldquo;{siteTitle}&rdquo;
-                    </div>
-                    <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      {fileCount > 0
-                        ? `Syncs ${fileCount} ${fileCount === 1 ? 'file' : 'files'} in real time so teammates can edit alongside you.`
-                        : 'Creates a live shared room so teammates can join and build together in real time.'}
-                    </p>
+              <div>
+                <div className="p-5 space-y-2">
+                  <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">
+                    Share &ldquo;{siteTitle}&rdquo;
                   </div>
+                  <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {fileCount > 0
+                      ? `Create a live room syncing ${fileCount} ${fileCount === 1 ? 'file' : 'files'} in real time. You approve teammates before they join.`
+                      : 'Create a live room and share an invite code so teammates can build alongside you.'}
+                  </p>
+                </div>
 
-                  {/* Clean 3-Step Workflow Strip */}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="p-2.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 space-y-1">
-                      <div className="text-[10px] font-mono font-semibold text-zinc-400">01</div>
-                      <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100 leading-snug">
-                        Generate code
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 space-y-1">
-                      <div className="text-[10px] font-mono font-semibold text-zinc-400">02</div>
-                      <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100 leading-snug">
-                        Teammate requests
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 space-y-1">
-                      <div className="text-[10px] font-mono font-semibold text-zinc-400">03</div>
-                      <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100 leading-snug">
-                        Accept &amp; code
-                      </div>
-                    </div>
-                  </div>
-
+                <div className="px-5 py-3 border-t border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-8 px-3.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={handleGenerateCode}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className="h-8 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-45 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    <span>{busy ? 'Generating Code...' : 'Generate Collaboration Code'}</span>
+                    <span>{busy ? 'Creating Code...' : 'Generate Code'}</span>
                   </button>
                 </div>
               </div>
             )
           ) : tab === 'changes' && collabWorkspace ? (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs text-zinc-600 dark:text-zinc-300">
-                  Files modified by other collaborators during this session
-                </div>
+            <div>
+              <div className="px-5 py-3 border-b border-zinc-200/80 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Teammate edits from this session
+                </span>
                 {changedFilesList.length > 0 && onClearAllDiffs && (
                   <button
                     type="button"
                     onClick={onClearAllDiffs}
-                    className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                    className="text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer whitespace-nowrap transition-colors"
                   >
                     Mark all reviewed
                   </button>
@@ -927,18 +888,17 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               </div>
 
               {changedFilesList.length === 0 ? (
-                <div className="p-6 text-center border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg space-y-1">
-                  <FileDiff className="w-5 h-5 text-zinc-400 mx-auto" />
+                <div className="px-5 py-10 text-center space-y-1.5">
+                  <FileDiff className="w-5 h-5 text-zinc-400 dark:text-zinc-500 mx-auto" />
                   <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                    No unreviewed teammate changes
+                    No unreviewed changes
                   </div>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    When another collaborator edits a file, changed lines highlight in your editor
-                    and appear here.
+                    Edits made by teammates appear here.
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden">
+                <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
                   {changedFilesList.map((item) => (
                     <button
                       key={item.path}
@@ -947,20 +907,20 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                         onJumpToFileDiff?.(item.path, item.firstLine);
                         onClose();
                       }}
-                      className="w-full px-3.5 py-2.5 text-left bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 flex items-center justify-between gap-3 cursor-pointer"
+                      className="w-full px-5 py-2.5 text-left hover:bg-zinc-50 dark:hover:bg-white/[0.03] flex items-center justify-between gap-3 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             style={{ backgroundColor: item.primaryColor }}
-                            className="w-2 h-2 rounded-full shrink-0"
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
                           />
                           <span className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
                             {item.path}
                           </span>
                         </div>
-                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate pl-4">
-                          Edited by {item.authorsLabel} · line {item.firstLine}
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate pl-3.5">
+                          {item.authorsLabel} · line {item.firstLine}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums shrink-0">
@@ -986,24 +946,19 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.08]">
               {pendingOutgoingRequest && pendingOutgoingRequest.status === 'pending' && (
-                <div className="p-3.5 rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 space-y-2">
+                <div className="px-5 py-3.5 bg-zinc-50/70 dark:bg-[#0A0B0E]/60 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-pulse shrink-0" />
-                      <span className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-                        Waiting for {pendingOutgoingRequest.ownerName} to accept
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-mono font-semibold text-blue-700 dark:text-blue-300 shrink-0">
+                    <span className="text-xs font-medium text-zinc-950 dark:text-zinc-100 truncate">
+                      Waiting for {pendingOutgoingRequest.ownerName}
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
                       {formatCollabCodeDisplay(pendingOutgoingRequest.code)}
                     </span>
                   </div>
-                  <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
-                    Request sent for{' '}
-                    <span className="font-medium">{pendingOutgoingRequest.workspaceTitle}</span>. As
-                    soon as the admin clicks Accept, the workspace opens automatically.
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Request sent for {pendingOutgoingRequest.workspaceTitle}. Opens automatically once accepted.
                   </p>
                   <button
                     type="button"
@@ -1016,7 +971,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                         setBusy(false);
                       }
                     }}
-                    className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                    className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-colors"
                   >
                     Cancel request
                   </button>
@@ -1024,7 +979,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               )}
 
               {pendingOutgoingRequest && pendingOutgoingRequest.status === 'declined' && (
-                <div className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+                <div className="px-5 py-3 bg-red-50/70 dark:bg-red-950/25 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
                   <span>
                     Request for &ldquo;{pendingOutgoingRequest.workspaceTitle}&rdquo; was declined.
                   </span>
@@ -1038,13 +993,13 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleSendCodeRequest} className="space-y-3">
-                <div className="space-y-1.5">
+              <form onSubmit={handleSendCodeRequest}>
+                <div className="p-5 space-y-2">
                   <label
                     htmlFor="collab-join-code-input"
                     className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
                   >
-                    Collaboration Code
+                    Invite code
                   </label>
                   <input
                     id="collab-join-code-input"
@@ -1053,28 +1008,38 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                     value={joinInput}
                     onChange={(e) => setJoinInput(formatCodeTypingInput(e.target.value))}
                     placeholder="K7M-9P2"
-                    className="w-full px-4 py-3 text-center text-lg font-mono font-semibold tracking-[0.22em] bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-300 dark:placeholder:text-zinc-700 focus:outline-none focus:border-zinc-950 dark:focus:border-white"
+                    className="w-full h-11 px-4 text-center text-base font-mono font-semibold tracking-[0.22em] bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-300 dark:placeholder:text-zinc-700 focus:outline-none focus:border-zinc-950 dark:focus:border-white/30"
                   />
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center">
-                    Paste or type the 6-character code shared by the project admin.
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Enter the 6-character code or invite link shared by the project owner.
                   </p>
                 </div>
-                <button
-                  type="submit"
-                  disabled={busy || !isCodeInputReady}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{busy ? 'Sending Request...' : 'Send Invite Request'}</span>
-                </button>
+
+                <div className="px-5 py-3 border-t border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-8 px-3.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy || !isCodeInputReady}
+                    className="h-8 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-35 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{busy ? 'Sending...' : 'Send Request'}</span>
+                  </button>
+                </div>
               </form>
 
               {collabRefs.length > 0 && (
-                <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-2">
-                  <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Your Shared Projects ({collabRefs.length})
+                <div className="py-3">
+                  <div className="px-5 pb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    Recent rooms ({collabRefs.length})
                   </div>
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05] max-h-44 overflow-y-auto">
                     {collabRefs.map((ref) => {
                       const isCurrent = collabWorkspace?.id === ref.workspaceId;
                       return (
@@ -1096,21 +1061,17 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                               setBusy(false);
                             }
                           }}
-                          className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                            isCurrent
-                              ? 'border-zinc-950 dark:border-white bg-zinc-50 dark:bg-zinc-800/60'
-                              : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700'
-                          }`}
+                          className="w-full px-5 py-2.5 text-left hover:bg-zinc-50 dark:hover:bg-white/[0.03] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
                               {ref.title}
                             </div>
                             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                              Admin: {ref.ownerName} · {formatRoleLabel(ref.role)}
+                              {ref.ownerName} · {formatRoleLabel(ref.role)}
                             </div>
                           </div>
-                          <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 shrink-0">
+                          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
                             {isCurrent ? 'Active' : 'Open'}
                           </span>
                         </button>

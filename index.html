@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Draftline — Website Templates, Live Code Workbench & Custom Builds</title>
+    <title>LostAtom — Website Templates, Live Code Workbench & Custom Builds</title>
     <meta
       name="description"
       content="Explore handcrafted website projects, modify HTML, CSS, and JavaScript live in your browser, download personal-use builds, or commission custom modifications."
     />
-    <meta property="og:title" content="Draftline — Website Templates, Live Code Workbench & Custom Builds" />
+    <meta property="og:title" content="LostAtom — Website Templates, Live Code Workbench & Custom Builds" />
     <meta
       property="og:description"
       content="Explore handcrafted website projects, modify HTML, CSS, and JavaScript live in your browser, download personal-use builds, or commission custom modifications."
@@ -18,22 +18,25 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Orbitron:wght@700;800&display=swap"
       rel="stylesheet"
     />
     <script>
       (function () {
         try {
           var saved = localStorage.getItem('draftline-theme');
-          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          if (saved === 'dark' || (!saved && prefersDark)) {
+          if (saved !== 'light') {
             document.documentElement.classList.add('dark');
+          }
+          var surface = localStorage.getItem('lostatom-dark-surface');
+          if (surface === 'black') {
+            document.documentElement.dataset.darkSurface = 'black';
           }
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-100 antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:bg-blue-500/25 dark:selection:text-blue-300">
+  <body class="bg-[#F8FAFC] text-slate-950 dark:bg-[#020307] dark:text-slate-100 antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:bg-blue-500/25 dark:selection:text-blue-300">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

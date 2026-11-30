@@ -34,6 +34,16 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
         category: 'Search & Code Editor',
         items: [
           {
+            label: 'Undo change',
+            description: 'Step backward through edits in the active file',
+            keys: [modKey, 'Z'],
+          },
+          {
+            label: 'Redo change',
+            description: 'Re-apply an undone edit in the active file',
+            keys: [modKey, 'Shift', 'Z'],
+          },
+          {
             label: 'Find in current file',
             description: 'Highlight and step through matches in the open file',
             keys: [modKey, 'F'],

@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
-  Code2,
   FileCode2,
   Plus,
   RotateCcw,
@@ -400,14 +399,14 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-zinc-950/65 backdrop-blur-xs"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Instant Code Swap"
+      aria-label="Quick Code Swap"
     >
       <div
-        className="animate-ui-pop w-full max-w-4xl max-h-[90vh] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="animate-ui-pop w-full max-w-3xl max-h-[88vh] bg-white dark:bg-[#111216] border border-zinc-200/90 dark:border-zinc-800/90 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && acceptedItems.length > 0 && !isReadOnly) {
@@ -416,53 +415,42 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
           }
         }}
       >
-        {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-3 bg-white dark:bg-zinc-950">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-900 flex items-center justify-center shrink-0">
-              <Code2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="font-display text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 truncate">
-                Quick Code Swap
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                Paste old and replacement blocks to swap across files in one step.
-              </p>
-            </div>
-          </div>
+        {/* Clean Header */}
+        <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
+          <h2 className="font-display text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+            Quick Code Swap
+          </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Quick Code Swap"
-            className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors cursor-pointer shrink-0"
+            className="-mr-1.5 p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Unified Controls Toolbar */}
-        <div className="px-5 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2.5">
-          {/* Scope Segmented Switch */}
-          <div className="inline-flex items-center p-0.5 bg-zinc-200/65 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-lg">
+        {/* Single-Line Controls Toolbar */}
+        <div className="px-5 pb-3 border-b border-zinc-200/80 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-[#0A0B0E] border border-zinc-200/80 dark:border-white/[0.07] rounded-lg">
             <button
               type="button"
               onClick={() => setScope('project')}
-              className={`h-7 px-2.5 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
+              className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 scope === 'project'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
+                  ? 'bg-white dark:bg-white/[0.09] text-zinc-950 dark:text-white shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
-              All Project Files
+              All Files
             </button>
             <button
               type="button"
               disabled={!activeFilePath}
               onClick={() => setScope('file')}
-              className={`h-7 px-2.5 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+              className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
                 scope === 'file'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
+                  ? 'bg-white dark:bg-white/[0.09] text-zinc-950 dark:text-white shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
@@ -470,17 +458,16 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
             </button>
           </div>
 
-          {/* Matching Options & Add Pair */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSmartWhitespace((v) => !v)}
               aria-pressed={smartWhitespace}
-              title="Ignore indentation & spacing differences and auto-align replacement indentation"
-              className={`h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              title="Ignore indentation differences and auto-align replacement indentation"
+              className={`h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                 smartWhitespace
-                  ? 'bg-blue-50/85 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200/90 dark:border-blue-800/80'
-                  : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60'
+                  ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-white/[0.12] dark:text-white dark:border-white/[0.16]'
+                  : 'bg-transparent text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-white/[0.08] hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
               }`}
             >
               {smartWhitespace && <Check className="w-3 h-3" />}
@@ -492,32 +479,40 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
               onClick={() => setCaseSensitive((v) => !v)}
               aria-pressed={caseSensitive}
               title="Toggle exact uppercase/lowercase matching"
-              className={`h-8 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                 caseSensitive
-                  ? 'bg-blue-50/85 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200/90 dark:border-blue-800/80'
-                  : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60'
+                  ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-white/[0.12] dark:text-white dark:border-white/[0.16]'
+                  : 'bg-transparent text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-white/[0.08] hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
               }`}
             >
               <span className="font-mono text-[11px] font-semibold">Aa</span>
               <span>Match case</span>
             </button>
 
-            <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5 hidden sm:block" />
+            {(isMultiPair || hasAnyText) && (
+              <button
+                type="button"
+                onClick={handleClearAllPairs}
+                className="h-7 px-2.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Reset
+              </button>
+            )}
 
             <button
               type="button"
               onClick={handleAddPair}
               disabled={isReadOnly}
-              className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all duration-150 active:scale-[0.98] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="h-7 inline-flex items-center gap-1 px-2.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <Plus className="w-3.5 h-3.5 text-zinc-400" />
               <span>Add Pair</span>
             </button>
           </div>
         </div>
 
-        {/* Scrollable Swap Pair Cards */}
-        <div className="flex-1 min-h-0 overflow-y-auto bg-zinc-50/50 dark:bg-zinc-950 px-5 py-4 space-y-3">
+        {/* Scrollable Flat Dual-Pane Pairs */}
+        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-200/80 dark:divide-white/[0.08]">
           {pairResults.map(({ pair, pairIndex, matches: pairMatches, fileCount }) => {
             const findLineCount = pair.findCode
               ? pair.findCode.replace(/\r\n/g, '\n').split('\n').length
@@ -532,112 +527,104 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                 .find((l) => l.length > 0) || '';
 
             return (
-              <div
-                key={pair.id}
-                className="rounded-xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-950 overflow-hidden shadow-2xs transition-colors"
-              >
-                {/* Clean Unified Card Header */}
-                <div className="h-9 px-3.5 bg-zinc-50/75 dark:bg-zinc-900/50 border-b border-zinc-200/75 dark:border-zinc-800/80 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      isMultiPair &&
-                      updatePair(pair.id, (p) => ({ ...p, collapsed: !p.collapsed }))
-                    }
-                    className={`flex items-center gap-2 min-w-0 flex-1 text-left ${
-                      isMultiPair ? 'cursor-pointer' : 'cursor-default'
-                    }`}
-                  >
-                    <span className="font-mono text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 tabular-nums shrink-0">
-                      #{pairIndex + 1}
-                    </span>
-                    <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                    {!pair.findCode.trim() ? (
-                      <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
-                        Waiting for code
-                      </span>
-                    ) : pairMatches.length === 0 ? (
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-                        No match found
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                        {pairMatches.length} {pairMatches.length === 1 ? 'match' : 'matches'} in{' '}
-                        {fileCount} {fileCount === 1 ? 'file' : 'files'}
-                      </span>
-                    )}
-                    {pair.collapsed && firstPreviewLine && (
-                      <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 truncate hidden sm:inline">
-                        — {firstPreviewLine}
-                      </span>
-                    )}
-                  </button>
-
-                  <div className="flex items-center gap-1 shrink-0">
+              <div key={pair.id} className="bg-white dark:bg-[#111216]">
+                {isMultiPair && (
+                  <div className="h-8 px-5 bg-zinc-50/70 dark:bg-[#0A0B0E]/70 border-b border-zinc-200/60 dark:border-white/[0.06] flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => handleFlipPair(pair.id)}
-                      disabled={!pair.findCode && !pair.replaceCode}
-                      title="Flip Find & Replace"
-                      className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors disabled:opacity-30 cursor-pointer"
+                      onClick={() =>
+                        updatePair(pair.id, (p) => ({ ...p, collapsed: !p.collapsed }))
+                      }
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <ArrowLeftRight className="w-3 h-3" />
-                      <span className="hidden sm:inline">Flip</span>
+                      <span className="font-mono text-[11px] font-medium text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
+                        #{pairIndex + 1}
+                      </span>
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums truncate">
+                        {!pair.findCode.trim()
+                          ? 'Empty'
+                          : pairMatches.length === 0
+                            ? 'No matches'
+                            : `${pairMatches.length} ${pairMatches.length === 1 ? 'match' : 'matches'} · ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`}
+                      </span>
+                      {pair.collapsed && firstPreviewLine && (
+                        <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 truncate hidden sm:inline">
+                          — {firstPreviewLine}
+                        </span>
+                      )}
                     </button>
-                    {isMultiPair && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updatePair(pair.id, (p) => ({ ...p, collapsed: !p.collapsed }))
-                          }
-                          title={pair.collapsed ? 'Expand pair' : 'Collapse pair'}
-                          className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer"
-                        >
-                          {pair.collapsed ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePair(pair.id)}
-                          title={`Remove pair #${pairIndex + 1}`}
-                          aria-label={`Remove pair #${pairIndex + 1}`}
-                          className="p-1 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
 
-                {/* Split Dual-Pane Editor Surface (No Double-Nested Borders) */}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleFlipPair(pair.id)}
+                        disabled={!pair.findCode && !pair.replaceCode}
+                        title="Swap Find & Replace"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] rounded transition-colors disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                        <span className="hidden sm:inline">Swap</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updatePair(pair.id, (p) => ({ ...p, collapsed: !p.collapsed }))
+                        }
+                        title={pair.collapsed ? 'Expand pair' : 'Collapse pair'}
+                        className="p-1 text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
+                      >
+                        {pair.collapsed ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePair(pair.id)}
+                        title={`Remove pair #${pairIndex + 1}`}
+                        aria-label={`Remove pair #${pairIndex + 1}`}
+                        className="p-1 text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {!pair.collapsed && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-zinc-200/80 dark:divide-zinc-800/80">
-                    {/* Find Column */}
-                    <div className="flex flex-col focus-within:bg-blue-50/15 dark:focus-within:bg-blue-950/10 transition-colors">
-                      <div className="px-3.5 py-2 border-b border-zinc-100 dark:border-zinc-800/70 flex items-center justify-between gap-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-zinc-200/80 dark:divide-white/[0.08]">
+                    {/* Find Pane */}
+                    <div className="flex flex-col focus-within:bg-zinc-50/50 dark:focus-within:bg-white/[0.015] transition-colors">
+                      <div className="px-5 py-2 border-b border-zinc-100 dark:border-white/[0.05] flex items-center justify-between gap-2">
                         <label
                           htmlFor={`code-swap-find-${pair.id}`}
-                          className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-2"
+                          className="text-xs font-medium text-zinc-600 dark:text-zinc-300 flex items-center gap-2"
                         >
                           <span>Find</span>
                           {findLineCount > 0 && (
-                            <span className="font-mono font-normal normal-case tracking-normal text-zinc-400 tabular-nums">
+                            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
                               {findLineCount}L
                             </span>
                           )}
                         </label>
                         <div className="flex items-center gap-1">
+                          {!isMultiPair && (
+                            <button
+                              type="button"
+                              onClick={() => handleFlipPair(pair.id)}
+                              disabled={!pair.findCode && !pair.replaceCode}
+                              title="Swap Find & Replace"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                              <span>Swap</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handlePasteClipboard(pair.id, 'find')}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                           >
                             <ClipboardPaste className="w-3 h-3" />
                             <span>Paste</span>
@@ -649,7 +636,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                                 clearPairDeselections(pair.id);
                                 updatePair(pair.id, (p) => ({ ...p, findCode: '' }));
                               }}
-                              className="px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                             >
                               Clear
                             </button>
@@ -668,23 +655,23 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                           updatePair(pair.id, (p) => ({ ...p, findCode: val }));
                         }}
                         spellCheck={false}
-                        placeholder="Paste code block to find…"
+                        placeholder="Paste code to find..."
                         className={`w-full ${
-                          isMultiPair ? 'h-28' : 'h-44'
-                        } px-3.5 py-2.5 text-xs leading-relaxed font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none resize-none`}
+                          isMultiPair ? 'h-28' : 'h-40'
+                        } px-5 py-3 text-xs leading-relaxed font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none resize-none`}
                       />
                     </div>
 
-                    {/* Replace Column */}
-                    <div className="flex flex-col focus-within:bg-blue-50/15 dark:focus-within:bg-blue-950/10 transition-colors">
-                      <div className="px-3.5 py-2 border-b border-zinc-100 dark:border-zinc-800/70 flex items-center justify-between gap-2">
+                    {/* Replace Pane */}
+                    <div className="flex flex-col focus-within:bg-zinc-50/50 dark:focus-within:bg-white/[0.015] transition-colors">
+                      <div className="px-5 py-2 border-b border-zinc-100 dark:border-white/[0.05] flex items-center justify-between gap-2">
                         <label
                           htmlFor={`code-swap-replace-${pair.id}`}
-                          className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-2"
+                          className="text-xs font-medium text-zinc-600 dark:text-zinc-300 flex items-center gap-2"
                         >
                           <span>Replace with</span>
                           {replaceLineCount > 0 && (
-                            <span className="font-mono font-normal normal-case tracking-normal text-zinc-400 tabular-nums">
+                            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
                               {replaceLineCount}L
                             </span>
                           )}
@@ -693,7 +680,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                           <button
                             type="button"
                             onClick={() => void handlePasteClipboard(pair.id, 'replace')}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                           >
                             <ClipboardPaste className="w-3 h-3" />
                             <span>Paste</span>
@@ -704,7 +691,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                               onClick={() =>
                                 updatePair(pair.id, (p) => ({ ...p, replaceCode: '' }))
                               }
-                              className="px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                              className="px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                             >
                               Clear
                             </button>
@@ -723,10 +710,10 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                         }}
                         disabled={isReadOnly}
                         spellCheck={false}
-                        placeholder="Paste replacement code…"
+                        placeholder="Paste replacement code..."
                         className={`w-full ${
-                          isMultiPair ? 'h-28' : 'h-44'
-                        } px-3.5 py-2.5 text-xs leading-relaxed font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none resize-none disabled:opacity-60`}
+                          isMultiPair ? 'h-28' : 'h-40'
+                        } px-5 py-3 text-xs leading-relaxed font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none resize-none disabled:opacity-60`}
                       />
                     </div>
                   </div>
@@ -734,50 +721,28 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
               </div>
             );
           })}
-
-          {/* Add Pair / Reset Row */}
-          <div className="flex items-center gap-2.5 pt-0.5">
-            <button
-              type="button"
-              onClick={handleAddPair}
-              disabled={isReadOnly}
-              className="flex-1 h-9 inline-flex items-center justify-center gap-2 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 bg-white/80 dark:bg-zinc-900/40 hover:bg-white dark:hover:bg-zinc-900 hover:text-zinc-950 dark:hover:text-zinc-100 border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-600 rounded-xl transition-all duration-150 active:scale-[0.99] disabled:opacity-40 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>Add Find &amp; Replace Pair</span>
-            </button>
-            {(isMultiPair || hasAnyText) && (
-              <button
-                type="button"
-                onClick={handleClearAllPairs}
-                className="h-9 px-3.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-xl transition-colors cursor-pointer shrink-0"
-              >
-                Reset
-              </button>
-            )}
-          </div>
         </div>
 
-        {/* Pinned Live Match Detection Drawer (Always Visible Above Footer) */}
-        <div className="border-t border-zinc-200/80 dark:border-zinc-800/80 bg-white dark:bg-zinc-950">
-          <div className="px-5 py-2.5 bg-zinc-50/70 dark:bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200 min-w-0">
-              <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+        {/* Live Match Summary & Optional Preview Drawer */}
+        <div className="border-t border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/50 dark:bg-[#0A0B0E]/60">
+          <div className="px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300 min-w-0">
+              <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
               {!hasAnyFindCode ? (
-                <span className="text-zinc-500 dark:text-zinc-400 font-normal truncate">
-                  Matches appear automatically as soon as you paste code above.
+                <span className="text-zinc-400 dark:text-zinc-500 truncate">
+                  Paste code above to preview matches.
                 </span>
               ) : allMatchItems.length === 0 ? (
-                <span className="text-amber-700 dark:text-amber-400 truncate">
-                  No matching code blocks found{scope === 'file' ? ' in this file' : ''}.
+                <span className="text-zinc-600 dark:text-zinc-300 truncate">
+                  No matches found{scope === 'file' ? ' in this file' : ''}.
                 </span>
               ) : (
-                <span className="tabular-nums truncate">
-                  {allMatchItems.length} {allMatchItems.length === 1 ? 'match' : 'matches'} across{' '}
+                <span className="font-medium text-zinc-900 dark:text-zinc-100 tabular-nums truncate">
+                  {allMatchItems.length} {allMatchItems.length === 1 ? 'match' : 'matches'} in{' '}
                   {uniqueMatchedFilesCount}{' '}
                   {uniqueMatchedFilesCount === 1 ? 'file' : 'files'}
                   {isMultiPair && swapCountLabel > 0
-                    ? ` · ${swapCountLabel} ${swapCountLabel === 1 ? 'pair' : 'pairs'} active`
+                    ? ` · ${swapCountLabel} ${swapCountLabel === 1 ? 'pair' : 'pairs'}`
                     : ''}
                 </span>
               )}
@@ -790,7 +755,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setScope('project')}
-                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline-offset-2 hover:underline cursor-pointer"
                     >
                       Search all files
                     </button>
@@ -799,7 +764,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSmartWhitespace(true)}
-                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline-offset-2 hover:underline cursor-pointer"
                     >
                       Enable Smart indent
                     </button>
@@ -808,7 +773,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setCaseSensitive(false)}
-                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline-offset-2 hover:underline cursor-pointer"
                     >
                       Ignore case
                     </button>
@@ -820,7 +785,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                 <button
                   type="button"
                   onClick={handleToggleAllMatches}
-                  className="text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
+                  className="text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
                 >
                   {allSelected ? 'Deselect all' : 'Select all'}
                 </button>
@@ -830,7 +795,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setMatchesExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
                 >
                   <span>{matchesExpanded ? 'Hide' : 'Preview'}</span>
                   {matchesExpanded ? (
@@ -844,7 +809,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
           </div>
 
           {allMatchItems.length > 0 && matchesExpanded && (
-            <div className="max-h-40 overflow-y-auto border-t border-zinc-200/70 dark:border-zinc-800/80 divide-y divide-zinc-100 dark:divide-zinc-800/80">
+            <div className="max-h-40 overflow-y-auto border-t border-zinc-200/70 dark:border-white/[0.06] divide-y divide-zinc-100 dark:divide-white/[0.05] bg-white dark:bg-[#111216]">
               {allMatchItems.map((item) => {
                 const { match: m } = item;
                 const checked = !deselectedIds[item.key];
@@ -861,8 +826,8 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                 return (
                   <div
                     key={item.key}
-                    className={`px-5 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-900/50 text-xs space-y-1 ${
-                      isOverlapped ? 'opacity-60' : ''
+                    className={`px-5 py-2 hover:bg-zinc-50 dark:hover:bg-white/[0.03] text-xs space-y-1 ${
+                      isOverlapped ? 'opacity-50' : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
@@ -876,34 +841,34 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                               [item.key]: !prev[item.key],
                             }))
                           }
-                          className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                          className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-white cursor-pointer shrink-0"
                         />
                         {isMultiPair && (
-                          <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 shrink-0 tabular-nums">
+                          <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.08] text-zinc-700 dark:text-zinc-300 shrink-0 tabular-nums">
                             #{item.pairIndex + 1}
                           </span>
                         )}
-                        <FileCode2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <FileCode2 className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
                         <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
                           {m.filePath}
                         </span>
-                        <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
+                        <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
                           L{m.startLine}
                           {m.endLine > m.startLine ? `–${m.endLine}` : ''}
                         </span>
                         {m.matchMode === 'smart-indent' && (
-                          <span className="text-[11px] text-blue-600 dark:text-blue-400 shrink-0">
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
                             · auto-indent
                           </span>
                         )}
                         {m.matchMode === 'fuzzy' && (
-                          <span className="text-[11px] text-amber-700 dark:text-amber-400 shrink-0">
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
                             · partial
                           </span>
                         )}
                         {isOverlapped && (
-                          <span className="text-[11px] text-amber-700 dark:text-amber-400 shrink-0">
-                            · overlaps earlier swap
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                            · overlaps earlier
                           </span>
                         )}
                       </label>
@@ -913,12 +878,12 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                           onJumpToMatch(m.filePath, m.startLine, m.start, m.end);
                           onClose();
                         }}
-                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100 shrink-0 cursor-pointer"
+                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:hover:text-white shrink-0 cursor-pointer"
                       >
                         View
                       </button>
                     </div>
-                    <pre className="ml-5.5 px-2.5 py-1 rounded-md bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200/60 dark:border-zinc-800/80 text-[11px] leading-snug font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre">
+                    <pre className="ml-5.5 px-2.5 py-1 rounded-md bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] leading-snug font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre">
                       {compactPreview}
                     </pre>
                   </div>
@@ -928,21 +893,21 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-5 py-3 border-t border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 flex flex-wrap items-center justify-between gap-3">
+        {/* Monochrome Footer */}
+        <div className="px-5 py-3 border-t border-zinc-200/80 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             {lastUndo && !isReadOnly ? (
               <button
                 type="button"
                 onClick={handleUndoSwap}
-                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-white/[0.06] hover:bg-zinc-200 dark:hover:bg-white/[0.1] rounded-lg transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Undo Last Swap</span>
               </button>
             ) : (
               <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                Press <kbd className="font-mono text-zinc-500 dark:text-zinc-400">Ctrl/⌘ + Enter</kbd> to apply
+                <kbd className="font-mono text-zinc-500 dark:text-zinc-400">Ctrl/⌘ + Enter</kbd> to apply
               </span>
             )}
           </div>
@@ -951,7 +916,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="h-8 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+              className="h-8 px-3.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
             >
               Close
             </button>
@@ -959,7 +924,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
               type="button"
               disabled={isReadOnly || acceptedItems.length === 0}
               onClick={handleApplySwap}
-              className="h-8 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-40 rounded-lg shadow-xs transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              className="h-8 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-35 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             >
               <span>
                 {swapCountLabel > 1

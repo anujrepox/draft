@@ -14,7 +14,42 @@ export async function fetchGitHubAuthUrl(): Promise<{ url?: string; error?: stri
   if (!res.ok) {
     return { error: data.error || 'GitHub OAuth is not configured.', callbackUrl: data.callbackUrl };
   }
-  return { url: data.url };
+  return { url: data.url, callbackUrl: data.callbackUrl };
+}
+
+export async function completeGitHubOAuth(handoff: string): Promise<void> {
+  const res = await fetch('/api/github/complete', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Draftline',
+    },
+    body: JSON.stringify({ handoff }),
+  });
+  if (!res.ok) {
+    throw new Error('Unable to complete GitHub session.');
+  }
+}
+
+export async function connectGitHubWithToken(accessToken: string): Promise<{
+  connected: boolean;
+  user: GitHubStatus['user'];
+}> {
+  const res = await fetch('/api/github/token', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Draftline',
+    },
+    body: JSON.stringify({ accessToken }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to connect GitHub with that token.');
+  }
+  return data;
 }
 
 export async function disconnectGitHub(): Promise<void> {

@@ -34,6 +34,8 @@ export interface ProjectItem {
   downloadsCount?: number;
   isStarterTemplate?: boolean;
   isSyncedToCloud?: boolean;
+  files?: WorkspaceFile[];
+  entryPath?: string;
 }
 
 export interface PurchaseRecord {
@@ -296,3 +298,32 @@ export interface TodoItem {
   source: 'local' | 'personal' | 'workspace';
 }
 
+export type CommunityTopic = 'Showcase' | 'Snippet' | 'Question' | 'Feedback';
+
+export interface CommunityPostRecord {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  topic: CommunityTopic;
+  title: string;
+  body: string;
+  projectId: string;
+  projectTitle: string;
+  codeSnippet: string;
+  likesCount: number;
+  repliesCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CommunityReplyRecord {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  body: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}

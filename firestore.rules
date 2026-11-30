@@ -62,7 +62,7 @@ service cloud.firestore {
         && data.category is string && data.category in ['Landing Page', 'Portfolio', 'Dashboard', 'Storefront', 'Editorial']
         && data.priceCents is number && data.priceCents >= 0 && data.priceCents <= 100000
         && data.stackLabel is string && data.stackLabel.size() >= 2 && data.stackLabel.size() <= 60
-        && data.coverImage is string && data.coverImage.size() <= 300
+        && data.coverImage is string && data.coverImage.size() <= 250000
         && data.htmlCode is string && data.htmlCode.size() >= 1 && data.htmlCode.size() <= 200000
         && data.cssCode is string && data.cssCode.size() <= 100000
         && data.jsCode is string && data.jsCode.size() <= 100000
@@ -359,6 +359,59 @@ service cloud.firestore {
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
         && data.updatedByUid is string && isValidId(data.updatedByUid)
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation helper: CommunityPost
+    function isValidCommunityPost(data) {
+      return data.keys().hasAll([
+          'authorId', 'authorName', 'authorPhoto', 'topic', 'title',
+          'body', 'projectId', 'projectTitle', 'codeSnippet',
+          'likesCount', 'repliesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'authorName', 'authorPhoto', 'topic', 'title',
+          'body', 'projectId', 'projectTitle', 'codeSnippet',
+          'likesCount', 'repliesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.authorPhoto is string && data.authorPhoto.size() <= 500
+        && data.topic is string && data.topic in ['Showcase', 'Snippet', 'Question', 'Feedback']
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 10 && data.body.size() <= 3000
+        && data.projectId is string && isValidId(data.projectId)
+        && data.projectTitle is string && data.projectTitle.size() <= 100
+        && data.codeSnippet is string && data.codeSnippet.size() <= 20000
+        && data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 10000000
+        && data.repliesCount is number && data.repliesCount >= 0 && data.repliesCount <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation helper: CommunityLike
+    function isValidCommunityLike(data) {
+      return data.keys().hasAll(['postId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'userId', 'createdAt'])
+        && data.postId is string && isValidId(data.postId)
+        && data.userId is string && isValidId(data.userId)
+        && data.createdAt is timestamp;
+    }
+
+    // Validation helper: CommunityReply
+    function isValidCommunityReply(data) {
+      return data.keys().hasAll([
+          'postId', 'authorId', 'authorName', 'authorPhoto', 'body', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'postId', 'authorId', 'authorName', 'authorPhoto', 'body', 'createdAt', 'updatedAt'
+        ])
+        && data.postId is string && isValidId(data.postId)
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.authorPhoto is string && data.authorPhoto.size() <= 500
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1500
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -996,6 +1049,133 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(inquiryId);
+    }
+
+    // Public Community Posts, Snippets & Discussions (no PII)
+    match /communityPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if true;
+      allow create: if isVerified()
+        && isValidId(postId)
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().repliesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(postId)
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            incoming().updatedAt == request.time
+            && (
+              isAdmin() ||
+              (
+                existing().authorId == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'topic', 'title', 'body', 'projectId', 'projectTitle', 'codeSnippet', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
+            && (
+              (
+                incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/communityLikes/$(postId))
+                && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/communityLikes/$(postId))
+              ) ||
+              (
+                existing().likesCount >= 1
+                && incoming().likesCount == existing().likesCount - 1
+                && exists(/databases/$(database)/documents/users/$(request.auth.uid)/communityLikes/$(postId))
+                && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/communityLikes/$(postId))
+              )
+            )
+          ) ||
+          (
+            incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['repliesCount'])
+            && (
+              incoming().repliesCount == existing().repliesCount + 1 ||
+              (existing().repliesCount >= 1 && incoming().repliesCount == existing().repliesCount - 1)
+            )
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(postId)
+        && (isAdmin() || existing().authorId == request.auth.uid);
+
+      // Replies under a community post (Master Gate + no PII)
+      match /replies/{replyId} {
+        allow get: if isValidId(postId) && isValidId(replyId);
+        allow list: if true;
+        allow create: if isVerified()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && isValidCommunityReply(incoming())
+          && incoming().postId == postId
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/communityPosts/$(postId));
+        allow update: if isVerified()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && isValidCommunityReply(incoming())
+          && incoming().postId == existing().postId
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              existing().authorId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(postId)
+          && isValidId(replyId)
+          && (
+            isAdmin() ||
+            existing().authorId == request.auth.uid ||
+            get(/databases/$(database)/documents/communityPosts/$(postId)).data.authorId == request.auth.uid
+          );
+      }
+    }
+
+    // Per-user Community Upvote Index (atomic two-way lock with communityPosts/{postId})
+    match /users/{userId}/communityLikes/{postId} {
+      allow get: if isVerified()
+        && isValidId(userId)
+        && isValidId(postId)
+        && userId == request.auth.uid;
+      allow list: if isVerified()
+        && userId == request.auth.uid
+        && resource.data.userId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(postId)
+        && userId == request.auth.uid
+        && isValidCommunityLike(incoming())
+        && incoming().postId == postId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/communityPosts/$(postId))
+        && getAfter(/databases/$(database)/documents/communityPosts/$(postId)).data.likesCount == get(/databases/$(database)/documents/communityPosts/$(postId)).data.likesCount + 1;
+      allow update: if false;
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isValidId(postId)
+        && userId == request.auth.uid
+        && exists(/databases/$(database)/documents/communityPosts/$(postId))
+        && getAfter(/databases/$(database)/documents/communityPosts/$(postId)).data.likesCount == get(/databases/$(database)/documents/communityPosts/$(postId)).data.likesCount - 1;
     }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Code2, Download, Check, Lock } from 'lucide-react';
 import { ProjectItem } from '../types';
 import { buildPreviewSrcDoc, formatPrice } from '../utils/zipDownload';
@@ -48,6 +48,10 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   onDownloadOrBuy,
 }) => {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [project.coverImage]);
 
   const miniatureDoc = useMemo(() => {
     if (project.coverImage && !imgError) return '';

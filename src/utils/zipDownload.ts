@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { WorkspaceFile } from '../types';
+import { ProjectItem, WorkspaceFile } from '../types';
 
 export function formatPrice(priceCents: number): string {
   if (!priceCents || priceCents <= 0) return 'Free';
@@ -158,8 +158,67 @@ export function derivePrimaryCodeFromFiles(files: WorkspaceFile[]): {
   };
 }
 
+function safeDecodeUriPath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function detectProjectRootDir(
+  files: WorkspaceFile[],
+  entryPath?: string | null,
+): string {
+  const normalizedPaths = files
+    .map((f) => normalizeWorkspacePath(f.path))
+    .filter(Boolean);
+  if (normalizedPaths.length === 0) return '';
+
+  const firstSegments = new Set<string>();
+  let allInsideSubdir = true;
+  for (const p of normalizedPaths) {
+    const slashIdx = p.indexOf('/');
+    if (slashIdx === -1) {
+      allInsideSubdir = false;
+      break;
+    }
+    firstSegments.add(p.slice(0, slashIdx).toLowerCase());
+  }
+
+  if (allInsideSubdir && firstSegments.size === 1) {
+    const first = normalizedPaths[0];
+    return first.slice(0, first.indexOf('/'));
+  }
+
+  // If any HTML entry sits at workspace root, workspace root is the project root
+  const hasRootHtml = normalizedPaths.some((p) => !p.includes('/') && /\.html?$/i.test(p));
+  if (hasRootHtml) return '';
+
+  // Prefer the shallowest index.html directory (so subpage navigation like Frontend/pages/about.html stays rooted at Frontend)
+  const indexHtmlPaths = normalizedPaths
+    .filter((p) => /(?:^|\/)index\.html?$/i.test(p))
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+  if (indexHtmlPaths.length > 0 && indexHtmlPaths[0].includes('/')) {
+    return indexHtmlPaths[0].slice(0, indexHtmlPaths[0].lastIndexOf('/'));
+  }
+
+  const targetEntry = entryPath
+    ? normalizedPaths.find((p) => p.toLowerCase() === normalizeWorkspacePath(entryPath).toLowerCase())
+    : normalizedPaths.find((p) => /\.html?$/i.test(p));
+
+  if (targetEntry && targetEntry.includes('/')) {
+    const hasRootFiles = normalizedPaths.some((p) => !p.includes('/'));
+    if (!hasRootFiles) {
+      return targetEntry.slice(0, targetEntry.lastIndexOf('/'));
+    }
+  }
+
+  return '';
+}
+
 function resolveRelativeAssetPath(baseFilePath: string, refPath: string): string {
-  const cleanedRef = refPath.split('?')[0].split('#')[0].trim();
+  const cleanedRef = safeDecodeUriPath(refPath.split('?')[0].split('#')[0].trim().replace(/\\/g, '/'));
   if (!cleanedRef || /^(https?:|data:|blob:|mailto:|tel:|\/\/)/i.test(cleanedRef)) {
     return '';
   }
@@ -175,25 +234,97 @@ function resolveRelativeAssetPath(baseFilePath: string, refPath: string): string
   return baseParts.join('/');
 }
 
+export function resolveProjectFilePath(
+  files: WorkspaceFile[],
+  fromFilePath: string,
+  rawRef: string,
+  options?: {
+    projectRootDir?: string;
+    tryCodeExtensions?: boolean;
+  },
+): WorkspaceFile | undefined {
+  const cleanedRaw = safeDecodeUriPath(
+    rawRef.split('?')[0].split('#')[0].trim().replace(/\\/g, '/'),
+  );
+  if (!cleanedRaw || /^(https?:|data:|blob:|mailto:|tel:|sms:|javascript:|\/\/)/i.test(cleanedRaw)) {
+    return undefined;
+  }
+
+  const tryCodeExtensions = Boolean(options?.tryCodeExtensions);
+  const extSuffixes = tryCodeExtensions
+    ? ['', '.js', '.mjs', '.jsx', '.ts', '.tsx', '.json', '.css', '/index.js', '/index.mjs']
+    : [''];
+
+  const projectRootDir =
+    options?.projectRootDir !== undefined
+      ? normalizeWorkspacePath(options.projectRootDir)
+      : detectProjectRootDir(files, fromFilePath);
+
+  const tryExact = (candidateBase: string): WorkspaceFile | undefined => {
+    const norm = normalizeWorkspacePath(candidateBase);
+    if (!norm) return undefined;
+    for (const ext of extSuffixes) {
+      const targetLower = `${norm}${ext}`.toLowerCase();
+      const exact = files.find((f) => normalizeWorkspacePath(f.path).toLowerCase() === targetLower);
+      if (exact) return exact;
+    }
+    return undefined;
+  };
+
+  if (cleanedRaw.startsWith('/')) {
+    const rootRel = normalizeWorkspacePath(cleanedRaw);
+    if (projectRootDir && rootRel) {
+      // Check root-relative path inside the project root directory first (e.g. /css/app.css -> Frontend/css/app.css)
+      if (!rootRel.toLowerCase().startsWith(`${projectRootDir.toLowerCase()}/`)) {
+        const hitFromProjectRoot = tryExact(`${projectRootDir}/${rootRel}`);
+        if (hitFromProjectRoot) return hitFromProjectRoot;
+      }
+    }
+    const hitFromWorkspaceRoot = tryExact(rootRel);
+    if (hitFromWorkspaceRoot) return hitFromWorkspaceRoot;
+  } else {
+    // 1. Resolve relative to current importing file directory
+    const resolvedFromFile = resolveRelativeAssetPath(fromFilePath, cleanedRaw);
+    const hitFromFile = tryExact(resolvedFromFile);
+    if (hitFromFile) return hitFromFile;
+
+    // 2. Fallback relative to project root directory (handles base-root references)
+    if (projectRootDir) {
+      const strippedRel = normalizeWorkspacePath(cleanedRaw.replace(/^(\.\/)+/, ''));
+      if (strippedRel && !strippedRel.toLowerCase().startsWith(`${projectRootDir.toLowerCase()}/`)) {
+        const hitFromRoot = tryExact(`${projectRootDir}/${strippedRel}`);
+        if (hitFromRoot) return hitFromRoot;
+      }
+    }
+
+    // 3. Fallback directly from workspace root
+    const directHit = tryExact(cleanedRaw);
+    if (directHit) return directHit;
+  }
+
+  // 4. Suffix fallback for nested project trees
+  const cleanName = normalizeWorkspacePath(cleanedRaw.replace(/^(\.\/|\/)+/, '')).toLowerCase();
+  if (!cleanName) return undefined;
+
+  for (const ext of extSuffixes) {
+    const targetLower = `${cleanName}${ext}`;
+    const match = files.find((f) => {
+      const normPath = normalizeWorkspacePath(f.path).toLowerCase();
+      return normPath === targetLower || normPath.endsWith(`/${targetLower}`);
+    });
+    if (match) return match;
+  }
+
+  return undefined;
+}
+
 function findMatchingFile(
   files: WorkspaceFile[],
   baseHtmlPath: string,
   rawRef: string,
+  tryCodeExtensions = false,
 ): WorkspaceFile | undefined {
-  const resolved = resolveRelativeAssetPath(baseHtmlPath, rawRef);
-  if (!resolved) return undefined;
-  const exact = files.find((f) => f.path.toLowerCase() === resolved.toLowerCase());
-  if (exact) return exact;
-  const cleanName = rawRef
-    .split('?')[0]
-    .split('#')[0]
-    .replace(/^(\.\/|\/)+/, '')
-    .toLowerCase();
-  if (!cleanName) return undefined;
-  return files.find(
-    (f) =>
-      f.path.toLowerCase() === cleanName || f.path.toLowerCase().endsWith(`/${cleanName}`),
-  );
+  return resolveProjectFilePath(files, baseHtmlPath, rawRef, { tryCodeExtensions });
 }
 
 export function resolveHtmlTargetFromFiles(
@@ -201,10 +332,23 @@ export function resolveHtmlTargetFromFiles(
   baseHtmlPath: string,
   rawHref: string,
 ): { file?: WorkspaceFile; hash: string } {
-  const hashIdx = rawHref.indexOf('#');
-  const hash = hashIdx >= 0 ? rawHref.slice(hashIdx) : '';
-  const withoutHash = hashIdx >= 0 ? rawHref.slice(0, hashIdx) : rawHref;
-  const cleaned = withoutHash.split('?')[0].trim();
+  let normalizedRaw = rawHref.trim().replace(/\\/g, '/');
+  const localOriginMatch = normalizedRaw.match(
+    /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|preview\.local)(?::\d+)?(\/.*)?$/i,
+  );
+  if (localOriginMatch) {
+    normalizedRaw = localOriginMatch[1] || '/';
+  }
+
+  const hashIdx = normalizedRaw.indexOf('#');
+  const hash = hashIdx >= 0 ? normalizedRaw.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? normalizedRaw.slice(0, hashIdx) : normalizedRaw;
+  let cleaned = withoutHash.split('?')[0].trim();
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // keep raw cleaned path if malformed URI encoding
+  }
   const htmlFiles = files.filter((f) => !f.isBinary && /\.html?$/i.test(f.path));
 
   if (!cleaned) {
@@ -218,8 +362,15 @@ export function resolveHtmlTargetFromFiles(
     return { file: undefined, hash };
   }
 
+  const baseDir = baseHtmlPath.includes('/')
+    ? baseHtmlPath.slice(0, baseHtmlPath.lastIndexOf('/') + 1)
+    : '';
+
   const candidates: string[] = [];
   if (cleaned === '/') {
+    if (baseDir) {
+      candidates.push(`${baseDir}index.html`, `${baseDir}index.htm`);
+    }
     candidates.push('index.html', 'index.htm');
   } else {
     const resolved = resolveRelativeAssetPath(baseHtmlPath, cleaned);
@@ -246,13 +397,49 @@ export function resolveHtmlTargetFromFiles(
     if (exact) return { file: exact, hash };
   }
 
-  // Fallback for sites packaged inside a root directory (e.g. my-site/about.html)
+  // Fallback for sites packaged inside a root directory (e.g. Frontend/about.html or my-site/about.html)
   const stripped = cleaned.replace(/^(\.\/|\/)+/, '').replace(/\/+$/, '');
-  const fallbackCandidates = !stripped
-    ? ['index.html', 'index.htm']
-    : /\.html?$/i.test(stripped)
-      ? [stripped]
-      : [`${stripped}.html`, `${stripped}.htm`, `${stripped}/index.html`, `${stripped}/index.htm`];
+  const projectRootDir = detectProjectRootDir(files, baseHtmlPath);
+  const projectRootPrefix = projectRootDir ? `${projectRootDir}/` : '';
+  const fallbackCandidates: string[] = [];
+  if (!stripped) {
+    if (projectRootPrefix) {
+      fallbackCandidates.push(`${projectRootPrefix}index.html`, `${projectRootPrefix}index.htm`);
+    }
+    if (baseDir && baseDir !== projectRootPrefix) {
+      fallbackCandidates.push(`${baseDir}index.html`, `${baseDir}index.htm`);
+    }
+    fallbackCandidates.push('index.html', 'index.htm');
+  } else if (/\.html?$/i.test(stripped)) {
+    if (projectRootPrefix && !stripped.toLowerCase().startsWith(projectRootPrefix.toLowerCase())) {
+      fallbackCandidates.push(`${projectRootPrefix}${stripped}`);
+    }
+    if (baseDir) fallbackCandidates.push(`${baseDir}${stripped}`);
+    fallbackCandidates.push(stripped);
+  } else {
+    if (projectRootPrefix && !stripped.toLowerCase().startsWith(projectRootPrefix.toLowerCase())) {
+      fallbackCandidates.push(
+        `${projectRootPrefix}${stripped}.html`,
+        `${projectRootPrefix}${stripped}.htm`,
+        `${projectRootPrefix}${stripped}/index.html`,
+        `${projectRootPrefix}${stripped}/index.htm`,
+      );
+    }
+    if (baseDir) {
+      fallbackCandidates.push(
+        `${baseDir}${stripped}.html`,
+        `${baseDir}${stripped}.htm`,
+        `${baseDir}${stripped}/index.html`,
+        `${baseDir}${stripped}/index.htm`,
+      );
+    }
+    fallbackCandidates.push(
+      `${stripped}.html`,
+      `${stripped}.htm`,
+      `${stripped}/index.html`,
+      `${stripped}/index.htm`,
+    );
+  }
 
   for (const cand of fallbackCandidates) {
     const lower = cand.toLowerCase();
@@ -265,12 +452,165 @@ export function resolveHtmlTargetFromFiles(
   return { file: undefined, hash };
 }
 
+function rewriteClientNavigationCalls(jsCode: string): string {
+  if (!jsCode || !/\blocation\b/.test(jsCode)) return jsCode;
+
+  let out = '';
+  let i = 0;
+  const len = jsCode.length;
+
+  const skipQuoted = (quoteChar: string): string => {
+    let chunk = quoteChar;
+    i++;
+    while (i < len) {
+      const ch = jsCode[i];
+      chunk += ch;
+      if (ch === '\\') {
+        if (i + 1 < len) {
+          i++;
+          chunk += jsCode[i];
+        }
+        i++;
+        continue;
+      }
+      if (ch === quoteChar) {
+        i++;
+        break;
+      }
+      i++;
+    }
+    return chunk;
+  };
+
+  while (i < len) {
+    const ch = jsCode[i];
+
+    // Skip comments
+    if (ch === '/' && jsCode[i + 1] === '/') {
+      const end = jsCode.indexOf('\n', i);
+      if (end === -1) {
+        out += jsCode.slice(i);
+        break;
+      }
+      out += jsCode.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && jsCode[i + 1] === '*') {
+      const end = jsCode.indexOf('*/', i + 2);
+      if (end === -1) {
+        out += jsCode.slice(i);
+        break;
+      }
+      out += jsCode.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+
+    // Skip single / double / backtick quoted literals safely
+    if (ch === "'" || ch === '"' || ch === '`') {
+      out += skipQuoted(ch);
+      continue;
+    }
+
+    const slice = jsCode.slice(i);
+    const assignCallMatch = slice.match(
+      /^(?:(?:window|document|self)\s*\.\s*)?location\s*\.\s*(?:assign|replace)\s*\(/,
+    );
+    const prevChar = i > 0 ? jsCode[i - 1] : '';
+    const isIdentifierBoundary = !prevChar || !/[A-Za-z0-9_$]/.test(prevChar);
+
+    if (assignCallMatch && isIdentifierBoundary && prevChar !== '.') {
+      out += 'window.__draftlineNavigate(';
+      i += assignCallMatch[0].length;
+      continue;
+    }
+
+    const propAssignMatch = slice.match(
+      /^(?:(?:window|document|self)\s*\.\s*)?location(?:\s*\.\s*(?:href|pathname))?\s*=\s*(?!=)/,
+    );
+    if (propAssignMatch && isIdentifierBoundary && prevChar !== '.') {
+      const prefixLookback = jsCode.slice(Math.max(0, i - 24), i);
+      const isDeclKeyword = /\b(?:const|let|var|function|class|catch)\s+$/.test(prefixLookback);
+      if (!isDeclKeyword) {
+        i += propAssignMatch[0].length;
+        // Read RHS expression up to ';', newline, or closing '}' (respecting brackets & quotes)
+        let depthParen = 0;
+        let depthBracket = 0;
+        let depthBrace = 0;
+        let rhs = '';
+        while (i < len) {
+          const c = jsCode[i];
+          if (c === "'" || c === '"' || c === '`') {
+            rhs += skipQuoted(c);
+            continue;
+          }
+          if (c === '(') depthParen++;
+          else if (c === ')') {
+            if (depthParen === 0) break;
+            depthParen--;
+          } else if (c === '[') depthBracket++;
+          else if (c === ']') {
+            if (depthBracket === 0) break;
+            depthBracket--;
+          } else if (c === '{') depthBrace++;
+          else if (c === '}') {
+            if (depthBrace === 0) break;
+            depthBrace--;
+          } else if (
+            depthParen === 0 &&
+            depthBracket === 0 &&
+            depthBrace === 0 &&
+            (c === ';' || c === ',' || ((c === '\n' || c === '\r') && rhs.trim().length > 0))
+          ) {
+            break;
+          }
+          rhs += c;
+          i++;
+        }
+        const trimmedRhs = rhs.trim();
+        if (trimmedRhs) {
+          out += `window.__draftlineNavigate(${trimmedRhs})`;
+          continue;
+        }
+        out += propAssignMatch[0] + rhs;
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
 function inlineCssAssetUrls(
   cssContent: string,
   cssFilePath: string,
   files: WorkspaceFile[],
+  visited = new Set<string>(),
 ): string {
-  return cssContent.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, quote, rawUrl: string) => {
+  visited.add(cssFilePath.toLowerCase());
+
+  // Recursively resolve local CSS @import "..." or @import url("...") rules
+  const withImports = cssContent.replace(
+    /@import\s+(?:url\(\s*(['"]?)([^)'"]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);/gi,
+    (full, _q1, urlPath: string | undefined, _q2, strPath: string | undefined, media: string) => {
+      const ref = (urlPath || strPath || '').trim();
+      if (!ref || /^(https?:|data:|blob:|\/\/)/i.test(ref)) return full;
+      const target = findMatchingFile(files, cssFilePath, ref, true);
+      if (!target || target.isBinary || visited.has(target.path.toLowerCase())) {
+        return full;
+      }
+      const nextVisited = new Set(visited);
+      const inlinedNested = inlineCssAssetUrls(target.content, target.path, files, nextVisited);
+      const cleanMedia = (media || '').trim();
+      return cleanMedia ? `@media ${cleanMedia} {\n${inlinedNested}\n}` : inlinedNested;
+    },
+  );
+
+  return withImports.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, quote, rawUrl: string) => {
     const target = findMatchingFile(files, cssFilePath, rawUrl);
     if (!target) return full;
     if (target.dataUrl) {
@@ -283,38 +623,125 @@ function inlineCssAssetUrls(
   });
 }
 
+function resolveInlineModuleSpecifier(
+  jsFilePath: string,
+  spec: string,
+  files: WorkspaceFile[],
+  visited: Set<string>,
+): string | null {
+  if (!spec.startsWith('.') && !spec.startsWith('/')) return null;
+  const resolved = findMatchingFile(files, jsFilePath, spec, true);
+  if (!resolved || resolved.isBinary || visited.has(resolved.path)) return null;
+
+  if (/\.json$/i.test(resolved.path)) {
+    const jsonModule = `export default ${resolved.content.trim() || '{}'};`;
+    return `data:text/javascript;charset=utf-8,${encodeURIComponent(jsonModule)}`;
+  }
+
+  const nextVisited = new Set(visited);
+  nextVisited.add(resolved.path);
+  const nestedCode = rewriteClientNavigationCalls(
+    inlineRelativeModuleImports(resolved.content, resolved.path, files, nextVisited),
+  );
+  return `data:text/javascript;charset=utf-8,${encodeURIComponent(nestedCode)}`;
+}
+
 function inlineRelativeModuleImports(
   jsContent: string,
   jsFilePath: string,
   files: WorkspaceFile[],
   visited = new Set<string>(),
 ): string {
-  return jsContent.replace(
-    /(\b(?:import|export)\b[^;'"`]*?\bfrom\s*|^\s*import\s+)(['"])([^'"]+)\2/gm,
+  // Handle static `import ... from '...'`, `export ... from '...'`, and side-effect `import '...'`
+  let out = jsContent.replace(
+    /(\b(?:import|export)\b[^;'"`]*?\bfrom\s*|(?<=^|[;\n\r])\s*import\s+)(['"])([^'"]+)\2/gm,
     (full, prefix, quote, spec: string) => {
-      if (!spec.startsWith('.') && !spec.startsWith('/')) return full;
-      const resolved = findMatchingFile(files, jsFilePath, spec);
-      if (!resolved || resolved.isBinary || visited.has(resolved.path)) return full;
-      const nextVisited = new Set(visited);
-      nextVisited.add(resolved.path);
-      const nestedCode = inlineRelativeModuleImports(
-        resolved.content,
-        resolved.path,
-        files,
-        nextVisited,
-      );
-      return `${prefix}${quote}data:text/javascript;charset=utf-8,${encodeURIComponent(nestedCode)}${quote}`;
+      const dataUri = resolveInlineModuleSpecifier(jsFilePath, spec, files, visited);
+      return dataUri ? `${prefix}${quote}${dataUri}${quote}` : full;
     },
   );
+
+  // Handle dynamic import('...')
+  out = out.replace(
+    /(\bimport\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g,
+    (full, open, quote, spec: string, close) => {
+      const dataUri = resolveInlineModuleSpecifier(jsFilePath, spec, files, visited);
+      return dataUri ? `${open}${quote}${dataUri}${quote}${close}` : full;
+    },
+  );
+
+  return out;
 }
 
-function createPreviewRuntimeScript(basePath: string, initialHash = ''): string {
+function buildVirtualFetchPayload(
+  files: WorkspaceFile[],
+  basePath: string,
+): Record<string, { body: string; contentType: string; isDataUrl?: boolean }> {
+  const map: Record<string, { body: string; contentType: string; isDataUrl?: boolean }> = {};
+  let totalBytes = 0;
+  const MAX_TOTAL_BYTES = 600_000;
+  const baseDir = basePath.includes('/') ? basePath.slice(0, basePath.lastIndexOf('/') + 1) : '';
+
+  for (const f of files) {
+    if (totalBytes >= MAX_TOTAL_BYTES) break;
+    const lower = f.path.toLowerCase();
+    if (f.isBinary) {
+      if (f.dataUrl && f.dataUrl.length <= 120_000) {
+        const entry = {
+          body: f.dataUrl,
+          contentType: f.mimeType || 'application/octet-stream',
+          isDataUrl: true,
+        };
+        totalBytes += f.dataUrl.length;
+        map[lower] = entry;
+        if (baseDir && lower.startsWith(baseDir.toLowerCase())) {
+          map[lower.slice(baseDir.length)] = entry;
+        }
+      }
+      continue;
+    }
+
+    if (!/\.(json|jsonc|html?|txt|csv|xml|svg|md)$/i.test(lower)) continue;
+    if (f.content.length > 150_000) continue;
+
+    const contentType = lower.endsWith('.json') || lower.endsWith('.jsonc')
+      ? 'application/json; charset=utf-8'
+      : lower.endsWith('.html') || lower.endsWith('.htm')
+        ? 'text/html; charset=utf-8'
+        : lower.endsWith('.svg')
+          ? 'image/svg+xml; charset=utf-8'
+          : lower.endsWith('.xml')
+            ? 'application/xml; charset=utf-8'
+            : lower.endsWith('.csv')
+              ? 'text/csv; charset=utf-8'
+              : 'text/plain; charset=utf-8';
+
+    const entry = { body: f.content, contentType };
+    totalBytes += f.content.length;
+    map[lower] = entry;
+    if (baseDir && lower.startsWith(baseDir.toLowerCase())) {
+      map[lower.slice(baseDir.length)] = entry;
+    }
+  }
+
+  return map;
+}
+
+function createPreviewRuntimeScript(
+  basePath: string,
+  initialHash = '',
+  virtualFetchFiles?: Record<string, { body: string; contentType: string; isDataUrl?: boolean }>,
+): string {
   const safeBasePath = JSON.stringify(basePath);
   const safeInitialHash = JSON.stringify(initialHash);
+  const safeFetchMap = JSON.stringify(virtualFetchFiles || {})
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
   return `<script data-draftline-runtime="true">
 (function() {
   var BASE_PATH = ${safeBasePath};
   var INITIAL_HASH = ${safeInitialHash};
+  var VIRTUAL_FILES = ${safeFetchMap};
 
   if (!window.process) {
     window.process = { env: { NODE_ENV: 'development' } };
@@ -387,6 +814,92 @@ function createPreviewRuntimeScript(basePath: string, initialHash = ''): string 
     try { Object.defineProperty(window, 'sessionStorage', { value: createMemoryStorage(), configurable: true }); } catch (__) {}
   }
 
+  // Guard document.cookie and indexedDB in opaque sandboxed srcdoc iframes
+  try { void document.cookie; } catch (_) {
+    try {
+      var memCookieStore = {};
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: function() {
+          return Object.keys(memCookieStore).map(function(k) { return k + '=' + memCookieStore[k]; }).join('; ');
+        },
+        set: function(val) {
+          var pair = String(val || '').split(';')[0];
+          var eq = pair.indexOf('=');
+          if (eq > 0) {
+            memCookieStore[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+          }
+        }
+      });
+    } catch (__) {}
+  }
+
+  try {
+    void window.indexedDB;
+    if (window.location && window.location.protocol === 'about:' && window.indexedDB && typeof window.indexedDB.open === 'function') {
+      var idbProbe = window.indexedDB.open('__draftline_probe__');
+      if (idbProbe) {
+        idbProbe.onerror = function() {};
+        idbProbe.onsuccess = function() {
+          try { if (idbProbe.result && idbProbe.result.close) idbProbe.result.close(); } catch (__) {}
+        };
+      }
+    }
+  } catch (_) {
+    try {
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        get: function() { return undefined; }
+      });
+    } catch (__) {}
+  }
+
+  // Intercept relative workspace fetch() calls inside srcdoc previews (JSON, HTML partials, CSV, SVG)
+  if (typeof window.fetch === 'function' && VIRTUAL_FILES && Object.keys(VIRTUAL_FILES).length > 0) {
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function(input, init) {
+      try {
+        var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        if (reqUrl && !/^(https?:|data:|blob:|\\/\\/)/i.test(reqUrl)) {
+          var cleanKey = reqUrl.split('?')[0].split('#')[0].replace(/^(\\.\\/|\\/)+/, '').toLowerCase();
+          var hit = VIRTUAL_FILES[cleanKey];
+          if (!hit) {
+            var keys = Object.keys(VIRTUAL_FILES);
+            for (var ki = 0; ki < keys.length; ki++) {
+              if (keys[ki] === cleanKey || keys[ki].endsWith('/' + cleanKey)) {
+                hit = VIRTUAL_FILES[keys[ki]];
+                break;
+              }
+            }
+          }
+          if (hit) {
+            if (hit.isDataUrl) {
+              return origFetch(hit.body);
+            }
+            return Promise.resolve(new Response(hit.body, {
+              status: 200,
+              headers: { 'Content-Type': hit.contentType || 'text/plain; charset=utf-8' }
+            }));
+          }
+        }
+      } catch (_) {}
+      return origFetch(input, init);
+    };
+  }
+
+  window.__draftlineReportModuleError = function(msg) {
+    emitConsole('error', msg || 'Preview module failed to load.');
+    try {
+      var root = document.getElementById('root') || document.getElementById('app') || document.body;
+      if (root && !root.hasChildNodes()) {
+        var box = document.createElement('div');
+        box.style.cssText = 'margin:32px auto;max-width:560px;padding:18px 20px;border-radius:10px;border:1px solid #fecaca;background:#fef2f2;color:#7f1d1d;font-family:ui-sans-serif,system-ui,sans-serif;font-size:13px;line-height:1.5;';
+        box.textContent = msg || 'Unable to execute preview module script. Check Preview Console for details.';
+        root.appendChild(box);
+      }
+    } catch (_) {}
+  };
+
   var virtualPath = '/' + BASE_PATH;
   try {
     var origPush = window.history.pushState.bind(window.history);
@@ -427,30 +940,22 @@ function createPreviewRuntimeScript(basePath: string, initialHash = ''): string 
     });
   }
 
-  window.addEventListener('click', function(e) {
-    if (e.defaultPrevented) return;
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    var node = e.target;
-    if (!node || !node.closest) return;
-    var link = node.closest('a[href]');
-    if (!link || link.hasAttribute('download')) return;
+  function navigateWithinPreview(rawHref) {
+    var href = String(rawHref || '').trim();
+    if (!href || /^(mailto:|tel:|sms:|javascript:|data:|blob:)/i.test(href)) return;
 
-    var rawHref = (link.getAttribute('href') || '').trim();
-    if (!rawHref || /^(mailto:|tel:|sms:|javascript:)/i.test(rawHref)) return;
-
-    if (rawHref.charAt(0) === '#') {
-      e.preventDefault();
-      if (rawHref === '#') {
+    if (href.charAt(0) === '#') {
+      if (href === '#') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
       var oldUrl = window.location.href;
-      try { window.location.hash = rawHref; } catch (_) {}
+      try { window.location.hash = href; } catch (_) {}
       var newUrl = window.location.href;
       try {
         window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: newUrl }));
       } catch (_) {}
-      var targetId = rawHref.slice(1);
+      var targetId = href.slice(1);
       try { targetId = decodeURIComponent(targetId); } catch (_) {}
       var anchorEl = document.getElementById(targetId) || document.getElementsByName(targetId)[0];
       if (anchorEl && anchorEl.scrollIntoView) {
@@ -459,39 +964,103 @@ function createPreviewRuntimeScript(basePath: string, initialHash = ''): string 
       return;
     }
 
-    if (/^(https?:)?\\/\\//i.test(rawHref)) {
-      e.preventDefault();
+    var localOrigin = href.match(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|preview\\.local)(?::\\d+)?(\\/.*)?$/i);
+    if (localOrigin) {
+      href = localOrigin[1] || '/';
+    } else if (/^(https?:)?\\/\\//i.test(href)) {
       try {
-        window.parent.postMessage({ type: 'draftline-preview-external', href: rawHref }, '*');
+        window.parent.postMessage({ type: 'draftline-preview-external', href: href }, '*');
       } catch (_) {}
       return;
     }
 
-    e.preventDefault();
     try {
       window.parent.postMessage({
         type: 'draftline-preview-navigate',
-        href: rawHref,
+        href: href,
         basePath: BASE_PATH
       }, '*');
     } catch (_) {}
-  }, false);
+  }
+
+  window.__draftlineNavigate = navigateWithinPreview;
+
+  try {
+    var origWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
+    window.open = function(url, target, features) {
+      var str = typeof url === 'string' ? url.trim() : '';
+      if (str && !/^(https?:)?\\/\\//i.test(str)) {
+        navigateWithinPreview(str);
+        return window;
+      }
+      if (str && /^(https?:)?\\/\\//i.test(str)) {
+        navigateWithinPreview(str);
+        return null;
+      }
+      return origWindowOpen ? origWindowOpen(url, target, features) : null;
+    };
+  } catch (_) {}
+
+  window.addEventListener('click', function(e) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    var node = e.target;
+    var el = node && node.nodeType === 1 ? node : (node && node.parentElement ? node.parentElement : null);
+    if (!el || !el.closest) return;
+    var link = el.closest('a[href]');
+    if (!link || link.hasAttribute('download')) return;
+
+    var rawHref = (link.getAttribute('href') || '').trim();
+    if (/^(mailto:|tel:|sms:|javascript:|data:|blob:)/i.test(rawHref)) return;
+
+    // Prevent native iframe navigation in capture phase before any child handler calls stopPropagation()
+    e.preventDefault();
+
+    // Empty href or "#" dropdown toggles stay in place without scrolling/resetting
+    if (!rawHref || rawHref === '#' || rawHref === '#!') return;
+
+    // Defer navigation slightly so onclick/dropdown listeners finish before parent swaps srcDoc
+    window.setTimeout(function() {
+      navigateWithinPreview(rawHref);
+    }, 0);
+  }, true);
 
   window.addEventListener('submit', function(e) {
-    if (e.defaultPrevented) return;
     var form = e.target;
     if (!form || !form.getAttribute) return;
     var action = (form.getAttribute('action') || '').trim();
     if (!action || !/^(https?:)?\\/\\//i.test(action)) {
       e.preventDefault();
+      if (action && !/^javascript:/i.test(action) && action !== '#') {
+        window.setTimeout(function() {
+          navigateWithinPreview(action);
+        }, 0);
+      }
     }
-  }, false);
+  }, true);
 })();
 </${'script'}>`;
 }
 
-function injectHeadRuntime(doc: string, basePath: string, initialHash = ''): string {
-  const runtimeTag = createPreviewRuntimeScript(basePath, initialHash);
+function insertBeforeClosingTag(
+  doc: string,
+  closingTag: string,
+  snippet: string,
+  fallbackPosition: 'prepend' | 'append' = 'append',
+): string {
+  const idx = doc.toLowerCase().lastIndexOf(closingTag.toLowerCase());
+  if (idx !== -1) {
+    return `${doc.slice(0, idx)}${snippet}\n${doc.slice(idx)}`;
+  }
+  return fallbackPosition === 'prepend' ? `${snippet}\n${doc}` : `${doc}\n${snippet}`;
+}
+
+function injectHeadRuntime(
+  doc: string,
+  basePath: string,
+  initialHash = '',
+  virtualFetchFiles?: Record<string, { body: string; contentType: string; isDataUrl?: boolean }>,
+): string {
+  const runtimeTag = createPreviewRuntimeScript(basePath, initialHash, virtualFetchFiles);
   if (/<head\b[^>]*>/i.test(doc)) {
     return doc.replace(/<head\b[^>]*>/i, (headOpen) => `${headOpen}\n${runtimeTag}`);
   }
@@ -500,26 +1069,209 @@ function injectHeadRuntime(doc: string, basePath: string, initialHash = ''): str
 
 export function buildPreviewSrcDoc(htmlCode: string, cssCode: string, jsCode: string): string {
   const safeCss = cssCode || '';
-  const safeJs = (jsCode || '').replace(/<\/script>/gi, '<\\/script>');
+  const safeJs = rewriteClientNavigationCalls(jsCode || '').replace(/<\/script>/gi, '<\\/script>');
   let doc = htmlCode || '<!doctype html><html><head></head><body></body></html>';
+
+  let cssInlinedFromLink = false;
+  let jsInlinedFromScript = false;
+
+  if (safeCss.trim()) {
+    doc = doc.replace(/<link\b([^>]*)>/gi, (fullMatch, attrs: string) => {
+      if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+        return fullMatch;
+      }
+      const hrefMatch =
+        attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+        attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+      const href = (hrefMatch?.[1] || '').trim();
+      if (!href || /^(https?:|data:|blob:|\/\/)/i.test(href)) return fullMatch;
+      if (/(?:^|\/)(?:styles?|main|app|index)\.css(?:[?#]|$)/i.test(href)) {
+        cssInlinedFromLink = true;
+        return `<style>\n${safeCss}\n</style>`;
+      }
+      return fullMatch;
+    });
+  }
+
+  if (safeJs.trim()) {
+    doc = doc.replace(
+      /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+      (fullMatch, attrs: string) => {
+        const srcMatch =
+          attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i) ||
+          attrs.match(/\bsrc\s*=\s*([^\s>]+)/i);
+        const src = (srcMatch?.[1] || '').trim();
+        if (!src || /^(https?:|data:|blob:|\/\/)/i.test(src)) return fullMatch;
+        if (/(?:^|\/)(?:script|app|main|index)\.m?js(?:[?#]|$)/i.test(src)) {
+          jsInlinedFromScript = true;
+          const isModule =
+            /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
+            /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(safeJs);
+          return isModule
+            ? `<script type="module">\n${safeJs}\n</script>`
+            : `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+        }
+        return fullMatch;
+      },
+    );
+  }
 
   doc = injectHeadRuntime(doc, 'index.html');
 
-  const styleTag = `<style>\n${safeCss}\n</style>`;
-  if (/<\/head>/i.test(doc)) {
-    doc = doc.replace(/<\/head>/i, `${styleTag}\n</head>`);
-  } else {
-    doc = `${styleTag}\n${doc}`;
+  if (!cssInlinedFromLink && safeCss.trim()) {
+    const styleTag = `<style>\n${safeCss}\n</style>`;
+    doc = insertBeforeClosingTag(doc, '</head>', styleTag, 'prepend');
   }
 
-  const scriptTag = `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
-  if (/<\/body>/i.test(doc)) {
-    doc = doc.replace(/<\/body>/i, `${scriptTag}\n</body>`);
-  } else {
-    doc = `${doc}\n${scriptTag}`;
+  if (!jsInlinedFromScript && safeJs.trim()) {
+    const isModule = /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(safeJs);
+    const scriptTag = isModule
+      ? `<script type="module">\n${safeJs}\n</script>`
+      : `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+    doc = insertBeforeClosingTag(doc, '</body>', scriptTag, 'append');
   }
 
   return doc;
+}
+
+export function buildWorkbenchPreviewFiles(params: {
+  project: ProjectItem;
+  html: string;
+  css: string;
+  js: string;
+  entryPath?: string | null;
+}): WorkspaceFile[] {
+  const { project, html, css, js, entryPath } = params;
+  const baseFiles = Array.isArray(project.files)
+    ? project.files.map((f) => ({ ...f }))
+    : [];
+
+  const textFiles = baseFiles.filter((f) => !f.isBinary);
+  const projectRootDir = detectProjectRootDir(baseFiles, entryPath || project.entryPath);
+  const joinRoot = (name: string) => (projectRootDir ? `${projectRootDir}/${name}` : name);
+
+  const primaryHtmlFile =
+    textFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
+    textFiles.find((f) => f.path.toLowerCase().endsWith('/index.html')) ||
+    textFiles.find((f) => /\.html?$/i.test(f.path));
+
+  const primaryHtmlPath = primaryHtmlFile?.path || joinRoot('index.html');
+
+  const activeHtmlPath =
+    entryPath && textFiles.some((f) => f.path.toLowerCase() === entryPath.toLowerCase())
+      ? entryPath
+      : primaryHtmlPath;
+
+  const isViewingPrimaryHtml =
+    activeHtmlPath.toLowerCase() === primaryHtmlPath.toLowerCase();
+
+  const upsertTextFile = (targetPath: string, content: string) => {
+    const existing = baseFiles.find(
+      (f) => f.path.toLowerCase() === targetPath.toLowerCase(),
+    );
+    if (existing) {
+      existing.content = content;
+      existing.isBinary = false;
+    } else {
+      baseFiles.push({ path: targetPath, content, isBinary: false });
+    }
+  };
+
+  if (isViewingPrimaryHtml) {
+    upsertTextFile(primaryHtmlPath, html);
+  }
+
+  // Locate primary CSS target file or synthesize referenced stylesheet under project root
+  const linkedCssTarget =
+    (() => {
+      const linkMatches = html.matchAll(/<link\b([^>]*)>/gi);
+      for (const m of linkMatches) {
+        const attrs = m[1] || '';
+        if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+          continue;
+        }
+        const hrefMatch =
+          attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+          attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+        const href = (hrefMatch?.[1] || '').trim();
+        if (!href || /^(https?:|data:|blob:|\/\/)/i.test(href)) continue;
+        return (
+          resolveProjectFilePath(baseFiles, primaryHtmlPath, href, {
+            projectRootDir,
+            tryCodeExtensions: true,
+          })?.path || resolveRelativeAssetPath(primaryHtmlPath, href)
+        );
+      }
+      return '';
+    })();
+
+  const linkedCssExisting = linkedCssTarget
+    ? textFiles.find((f) => f.path.toLowerCase() === linkedCssTarget.toLowerCase())?.path
+    : undefined;
+
+  const primaryCssPath =
+    linkedCssExisting ||
+    textFiles.find((f) => /(^|\/)styles?\.css$/i.test(f.path))?.path ||
+    linkedCssTarget ||
+    textFiles.find((f) => /\.css$/i.test(f.path))?.path ||
+    joinRoot('styles.css');
+
+  if (css.trim() || baseFiles.some((f) => f.path.toLowerCase() === primaryCssPath.toLowerCase())) {
+    upsertTextFile(primaryCssPath, css);
+  }
+
+  // Locate primary JS target file or synthesize referenced script under project root
+  const linkedJsTarget =
+    (() => {
+      const scriptMatches = html.matchAll(/<script\b([^>]*)>/gi);
+      for (const m of scriptMatches) {
+        const attrs = m[1] || '';
+        const srcMatch =
+          attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i) ||
+          attrs.match(/\bsrc\s*=\s*([^\s>]+)/i);
+        const src = (srcMatch?.[1] || '').trim();
+        if (!src || /^(https?:|data:|blob:|\/\/)/i.test(src)) continue;
+        return (
+          resolveProjectFilePath(baseFiles, primaryHtmlPath, src, {
+            projectRootDir,
+            tryCodeExtensions: true,
+          })?.path || resolveRelativeAssetPath(primaryHtmlPath, src)
+        );
+      }
+      return '';
+    })();
+
+  const linkedJsExisting = linkedJsTarget
+    ? textFiles.find((f) => f.path.toLowerCase() === linkedJsTarget.toLowerCase())?.path
+    : undefined;
+
+  const primaryJsPath =
+    linkedJsExisting ||
+    textFiles.find((f) => /(^|\/)(script|app|main|index)\.m?js$/i.test(f.path))?.path ||
+    linkedJsTarget ||
+    textFiles.find((f) => /\.m?js$/i.test(f.path))?.path ||
+    joinRoot('script.js');
+
+  if (js.trim() || baseFiles.some((f) => f.path.toLowerCase() === primaryJsPath.toLowerCase())) {
+    upsertTextFile(primaryJsPath, js);
+  }
+
+  return baseFiles;
+}
+
+export function buildWorkbenchPreviewDoc(params: {
+  project: ProjectItem;
+  html: string;
+  css: string;
+  js: string;
+  entryPath?: string | null;
+  initialHash?: string;
+}): string {
+  const virtualFiles = buildWorkbenchPreviewFiles(params);
+  if (virtualFiles.length === 0) {
+    return buildPreviewSrcDoc(params.html, params.css, params.js);
+  }
+  return buildPreviewFromFiles(virtualFiles, params.entryPath || params.project.entryPath, params.initialHash);
 }
 
 export function buildPreviewFromFiles(
@@ -558,63 +1310,115 @@ export function buildPreviewFromFiles(
   let inlinedCssFromLink = false;
   let inlinedJsFromScript = false;
 
-  // Replace relative <link rel="stylesheet" href="..."> tags with inlined CSS + inlined CSS url(...) assets
-  doc = doc.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
-    (fullMatch, href: string) => {
-      const target = findMatchingFile(files, baseDirPath, href);
-      if (target && !target.isBinary) {
-        inlinedCssFromLink = true;
-        const resolvedCss = inlineCssAssetUrls(target.content, target.path, files);
-        return `<style>\n${resolvedCss}\n</style>`;
-      }
+  // Replace relative stylesheet <link ...> tags (any attribute order) with inlined CSS + @import + url(...) assets
+  doc = doc.replace(/<link\b([^>]*)>/gi, (fullMatch, attrs: string) => {
+    if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
       return fullMatch;
-    },
-  );
-  doc = doc.replace(
-    /<link\b[^>]*href=["']([^"']+)["'][^>]*rel=["']stylesheet["'][^>]*\/?>/gi,
-    (fullMatch, href: string) => {
-      const target = findMatchingFile(files, baseDirPath, href);
-      if (target && !target.isBinary) {
-        inlinedCssFromLink = true;
-        const resolvedCss = inlineCssAssetUrls(target.content, target.path, files);
-        return `<style>\n${resolvedCss}\n</style>`;
-      }
-      return fullMatch;
-    },
-  );
+    }
+    const hrefMatch =
+      attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+      attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+    const href = (hrefMatch?.[1] || '').trim();
+    if (!href) return fullMatch;
+    const target = findMatchingFile(files, baseDirPath, href, true);
+    if (target && !target.isBinary) {
+      inlinedCssFromLink = true;
+      const resolvedCss = inlineCssAssetUrls(target.content, target.path, files);
+      return `<style>\n${resolvedCss}\n</style>`;
+    }
+    return fullMatch;
+  });
 
-  // Also resolve asset url(...) inside existing <style> blocks
+  // Also resolve @import & asset url(...) inside existing <style> blocks
   doc = doc.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs, body) => {
     return `<style${attrs}>${inlineCssAssetUrls(body, baseDirPath, files)}</style>`;
   });
 
+  // Resolve relative asset url(...) inside inline style="..." attributes
+  doc = doc.replace(/(\bstyle=)(["'])([\s\S]*?)\2/gi, (_full, attrPrefix, quote, styleBody: string) => {
+    const resolvedStyle = styleBody.replace(
+      /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi,
+      (urlFull, innerQuote: string, rawUrl: string) => {
+        const target = findMatchingFile(files, baseDirPath, rawUrl);
+        if (!target) return urlFull;
+        const safeQ = innerQuote && innerQuote !== quote ? innerQuote : '';
+        if (target.dataUrl) {
+          return `url(${safeQ}${target.dataUrl}${safeQ})`;
+        }
+        if (/\.svg$/i.test(target.path) && target.content) {
+          return `url(${safeQ}data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${safeQ})`;
+        }
+        return urlFull;
+      },
+    );
+    return `${attrPrefix}${quote}${resolvedStyle}${quote}`;
+  });
+
+  // Rewrite inline event handler location assignments so onclick="location.href='about.html'" works inside srcdoc
+  doc = doc.replace(
+    /(\bon(?:click|dblclick|mousedown|mouseup|submit|change|keydown|keyup)\s*=\s*)(["'])([\s\S]*?)\2/gi,
+    (_full, prefix: string, quote: string, handlerBody: string) =>
+      `${prefix}${quote}${rewriteClientNavigationCalls(handlerBody)}${quote}`,
+  );
+
   // Replace relative <script src="..."></script> tags with inlined JS;
-  // Move deferred or module scripts to end of <body> so DOM elements exist before execution.
-  const bodyOpenIdx = doc.search(/<body\b/i);
+  // Also rewrite relative imports and navigation calls inside inline/inlined scripts.
+  // Only defer scripts marked defer, async, or module — preserve synchronous <head> script order.
   const deferredBodyScripts: string[] = [];
 
   doc = doc.replace(
-    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
-    (fullMatch, preAttrs: string, src: string, postAttrs: string, offset: number) => {
-      const target = findMatchingFile(files, baseDirPath, src);
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+    (fullMatch, attrs: string, inlineBody: string) => {
+      const srcMatch =
+        attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i) ||
+        attrs.match(/\bsrc\s*=\s*([^\s>]+)/i);
+      const isModule = /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs);
+      const typeMatch = attrs.match(/\btype\s*=\s*["']([^"']+)["']/i);
+      const scriptType = (typeMatch?.[1] || '').trim().toLowerCase();
+
+      if (!srcMatch) {
+        if (
+          scriptType === 'importmap' ||
+          scriptType === 'application/json' ||
+          scriptType === 'application/ld+json' ||
+          scriptType === 'text/plain'
+        ) {
+          return fullMatch;
+        }
+        if (isModule && inlineBody.trim()) {
+          const rewritten = rewriteClientNavigationCalls(
+            inlineRelativeModuleImports(inlineBody, baseDirPath, files),
+          ).replace(/<\/script>/gi, '<\\/script>');
+          return `<script type="module">\n${rewritten}\n</script>`;
+        }
+        if (inlineBody.trim() && /\blocation\b/.test(inlineBody)) {
+          const rewrittenInline = rewriteClientNavigationCalls(inlineBody).replace(
+            /<\/script>/gi,
+            '<\\/script>',
+          );
+          return `<script${attrs}>${rewrittenInline}</script>`;
+        }
+        return fullMatch;
+      }
+
+      const src = (srcMatch[1] || '').trim();
+      const target = findMatchingFile(files, baseDirPath, src, true);
       if (!target || target.isBinary) return fullMatch;
 
       inlinedJsFromScript = true;
-      const combinedAttrs = `${preAttrs} ${postAttrs}`;
-      const isModule = /\btype\s*=\s*["']module["']/i.test(combinedAttrs);
-      const isDeferred =
-        /\bdefer\b/i.test(combinedAttrs) ||
-        /\basync\b/i.test(combinedAttrs) ||
-        isModule ||
-        (bodyOpenIdx !== -1 && offset < bodyOpenIdx);
-
-      const scriptSource = isModule
-        ? inlineRelativeModuleImports(target.content, target.path, files)
-        : target.content;
-      const safeJs = scriptSource.replace(/<\/script>/gi, '<\\/script>');
       const usesModuleSyntax =
-        isModule && /\b(import|export)\b/.test(scriptSource);
+        isModule || /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(target.content);
+      const isDeferred =
+        /\bdefer\b/i.test(attrs) ||
+        /\basync\b/i.test(attrs) ||
+        usesModuleSyntax;
+
+      const scriptSource = rewriteClientNavigationCalls(
+        usesModuleSyntax
+          ? inlineRelativeModuleImports(target.content, target.path, files)
+          : target.content,
+      );
+      const safeJs = scriptSource.replace(/<\/script>/gi, '<\\/script>');
 
       const builtScript = usesModuleSyntax
         ? `<script type="module">\n${safeJs}\n</script>`
@@ -630,13 +1434,11 @@ export function buildPreviewFromFiles(
 
   if (deferredBodyScripts.length > 0) {
     const joinedScripts = deferredBodyScripts.join('\n');
-    doc = /<\/body>/i.test(doc)
-      ? doc.replace(/<\/body>/i, `${joinedScripts}\n</body>`)
-      : `${doc}\n${joinedScripts}`;
+    doc = insertBeforeClosingTag(doc, '</body>', joinedScripts, 'append');
   }
 
-  // Replace relative asset src="..." / poster="..." (images / svgs) with data URLs
-  doc = doc.replace(/(\b(?:src|poster)=["'])([^"']+)(["'])/gi, (fullMatch, pre, ref, post) => {
+  // Replace relative asset src="..." / poster="..." / icon href="..." with data URLs
+  doc = doc.replace(/(\b(?:src|poster|href)=["'])([^"']+)(["'])/gi, (fullMatch, pre, ref, post) => {
     const target = findMatchingFile(files, baseDirPath, ref);
     if (!target) return fullMatch;
     if (target.dataUrl) {
@@ -648,24 +1450,49 @@ export function buildPreviewFromFiles(
     return fullMatch;
   });
 
-  // Fallback inject primary CSS/JS only if HTML didn't link them explicitly
-  const { cssCode, jsCode } = derivePrimaryCodeFromFiles(files);
-  if (!inlinedCssFromLink && cssCode.trim()) {
-    const styleTag = `<style>\n${inlineCssAssetUrls(cssCode, baseDirPath, files)}\n</style>`;
-    doc = /<\/head>/i.test(doc)
-      ? doc.replace(/<\/head>/i, `${styleTag}\n</head>`)
-      : `${styleTag}\n${doc}`;
+  // Replace relative image srcset="url 1x, url2 2x" candidates with data URLs
+  doc = doc.replace(/(\bsrcset=["'])([^"']+)(["'])/gi, (_full, pre, list: string, post) => {
+    const rewritten = list
+      .split(',')
+      .map((part) => {
+        const trimmed = part.trim();
+        if (!trimmed) return part;
+        const spaceIdx = trimmed.search(/\s/);
+        const urlPart = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+        const descPart = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx);
+        const target = findMatchingFile(files, baseDirPath, urlPart);
+        if (!target) return part;
+        if (target.dataUrl) return `${target.dataUrl}${descPart}`;
+        if (/\.svg$/i.test(target.path) && target.content) {
+          return `data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${descPart}`;
+        }
+        return part;
+      })
+      .join(', ');
+    return `${pre}${rewritten}${post}`;
+  });
+
+  // Fallback inject CSS/JS if HTML didn't link any local stylesheet or script explicitly
+  const cssFiles = textFiles.filter((f) => /\.css$/i.test(f.path));
+  if (!inlinedCssFromLink && cssFiles.length > 0) {
+    const combinedFallbackCss = cssFiles
+      .map((f) => inlineCssAssetUrls(f.content, f.path, files))
+      .join('\n\n');
+    if (combinedFallbackCss.trim()) {
+      const styleTag = `<style>\n${combinedFallbackCss}\n</style>`;
+      doc = insertBeforeClosingTag(doc, '</head>', styleTag, 'prepend');
+    }
   }
+  const { jsCode } = derivePrimaryCodeFromFiles(files);
   if (!inlinedJsFromScript && jsCode.trim()) {
-    const safeJs = jsCode.replace(/<\/script>/gi, '<\\/script>');
+    const safeJs = rewriteClientNavigationCalls(jsCode).replace(/<\/script>/gi, '<\\/script>');
     const scriptTag = `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
-    doc = /<\/body>/i.test(doc)
-      ? doc.replace(/<\/body>/i, `${scriptTag}\n</body>`)
-      : `${doc}\n${scriptTag}`;
+    doc = insertBeforeClosingTag(doc, '</body>', scriptTag, 'append');
   }
 
-  // Inject runtime shim at top of <head> for safe storage, history, hash tabs, and multi-page nav
-  doc = injectHeadRuntime(doc, baseDirPath, initialHash);
+  // Inject runtime shim at top of <head> for safe storage, history, hash tabs, fetch, and multi-page nav
+  const virtualFetchFiles = buildVirtualFetchPayload(files, baseDirPath);
+  doc = injectHeadRuntime(doc, baseDirPath, initialHash, virtualFetchFiles);
 
   return doc;
 }
@@ -704,12 +1531,20 @@ export function needsPreviewBundle(files: WorkspaceFile[]): boolean {
   );
   if (hasNonConfigTs) return true;
 
-  return files.some(
-    (f) =>
-      !f.isBinary &&
-      /\.html?$/i.test(f.path) &&
-      /<script\b[^>]*type=["']module["'][^>]*src=["'][^"']+["']/i.test(f.content),
-  );
+  return files.some((f) => {
+    if (f.isBinary || !/\.html?$/i.test(f.path)) return false;
+    const matches = f.content.matchAll(/<script\b([^>]*)>/gi);
+    for (const m of matches) {
+      const attrs = m[1] || '';
+      if (
+        /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) &&
+        /\bsrc\s*=\s*["']?[^"'\s>]+/i.test(attrs)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
 }
 
 function escapeHtmlText(raw: string): string {
@@ -803,23 +1638,19 @@ export function buildBundledPreviewHtml(
     },
   );
 
-  // Strip local stylesheets already compiled into bundle.cssCode
-  doc = doc.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
-    (full, href: string) => {
-      if (/^(https?:)?\/\//i.test(href.trim())) return full;
-      const target = findMatchingFile(files, baseDirPath, href);
-      return target ? '' : full;
-    },
-  );
-  doc = doc.replace(
-    /<link\b[^>]*href=["']([^"']+)["'][^>]*rel=["']stylesheet["'][^>]*\/?>/gi,
-    (full, href: string) => {
-      if (/^(https?:)?\/\//i.test(href.trim())) return full;
-      const target = findMatchingFile(files, baseDirPath, href);
-      return target ? '' : full;
-    },
-  );
+  // Strip local stylesheets already compiled into bundle.cssCode (any attribute order)
+  doc = doc.replace(/<link\b([^>]*)>/gi, (full, attrs: string) => {
+    if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+      return full;
+    }
+    const hrefMatch =
+      attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+      attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+    const href = (hrefMatch?.[1] || '').trim();
+    if (!href || /^(https?:)?\/\//i.test(href)) return full;
+    const target = findMatchingFile(files, baseDirPath, href);
+    return target ? '' : full;
+  });
 
   // Resolve relative image / icon / poster attributes
   doc = doc.replace(/(\b(?:src|poster|href)=["'])([^"']+)(["'])/gi, (full, pre, ref, post) => {
@@ -834,7 +1665,8 @@ export function buildBundledPreviewHtml(
 
   // Inject importmap FIRST in <head>, followed by runtime shim, optional Tailwind CDN, and CSS
   const importMapTag = `<script type="importmap">\n${JSON.stringify({ imports: bundle.importMap }, null, 2)}\n</script>`;
-  const runtimeTag = createPreviewRuntimeScript(baseDirPath, initialHash);
+  const virtualFetchFiles = buildVirtualFetchPayload(files, baseDirPath);
+  const runtimeTag = createPreviewRuntimeScript(baseDirPath, initialHash, virtualFetchFiles);
   const tailwindTag =
     bundle.usesTailwind && !/cdn\.tailwindcss\.com/i.test(doc)
       ? `<script src="https://cdn.tailwindcss.com"></script>`
@@ -851,16 +1683,54 @@ export function buildBundledPreviewHtml(
   }
 
   if (bundledCssTag) {
-    doc = /<\/head>/i.test(doc)
-      ? doc.replace(/<\/head>/i, `${bundledCssTag}\n</head>`)
-      : `${bundledCssTag}\n${doc}`;
+    doc = insertBeforeClosingTag(doc, '</head>', bundledCssTag, 'prepend');
   }
 
-  const safeModuleJs = bundle.jsCode.replace(/<\/script>/gi, '<\\/script>');
-  const moduleTag = `<script type="module" data-draftline-bundled="true">\n${safeModuleJs}\n</script>`;
-  doc = /<\/body>/i.test(doc)
-    ? doc.replace(/<\/body>/i, `${moduleTag}\n</body>`)
-    : `${doc}\n${moduleTag}`;
+  // Store compiled ESM as UTF-8 Base64 inside a non-executing script tag and launch via Blob dynamic import()
+  // so arbitrary JS containing <!--, </script>, or HTML strings can never confuse the HTML5 parser,
+  // and any CDN, importmap, syntax, or runtime errors are caught and surfaced cleanly.
+  const rewrittenBundledJs = rewriteClientNavigationCalls(bundle.jsCode || '');
+  const utf8Bytes = new TextEncoder().encode(rewrittenBundledJs);
+  let binaryJs = '';
+  const b64Chunk = 0x8000;
+  for (let i = 0; i < utf8Bytes.length; i += b64Chunk) {
+    binaryJs += String.fromCharCode(...utf8Bytes.subarray(i, i + b64Chunk));
+  }
+  const bundleBase64 = btoa(binaryJs);
+  const modulePayloadTag = `<script type="text/plain" id="__draftline_bundle_src__" data-draftline-bundled="true">${bundleBase64}</script>`;
+  const moduleBootTag = `<script data-draftline-boot="true">
+(function() {
+  try {
+    var srcEl = document.getElementById('__draftline_bundle_src__');
+    var b64 = srcEl ? (srcEl.textContent || '').trim() : '';
+    var binStr = atob(b64);
+    var bytes = new Uint8Array(binStr.length);
+    for (var i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    var blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript;charset=utf-8' }));
+    import(blobUrl).then(function() {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+    }).catch(function(err) {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+      var msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+      if (window.__draftlineReportModuleError) {
+        window.__draftlineReportModuleError('Preview module error: ' + msg);
+      } else {
+        console.error(err);
+      }
+    });
+  } catch (err) {
+    var msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+    if (window.__draftlineReportModuleError) {
+      window.__draftlineReportModuleError('Preview boot error: ' + msg);
+    } else {
+      console.error(err);
+    }
+  }
+})();
+</${'script'}>`;
+  doc = insertBeforeClosingTag(doc, '</body>', `${modulePayloadTag}\n${moduleBootTag}`, 'append');
 
   return doc;
 }
@@ -958,12 +1828,12 @@ export async function extractWorkspaceZipFile(file: File): Promise<{
   }
 
   const loadedFiles: WorkspaceFile[] = [];
-  for (const entry of entries.slice(0, 120)) {
+  for (const entry of entries.slice(0, 300)) {
     const cleanPath = normalizeWorkspacePath(entry.name);
     if (!cleanPath) continue;
 
     if (isTextWorkspaceFile(cleanPath)) {
-      const content = (await entry.async('string')).slice(0, 250000);
+      const content = (await entry.async('string')).slice(0, 1_500_000);
       loadedFiles.push({ path: cleanPath, content, isBinary: false });
     } else {
       const mimeType = getBinaryMimeType(cleanPath);
@@ -1003,7 +1873,8 @@ export async function readBrowserFileList(fileList: FileList | File[]): Promise<
   const loaded: WorkspaceFile[] = [];
   let folderRoot = '';
 
-  for (const file of rawFiles.slice(0, 120)) {
+  for (const file of rawFiles) {
+    if (loaded.length >= 300) break;
     const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
     const cleanPath = normalizeWorkspacePath(rel || file.name);
     if (!cleanPath || isIgnoredRepoOrBundlePath(cleanPath)) continue;
@@ -1013,7 +1884,7 @@ export async function readBrowserFileList(fileList: FileList | File[]): Promise<
     }
 
     if (isTextWorkspaceFile(cleanPath) || file.type.startsWith('text/')) {
-      const content = (await file.text()).slice(0, 250000);
+      const content = (await file.text()).slice(0, 1_500_000);
       loaded.push({ path: cleanPath, content, isBinary: false });
     } else {
       const mimeType = getBinaryMimeType(cleanPath) || (file.type || null);
@@ -1300,7 +2171,7 @@ export async function downloadProjectZip(params: {
       `Author: ${params.authorName}`,
       `License: ${params.licenseType}`,
       params.licenseKey ? `License Key: ${params.licenseKey}` : `Distribution: Personal Use`,
-      params.isModified ? `Build Note: Includes your custom browser edits from Draftline Workspace.` : '',
+      params.isModified ? `Build Note: Includes your custom browser edits from Lostatom Workspace.` : '',
       ``,
       `## Running Locally`,
       `1. Extract this folder anywhere on your computer.`,
@@ -1379,7 +2250,7 @@ export function buildPublishableSitePayload(
 </head>
 <body style="font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:64px auto;padding:0 24px;color:#18181b;">
   <h1 style="font-size:28px;margin:0 0 12px;">${safeTitle}</h1>
-  <p style="color:#52525b;line-height:1.6;">Published directly from Draftline Workspace.</p>
+  <p style="color:#52525b;line-height:1.6;">Published directly from Lostatom Workspace.</p>
   ${fileItems ? `<ul style="margin-top:20px;line-height:1.8;">${fileItems}</ul>` : ''}
 </body>
 </html>`;
