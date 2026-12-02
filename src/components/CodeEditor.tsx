@@ -31,6 +31,11 @@ import {
   languageFromFilePath,
   tokenizeCode,
 } from '../utils/syntaxHighlight';
+import {
+  applyClosingAutoDedent,
+  applyEnterAutoIndent,
+  applyTabIndentation,
+} from '../utils/autoIndent';
 
 interface CodeEditorProps {
   value: string;
@@ -925,20 +930,85 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
     }
-    if (e.key === 'Tab') {
+    const ta = e.currentTarget;
+    const start = ta.selectionStart ?? value.length;
+    const end = ta.selectionEnd ?? start;
+    const isComposing =
+      isComposingRef.current || Boolean((e.nativeEvent as KeyboardEvent | undefined)?.isComposing);
+
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      const ta = e.currentTarget;
-      const start = ta.selectionStart;
-      const end = ta.selectionEnd;
-      const next = value.slice(0, start) + '  ' + value.slice(end);
-      onChange(next);
+      setCompletionState(null);
+      const { nextValue, nextSelectionStart, nextSelectionEnd } = applyTabIndentation({
+        value,
+        selectionStart: start,
+        selectionEnd: end,
+        shiftKey: e.shiftKey,
+      });
+      onChange(nextValue);
       window.requestAnimationFrame(() => {
         if (textareaRef.current) {
-          textareaRef.current.selectionStart = start + 2;
-          textareaRef.current.selectionEnd = start + 2;
-          keepCaretVisible(next, false);
+          textareaRef.current.selectionStart = nextSelectionStart;
+          textareaRef.current.selectionEnd = nextSelectionEnd;
+          keepCaretVisible(nextValue, false);
         }
       });
+      return;
+    }
+
+    if (
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !isComposing
+    ) {
+      e.preventDefault();
+      setCompletionState(null);
+      const { nextValue, nextCursor } = applyEnterAutoIndent({
+        value,
+        selectionStart: start,
+        selectionEnd: end,
+        language: activeLanguage,
+      });
+      onChange(nextValue);
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.selectionStart = nextCursor;
+          textareaRef.current.selectionEnd = nextCursor;
+          keepCaretVisible(nextValue, false);
+        }
+      });
+      return;
+    }
+
+    if (
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !isComposing &&
+      (e.key === '}' || e.key === ']' || e.key === ')' || e.key === '/')
+    ) {
+      const dedentResult = applyClosingAutoDedent({
+        value,
+        selectionStart: start,
+        selectionEnd: end,
+        key: e.key,
+        language: activeLanguage,
+      });
+      if (dedentResult) {
+        e.preventDefault();
+        setCompletionState(null);
+        onChange(dedentResult.nextValue);
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            textareaRef.current.selectionStart = dedentResult.nextCursor;
+            textareaRef.current.selectionEnd = dedentResult.nextCursor;
+            keepCaretVisible(dedentResult.nextValue, false);
+          }
+        });
+      }
     }
   };
 
