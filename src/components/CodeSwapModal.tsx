@@ -883,7 +883,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                         View
                       </button>
                     </div>
-                    <pre className="ml-5.5 px-2.5 py-1 rounded-md bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] leading-snug font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre">
+                    <pre className="ml-5.5 px-2.5 py-1 rounded-md bg-zinc-50 dark:bg-[#0A0B0E] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] leading-snug font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre scroll-smooth">
                       {compactPreview}
                     </pre>
                   </div>

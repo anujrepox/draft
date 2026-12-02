@@ -67,6 +67,7 @@ import {
   PurchaseRecord,
 } from './types';
 import {
+  derivePrimaryCodeFromFiles,
   downloadProjectZip,
   generateLicenseKey,
   slugify,
@@ -87,7 +88,11 @@ import { WorkbenchModal } from './components/WorkbenchModal';
 import { PublishPage } from './components/PublishPage';
 import { PurchaseModal } from './components/PurchaseModal';
 import { CommunitySection } from './components/CommunitySection';
-import { LibraryDrawer } from './components/LibraryDrawer';
+import {
+  LibraryDrawer,
+  SavedWorkHistoryItem,
+  readSavedWorkHistory,
+} from './components/LibraryDrawer';
 import { WorkspacePage } from './components/WorkspacePage';
 import { GitHubLogo } from './components/ProviderLogos';
 
@@ -786,7 +791,33 @@ function StudioApp() {
     return () => unsub();
   }, [authReady, user, isAdmin, activeWorkbenchId, activeWorkbenchCloud, activeWorkbenchOwner]);
 
-  // Cloud catalog projects with local metric deltas (exclude legacy demo starter IDs)
+  const cleanedLegacyUploadsRef = useRef<Set<string>>(new Set());
+
+  const isLegacyRemovedUpload = (project: ProjectItem) => {
+    const preCoverCutoffMs = Date.UTC(2026, 11, 1, 15, 0, 0);
+    if (project.coverImage || project.createdAtMs >= preCoverCutoffMs) return false;
+    const normalizedSlug = project.slug.trim().toLowerCase();
+    const normalizedTitle = project.title.trim().toLowerCase();
+    return (
+      normalizedSlug === 'dinedge' ||
+      normalizedSlug === 'arambagh-high-school' ||
+      normalizedTitle === 'dinedge' ||
+      normalizedTitle === 'arambagh high school'
+    );
+  };
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || cloudProjects.length === 0) return;
+    for (const proj of cloudProjects) {
+      if (!isLegacyRemovedUpload(proj)) continue;
+      if (!isAdmin && proj.ownerId !== user.uid) continue;
+      if (cleanedLegacyUploadsRef.current.has(proj.id)) continue;
+      cleanedLegacyUploadsRef.current.add(proj.id);
+      void deleteDoc(doc(db, 'projects', proj.id)).catch(() => undefined);
+    }
+  }, [authReady, user, isAdmin, cloudProjects]);
+
+  // Cloud catalog projects with local metric deltas (exclude legacy demo starter IDs & removed pre-cover uploads)
   const allProjects = useMemo(() => {
     const legacyStarterIds = new Set([
       'monograph-studio',
@@ -795,7 +826,7 @@ function StudioApp() {
       'northstar-saas',
     ]);
     return cloudProjects
-      .filter((p) => !legacyStarterIds.has(p.id))
+      .filter((p) => !legacyStarterIds.has(p.id) && !isLegacyRemovedUpload(p))
       .map((project) => {
         const delta = localProjectMetrics[project.id];
         const baseViews = typeof project.viewsCount === 'number' ? project.viewsCount : 0;
@@ -830,9 +861,20 @@ function StudioApp() {
 
   const myUploadedProjects = useMemo(() => {
     if (!user) return [];
-    if (isAdmin) return cloudProjects;
-    return cloudProjects.filter((p) => p.ownerId === user.uid);
+    const visible = cloudProjects.filter((p) => !isLegacyRemovedUpload(p));
+    if (isAdmin) return visible;
+    return visible.filter((p) => p.ownerId === user.uid);
   }, [cloudProjects, user, isAdmin]);
+
+  const myContributions = useMemo(() => {
+    if (!user) return [];
+    return communityPosts.filter((p) => p.authorId === user.uid);
+  }, [communityPosts, user]);
+
+  const savedWorkCount = useMemo(
+    () => (profileMenuOpen || libraryOpen ? readSavedWorkHistory().length : 0),
+    [profileMenuOpen, libraryOpen],
+  );
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1381,18 +1423,31 @@ function StudioApp() {
     }
   };
 
-  // Update inquiry status (admin only)
-  const handleUpdateInquiryStatus = async (inquiryId: string, status: InquiryStatus) => {
-    const path = `inquiries/${inquiryId}`;
-    try {
-      await updateDoc(doc(db, 'inquiries', inquiryId), {
-        status,
-        updatedAt: serverTimestamp(),
-      });
-      showToast(`Request marked as ${status}.`);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
-    }
+  const handleOpenSavedWork = (entry: SavedWorkHistoryItem) => {
+    const primary = derivePrimaryCodeFromFiles(entry.files);
+    const virtualProject: ProjectItem = {
+      id: `saved-${entry.storageId}`,
+      title: entry.title,
+      slug: slugify(entry.title),
+      summary: entry.sourceLabel,
+      category: 'Landing Page',
+      priceCents: 0,
+      stackLabel: 'HTML · CSS · JS',
+      coverImage: '',
+      htmlCode: primary.htmlCode,
+      cssCode: primary.cssCode,
+      jsCode: primary.jsCode,
+      ownerId: user?.uid || 'local',
+      authorName: user?.displayName || 'Workspace',
+      licenseType: 'Personal Use',
+      createdAtMs: entry.updatedAtMs,
+      updatedAtMs: entry.updatedAtMs,
+      isSyncedToCloud: false,
+      files: entry.files,
+    };
+    setWorkspaceInitialProject(virtualProject);
+    setWorkbenchProject(null);
+    navigateTo('workspace');
   };
 
   return (
@@ -1582,10 +1637,10 @@ function StudioApp() {
                         >
                           <span className="flex items-center gap-2.5">
                             <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                            <span>My Library</span>
+                            <span>My History</span>
                           </span>
                           <span className="text-[11px] font-mono tabular-nums text-zinc-400">
-                            {combinedPurchases.length + myUploadedProjects.length}
+                            {savedWorkCount + myUploadedProjects.length + myContributions.length}
                           </span>
                         </button>
 
@@ -1943,6 +1998,13 @@ function StudioApp() {
                       key={project.id}
                       project={project}
                       isOwned={ownedProjectIds.has(project.id)}
+                      canDelete={Boolean(
+                        user &&
+                          user.emailVerified &&
+                          project.isSyncedToCloud &&
+                          (isAdmin || project.ownerId === user.uid),
+                      )}
+                      onDelete={(proj) => handleDeleteProject(proj.id)}
                       onInspect={(proj, startInEditor) => {
                         void recordProjectMetric(proj, 'views');
                         setWorkbenchEditStart(Boolean(startInEditor));
@@ -1970,9 +2032,7 @@ function StudioApp() {
                 <div className="lg:col-span-5 flex flex-col justify-center">
                   <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[40px] xl:text-[44px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
                     <span className="block">Build. Edit.</span>
-                    <span className="block bg-gradient-to-b from-blue-600 to-blue-700 dark:from-white dark:via-slate-200 dark:to-slate-400 bg-clip-text text-transparent">
-                      Deploy.
-                    </span>
+                    <span className="block">Deploy.</span>
                   </h1>
 
                   <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed max-w-sm mb-7">
@@ -2139,13 +2199,9 @@ function StudioApp() {
         )}
       </main>
 
-      {/* Clean Studio Footer (shown outside standalone Workspace view) */}
-      {activePage !== 'workspace' && (
-        <footer
-          className={`shrink-0 border-t border-slate-200/80 dark:border-white/[0.08] bg-white ${
-            activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
-          }`}
-        >
+      {/* Clean Studio Footer (shown only on Home page) */}
+      {activePage === 'home' && (
+        <footer className="shrink-0 border-t border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-black">
           <div className="max-w-6xl mx-auto px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-zinc-500">
             <div className="flex items-center">
               <LostAtomWordmark className="text-sm" />
@@ -2237,41 +2293,33 @@ function StudioApp() {
         }}
       />
 
-      {/* Account Library & Studio Inbox Drawer */}
+      {/* Account History Drawer: Saved Work, Projects & Contributions */}
       <LibraryDrawer
         isOpen={libraryOpen}
         user={user}
         isAdmin={isAdmin}
+        darkSurface={darkSurface}
         githubStatus={githubStatus}
-        purchases={combinedPurchases}
         myProjects={myUploadedProjects}
-        inquiries={inquiries}
-        allProjects={allProjects}
+        myContributions={myContributions}
         onClose={() => setLibraryOpen(false)}
         onSignOut={handleSignOut}
         onConnectGitHub={handleConnectGitHub}
         onDisconnectGitHub={handleDisconnectGitHub}
-        onDownloadProject={(proj, licenseKey) => {
-          downloadProjectZip({
-            title: proj.title,
-            slug: proj.slug,
-            authorName: proj.authorName,
-            licenseType: proj.licenseType,
-            licenseKey,
-            htmlCode: proj.htmlCode,
-            cssCode: proj.cssCode,
-            jsCode: proj.jsCode,
-          });
-          void recordProjectMetric(proj, 'downloads');
-          showToast(`Downloading ${proj.slug}.zip`);
-        }}
+        onOpenSavedWork={handleOpenSavedWork}
+        onOpenProjectInWorkspace={handleOpenInWorkspace}
         onInspectProject={(proj) => {
           void recordProjectMetric(proj, 'views');
           setWorkbenchEditStart(true);
           setWorkbenchProject(proj);
         }}
         onDeleteProject={handleDeleteProject}
-        onUpdateInquiryStatus={handleUpdateInquiryStatus}
+        onOpenContribution={() => navigateTo('community')}
+        onDeleteContribution={handleDeleteCommunityPost}
+        onOpenWorkspace={() => navigateTo('workspace')}
+        onOpenCommunity={() => navigateTo('community')}
+        onOpenPublish={() => openPublishPage(null)}
+        onNotify={showToast}
       />
 
       {/* GitHub Connect Dialog (supports immediate Personal Access Token + OAuth App setup) */}
@@ -2357,7 +2405,7 @@ function StudioApp() {
                     }`}
                   />
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-2 leading-relaxed">
-                    Requires classic scopes <span className="font-mono text-zinc-700 dark:text-zinc-300">repo</span> &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">read:user</span>, or fine-grained contents access.
+                    Requires classic scopes <span className="font-mono text-zinc-700 dark:text-zinc-300">repo</span> &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">read:user</span>, or fine-grained contents access. Saved securely in an encrypted cookie for 30 days so you can push updates anytime.
                   </p>
                 </div>
 

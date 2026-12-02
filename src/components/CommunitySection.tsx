@@ -381,7 +381,7 @@ const CommunityPostCard: React.FC<PostCardProps> = ({
                   )}
                 </button>
               </div>
-              <pre className="p-3.5 text-xs font-mono text-zinc-200 overflow-x-auto max-h-64 leading-relaxed">
+              <pre className="p-3.5 text-xs font-mono text-zinc-200 overflow-x-auto max-h-64 leading-relaxed scroll-smooth">
                 <code>{post.codeSnippet}</code>
               </pre>
             </div>

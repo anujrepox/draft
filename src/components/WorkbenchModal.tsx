@@ -18,6 +18,7 @@ import {
   History,
   Rocket,
   ChevronLeft,
+  ChevronDown,
 } from 'lucide-react';
 import {
   DeployResult,
@@ -34,7 +35,12 @@ import {
   formatPrice,
   resolveHtmlTargetFromFiles,
 } from '../utils/zipDownload';
-import { syncProjectToGitHub } from '../utils/githubApi';
+import {
+  GitHubPushPrefs,
+  loadGitHubPushPrefs,
+  recordGitHubPushTarget,
+  syncProjectToGitHub,
+} from '../utils/githubApi';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { CodeEditor } from './CodeEditor';
 import { DeployModal } from './DeployModal';
@@ -126,15 +132,23 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const [snapshotNote, setSnapshotNote] = useState('');
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
 
+  const [githubPrefs, setGithubPrefs] = useState<GitHubPushPrefs>(() => loadGitHubPushPrefs());
   const [syncOpen, setSyncOpen] = useState(false);
-  const [syncMode, setSyncMode] = useState<'existing' | 'new'>('existing');
-  const [selectedRepo, setSelectedRepo] = useState('');
+  const [syncMode, setSyncMode] = useState<'existing' | 'new'>(() =>
+    loadGitHubPushPrefs().lastRepoFullName ? 'existing' : 'new',
+  );
+  const [selectedRepo, setSelectedRepo] = useState(() => loadGitHubPushPrefs().lastRepoFullName);
+  const [customRepoInputMode, setCustomRepoInputMode] = useState(false);
   const [newRepoName, setNewRepoName] = useState('');
   const [syncPrivate, setSyncPrivate] = useState(false);
-  const [syncBranch, setSyncBranch] = useState('main');
-  const [syncFolder, setSyncFolder] = useState('');
+  const [syncBranch, setSyncBranch] = useState(() => loadGitHubPushPrefs().lastBranch || 'main');
+  const [syncFolder, setSyncFolder] = useState(() => loadGitHubPushPrefs().lastFolder || '');
   const [commitMessage, setCommitMessage] = useState('');
+  const [commitDescription, setCommitDescription] = useState('');
+  const [showCommitDescription, setShowCommitDescription] = useState(false);
+  const [lastPushedCommitMessage, setLastPushedCommitMessage] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [quickPushing, setQuickPushing] = useState(false);
   const [refreshingRepos, setRefreshingRepos] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncResult, setSyncResult] = useState<GitHubSyncResult | null>(null);
@@ -161,8 +175,13 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     setSyncOpen(false);
     setDeployOpen(false);
     setNewRepoName(project.slug);
-    setSyncFolder('');
-    setCommitMessage(`Push ${project.title} from Lostatom`);
+    const prefs = loadGitHubPushPrefs();
+    setGithubPrefs(prefs);
+    setSyncFolder(prefs.lastFolder || '');
+    setCommitMessage('');
+    setCommitDescription('');
+    setShowCommitDescription(false);
+    setLastPushedCommitMessage(null);
     setSyncError(null);
     setSyncResult(null);
     setLastSynced(null);
@@ -383,27 +402,110 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   };
 
   const openSyncModal = () => {
+    const prefs = loadGitHubPushPrefs();
+    setGithubPrefs(prefs);
     setSyncError(null);
     setSyncResult(null);
-    if (lastSynced) {
+
+    const resolvedRepo =
+      lastSynced?.repoFullName ||
+      selectedRepo.trim() ||
+      prefs.lastRepoFullName ||
+      githubRepos[0]?.fullName ||
+      '';
+
+    if (resolvedRepo) {
       setSyncMode('existing');
-      setSelectedRepo(lastSynced.repoFullName);
-      setSyncBranch(lastSynced.branch);
+      setSelectedRepo(resolvedRepo);
+      const matched = githubRepos.find((r) => r.fullName === resolvedRepo);
+      if (lastSynced?.branch) {
+        setSyncBranch(lastSynced.branch);
+      } else if (prefs.lastRepoFullName === resolvedRepo && prefs.lastBranch) {
+        setSyncBranch(prefs.lastBranch);
+      } else if (matched?.defaultBranch) {
+        setSyncBranch(matched.defaultBranch);
+      }
+      setCustomRepoInputMode(
+        githubRepos.length > 0 && !githubRepos.some((r) => r.fullName === resolvedRepo),
+      );
     } else if (githubRepos.length > 0) {
       setSyncMode('existing');
-      const current = githubRepos.find((r) => r.fullName === selectedRepo) || githubRepos[0];
-      setSelectedRepo(current.fullName);
-      setSyncBranch(current.defaultBranch || 'main');
+      setSelectedRepo(githubRepos[0].fullName);
+      setSyncBranch(githubRepos[0].defaultBranch || 'main');
+      setCustomRepoInputMode(false);
     } else {
       setSyncMode('new');
       setSyncBranch('main');
+      setCustomRepoInputMode(false);
     }
-    setCommitMessage(
-      isModified
-        ? `Push modified ${project.title} from Lostatom`
-        : `Push ${project.title} from Lostatom`,
-    );
+
     setSyncOpen(true);
+  };
+
+  const quickTargetRepo =
+    lastSynced?.repoFullName || selectedRepo.trim() || githubPrefs.lastRepoFullName;
+  const quickTargetBranch = lastSynced?.branch || syncBranch.trim() || githubPrefs.lastBranch || 'main';
+
+  const handleQuickPushGitHub = async () => {
+    if (!githubStatus?.connected || !quickTargetRepo) {
+      openSyncModal();
+      return;
+    }
+    if (quickPushing || syncing) return;
+    setQuickPushing(true);
+    setSyncError(null);
+    const defaultSubject = isModified
+      ? `Push modified ${project.title} from Lostatom`
+      : `Push ${project.title} from Lostatom`;
+    const summaryLine = commitMessage.trim() || defaultSubject;
+    const descBody = commitDescription.trim();
+    const fullCommitMsg = descBody ? `${summaryLine}\n\n${descBody}` : summaryLine;
+    try {
+      const res = await syncProjectToGitHub({
+        mode: 'existing',
+        repoFullName: quickTargetRepo,
+        branch: quickTargetBranch,
+        targetDir: syncFolder.trim() || undefined,
+        commitMessage: fullCommitMsg,
+        enableGitHubPages,
+        title: project.title,
+        htmlCode: html,
+        cssCode: css,
+        jsCode: js,
+      });
+      setSyncResult(res);
+      setLastSynced(res);
+      setLastPushedCommitMessage(summaryLine);
+      setCommitMessage('');
+      setCommitDescription('');
+      setShowCommitDescription(false);
+      const updated = recordGitHubPushTarget({
+        repoFullName: res.repoFullName,
+        branch: res.branch,
+        targetDir: syncFolder.trim(),
+        enableGitHubPages,
+      });
+      setGithubPrefs(updated);
+      setSyncMode('existing');
+      setSelectedRepo(res.repoFullName);
+      setSyncBranch(res.branch);
+      onGitHubSynced?.(res);
+      setSaveFeedback(
+        res.alreadyUpToDate
+          ? `${res.repoFullName} is already up to date (${res.shortSha})`
+          : `Pushed ${res.filesUpdated.length} file(s) to ${res.repoFullName} (${res.shortSha})`,
+      );
+      window.setTimeout(() => setSaveFeedback(null), 3500);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Unable to sync modifications to GitHub.');
+      setSyncMode('existing');
+      setSelectedRepo(quickTargetRepo);
+      setSyncBranch(quickTargetBranch);
+      setSyncResult(null);
+      setSyncOpen(true);
+    } finally {
+      setQuickPushing(false);
+    }
   };
 
   const handleRefreshRepos = async () => {
@@ -421,15 +523,28 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
     setSyncError(null);
     setSyncResult(null);
     setSyncing(true);
+    const defaultSubject =
+      syncMode === 'new'
+        ? `Initial commit: ${project.title}`
+        : isModified
+          ? `Push modified ${project.title} from Lostatom`
+          : `Push ${project.title} from Lostatom`;
+    const summaryLine = commitMessage.trim() || defaultSubject;
+    const descBody = commitDescription.trim();
+    const fullCommitMsg = descBody ? `${summaryLine}\n\n${descBody}` : summaryLine;
     try {
+      const targetRepo =
+        syncMode === 'existing'
+          ? selectedRepo.trim() || githubRepos[0]?.fullName || ''
+          : undefined;
       const res = await syncProjectToGitHub({
         mode: syncMode,
-        repoFullName: syncMode === 'existing' ? selectedRepo.trim() : undefined,
+        repoFullName: targetRepo,
         newRepoName: syncMode === 'new' ? newRepoName.trim() : undefined,
         isPrivate: syncPrivate,
         branch: syncBranch.trim() || undefined,
         targetDir: syncFolder.trim() || undefined,
-        commitMessage: commitMessage.trim() || undefined,
+        commitMessage: fullCommitMsg,
         enableGitHubPages,
         title: project.title,
         htmlCode: html,
@@ -438,6 +553,21 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
       });
       setSyncResult(res);
       setLastSynced(res);
+      setLastPushedCommitMessage(summaryLine);
+      setCommitMessage('');
+      setCommitDescription('');
+      setShowCommitDescription(false);
+      const updated = recordGitHubPushTarget({
+        repoFullName: res.repoFullName,
+        branch: res.branch,
+        targetDir: syncFolder.trim(),
+        enableGitHubPages,
+      });
+      setGithubPrefs(updated);
+      setSyncMode('existing');
+      setSelectedRepo(res.repoFullName);
+      setSyncBranch(res.branch);
+      setCustomRepoInputMode(false);
       onGitHubSynced?.(res);
       if (syncMode === 'new' && onRefreshGitHubRepos) {
         onRefreshGitHubRepos().catch(() => undefined);
@@ -592,21 +722,54 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
             <span>Share to Community</span>
           </button>
 
-          {canDownload && (
-            <button
-              type="button"
-              onClick={openSyncModal}
-              title="Push code to an existing or new GitHub repository"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {lastSynced ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <GitHubLogo className="w-3.5 h-3.5" />
-              )}
-              <span>{lastSynced ? `Pushed (${lastSynced.shortSha})` : 'Push to GitHub'}</span>
-            </button>
-          )}
+          {canDownload &&
+            (githubStatus?.connected && quickTargetRepo ? (
+              <div className="inline-flex items-center shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-700 overflow-hidden">
+                <button
+                  type="button"
+                  disabled={quickPushing || syncing}
+                  onClick={handleQuickPushGitHub}
+                  title={`Quick push code to ${quickTargetRepo} (${quickTargetBranch})`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {quickPushing || syncing ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : lastSynced ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <GitHubLogo className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {quickPushing || syncing
+                      ? 'Pushing...'
+                      : `Quick Push · ${quickTargetRepo.split('/').pop()}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openSyncModal}
+                  title="Write commit message, switch repo, or change branch"
+                  aria-label="Open GitHub deployment options and custom commit message"
+                  className="inline-flex items-center justify-center px-1.5 py-1.5 border-l border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={openSyncModal}
+                title="Push code to an existing or new GitHub repository"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {lastSynced ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <GitHubLogo className="w-3.5 h-3.5" />
+                )}
+                <span>{lastSynced ? `Pushed (${lastSynced.shortSha})` : 'Push to GitHub'}</span>
+              </button>
+            ))}
 
           {canDownload && onOpenInWorkspace && (
             <button
@@ -669,53 +832,53 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
 
       {syncOpen && (
         <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-60 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
           onClick={() => setSyncOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Push to GitHub"
         >
           <div
-            className="animate-ui-pop w-full max-w-lg bg-white dark:bg-[#08080a] border border-zinc-200 dark:border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
+            className="animate-ui-pop w-full max-w-[500px] max-h-[90vh] flex flex-col bg-white dark:bg-[#09090b] border border-zinc-200 dark:border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="px-5 py-4 border-b border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-3">
+            <div className="px-6 py-4 border-b border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200 dark:border-white/[0.1] flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-lg bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.1] flex items-center justify-center shrink-0">
                   <GitHubLogo className="w-4 h-4 text-zinc-950 dark:text-zinc-100" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-100 truncate">
+                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100 tracking-tight truncate">
                     Push to GitHub
                   </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-2 mt-0.5">
-                    {githubStatus?.connected && githubStatus.user ? (
-                      <>
-                        <span className="truncate">
-                          Signed in as{' '}
-                          <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                            @{githubStatus.user.login}
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={onConnectGitHub}
-                          className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 shrink-0 cursor-pointer"
-                        >
-                          Switch
-                        </button>
-                      </>
-                    ) : (
-                      'Commit your Workbench code directly to GitHub.'
-                    )}
-                  </p>
+                  {githubStatus?.connected && githubStatus.user ? (
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5 truncate">
+                      <span className="truncate font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                        @{githubStatus.user.login}
+                      </span>
+                      <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onConnectGitHub}
+                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 shrink-0 cursor-pointer transition-colors"
+                      >
+                        Switch account
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                      Commit Workbench code directly to a repository
+                    </p>
+                  )}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSyncOpen(false)}
-                className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                className="w-8 h-8 flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
                 aria-label="Close Push to GitHub modal"
               >
                 <X className="w-4 h-4" />
@@ -723,9 +886,9 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
             </div>
 
             {!githubStatus?.connected ? (
-              <div className="p-5 space-y-4">
+              <div className="p-6 space-y-5">
                 <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  Connect your GitHub account to push your code to an existing repository or create a new repository directly from Lostatom.
+                  Connect your GitHub account to push your code to an existing repository or initialize a new one directly from Lostatom.
                 </p>
                 <button
                   type="button"
@@ -737,22 +900,30 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                 </button>
               </div>
             ) : syncResult ? (
-              <div className="p-5 space-y-5">
+              <div className="p-6 space-y-5 overflow-y-auto">
                 <div className="flex items-start gap-3">
                   <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0 mt-0.5">
-                    <Check className="w-4 h-4 text-emerald-500" />
+                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                      Pushed to {syncResult.repoFullName}
+                      {syncResult.alreadyUpToDate ? 'Already up to date' : 'Pushed to GitHub'}
                     </h4>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Changes committed and synced to GitHub.
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                      {syncResult.alreadyUpToDate
+                        ? `Code already matches ${syncResult.repoFullName}.`
+                        : `Committed changes to ${syncResult.repoFullName}.`}
                     </p>
                   </div>
                 </div>
 
                 <dl className="divide-y divide-zinc-200 dark:divide-white/[0.08] border-y border-zinc-200 dark:border-white/[0.08] text-xs">
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <dt className="text-zinc-500 dark:text-zinc-400">Repository</dt>
+                    <dd className="font-mono text-zinc-950 dark:text-zinc-100 truncate">
+                      {syncResult.repoFullName}
+                    </dd>
+                  </div>
                   <div className="py-2.5 flex items-center justify-between gap-4">
                     <dt className="text-zinc-500 dark:text-zinc-400">Branch</dt>
                     <dd className="font-mono text-zinc-950 dark:text-zinc-100">{syncResult.branch}</dd>
@@ -763,11 +934,23 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                       {syncResult.shortSha}
                     </dd>
                   </div>
+                  {!syncResult.alreadyUpToDate && lastPushedCommitMessage && (
+                    <div className="py-2.5 flex items-center justify-between gap-4">
+                      <dt className="text-zinc-500 dark:text-zinc-400 shrink-0">Message</dt>
+                      <dd
+                        title={lastPushedCommitMessage}
+                        className="text-zinc-900 dark:text-zinc-100 truncate text-right"
+                      >
+                        {lastPushedCommitMessage}
+                      </dd>
+                    </div>
+                  )}
                   <div className="py-2.5 flex items-center justify-between gap-4">
                     <dt className="text-zinc-500 dark:text-zinc-400">Files</dt>
                     <dd className="font-mono tabular-nums text-zinc-950 dark:text-zinc-100">
-                      {syncResult.filesUpdated.length}{' '}
-                      {syncResult.filesUpdated.length === 1 ? 'file' : 'files'} synced
+                      {syncResult.alreadyUpToDate
+                        ? 'No changes'
+                        : `${syncResult.filesUpdated.length} ${syncResult.filesUpdated.length === 1 ? 'file' : 'files'} synced`}
                     </dd>
                   </div>
                   {syncResult.pagesUrl && (
@@ -778,231 +961,401 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
                           href={syncResult.pagesUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-zinc-900 dark:text-zinc-100 hover:underline truncate max-w-full"
+                          className="inline-flex items-center gap-1.5 font-mono text-zinc-900 dark:text-zinc-100 hover:underline truncate max-w-full"
                         >
                           <span className="truncate">{syncResult.pagesUrl.replace(/^https?:\/\//, '')}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0" />
+                          <ExternalLink className="w-3 h-3 shrink-0 text-zinc-400" />
                         </a>
                       </dd>
                     </div>
                   )}
                 </dl>
 
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => setSyncOpen(false)}
-                    className="h-9 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                    onClick={() => {
+                      setSyncResult(null);
+                      setSyncError(null);
+                      setSyncMode('existing');
+                    }}
+                    className="h-9 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Done
+                    Push Another
                   </button>
-                  <a
-                    href={syncResult.repoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-9 inline-flex items-center justify-center px-3.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors"
-                  >
-                    Open Repo
-                  </a>
-                  <a
-                    href={syncResult.commitUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors"
-                  >
-                    <span>View Commit</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <div>
-                <div className="px-5 flex items-center gap-5 border-b border-zinc-200 dark:border-white/[0.08]">
-                  <button
-                    type="button"
-                    onClick={() => setSyncMode('existing')}
-                    className={`py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
-                      syncMode === 'existing'
-                        ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
-                        : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    Existing Repository
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSyncMode('new')}
-                    className={`py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
-                      syncMode === 'new'
-                        ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
-                        : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    New Repository
-                  </button>
-                </div>
-
-                <form onSubmit={handleSyncGitHub} className="p-5 space-y-4">
-                  {syncError && (
-                    <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-                      {syncError}
-                    </div>
-                  )}
-
-                  {syncMode === 'existing' ? (
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                          Target Repository
-                        </label>
-                        {onRefreshGitHubRepos && (
-                          <button
-                            type="button"
-                            onClick={handleRefreshRepos}
-                            disabled={refreshingRepos}
-                            className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer disabled:opacity-50"
-                          >
-                            <RefreshCw className={`w-3 h-3 ${refreshingRepos ? 'animate-spin' : ''}`} />
-                            <span>Refresh</span>
-                          </button>
-                        )}
-                      </div>
-                      {githubRepos.length > 0 ? (
-                        <select
-                          value={selectedRepo}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            setSelectedRepo(next);
-                            const matched = githubRepos.find((r) => r.fullName === next);
-                            if (matched?.defaultBranch) {
-                              setSyncBranch(matched.defaultBranch);
-                            }
-                          }}
-                          className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                        >
-                          {githubRepos.map((repo) => (
-                            <option key={repo.id} value={repo.fullName}>
-                              {repo.fullName} {repo.isPrivate ? '(Private)' : '(Public)'}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="text"
-                          required
-                          value={selectedRepo}
-                          onChange={(e) => setSelectedRepo(e.target.value)}
-                          placeholder="owner/repository"
-                          className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                        />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                          Repository Name
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={newRepoName}
-                          onChange={(e) => setNewRepoName(e.target.value)}
-                          placeholder="my-website-build"
-                          className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                        />
-                      </div>
-                      <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={syncPrivate}
-                          onChange={(e) => setSyncPrivate(e.target.checked)}
-                          className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
-                        />
-                        <span>Create as private repository</span>
-                      </label>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                        Branch
-                      </label>
-                      <div className="relative">
-                        <GitBranch className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="text"
-                          value={syncBranch}
-                          onChange={(e) => setSyncBranch(e.target.value)}
-                          placeholder="main"
-                          className="w-full h-9 pl-8 pr-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                        Subfolder <span className="text-zinc-400 font-normal">(optional)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={syncFolder}
-                        onChange={(e) => setSyncFolder(e.target.value)}
-                        placeholder="Root (/)"
-                        className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                      Commit Message
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={commitMessage}
-                      onChange={(e) => setCommitMessage(e.target.value)}
-                      placeholder="Push code from Lostatom"
-                      className="w-full h-9 px-3 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 transition-colors"
-                    />
-                  </div>
-
-                  <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none pt-0.5">
-                    <input
-                      type="checkbox"
-                      checked={enableGitHubPages}
-                      onChange={(e) => setEnableGitHubPages(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
-                    />
-                    <span>Enable GitHub Pages for this branch</span>
-                  </label>
-
-                  <div className="flex items-center justify-end gap-2 pt-1">
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setSyncOpen(false)}
-                      className="h-9 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors cursor-pointer"
+                      className="h-9 px-3 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      Cancel
+                      Done
+                    </button>
+                    <a
+                      href={syncResult.repoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-9 inline-flex items-center justify-center px-3 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Open Repo
+                    </a>
+                    <a
+                      href={syncResult.commitUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <span>View Commit</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSyncGitHub} className="flex flex-col min-h-0 flex-1">
+                <div className="px-6 pt-4 shrink-0">
+                  <div
+                    role="tablist"
+                    aria-label="Repository target mode"
+                    className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-white/[0.05] border border-zinc-200/70 dark:border-white/[0.06]"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={syncMode === 'existing'}
+                      onClick={() => setSyncMode('existing')}
+                      className={`h-8 text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                        syncMode === 'existing'
+                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      Existing Repository
                     </button>
                     <button
-                      type="submit"
-                      disabled={syncing}
-                      className="h-9 flex-1 inline-flex items-center justify-center gap-2 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                      type="button"
+                      role="tab"
+                      aria-selected={syncMode === 'new'}
+                      onClick={() => setSyncMode('new')}
+                      className={`h-8 text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                        syncMode === 'new'
+                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
                     >
-                      <GitHubLogo className="w-3.5 h-3.5" />
-                      <span>
-                        {syncing
-                          ? 'Pushing...'
-                          : syncMode === 'new'
-                            ? 'Create Repo & Push'
-                            : 'Push to GitHub'}
-                      </span>
+                      New Repository
                     </button>
                   </div>
-                </form>
-              </div>
+                </div>
+
+                <div className="p-6 space-y-5 overflow-y-auto flex-1">
+                  {syncError && (
+                    <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300 space-y-2">
+                      <p className="leading-relaxed">{syncError}</p>
+                      {/connect|401|account|token|permission/i.test(syncError) && (
+                        <button
+                          type="button"
+                          onClick={onConnectGitHub}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
+                        >
+                          <GitHubLogo className="w-3 h-3" />
+                          <span>Reconnect GitHub</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Section 1: Destination */}
+                  <div className="space-y-3.5">
+                    {syncMode === 'existing' ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="wb-github-repo-target"
+                            className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                          >
+                            Target Repository
+                          </label>
+                          <div className="flex items-center gap-3">
+                            {githubRepos.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setCustomRepoInputMode((v) => !v)}
+                                className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer transition-colors"
+                              >
+                                {customRepoInputMode ? 'Pick from list' : 'Enter owner/repo'}
+                              </button>
+                            )}
+                            {onRefreshGitHubRepos && (
+                              <button
+                                type="button"
+                                onClick={handleRefreshRepos}
+                                disabled={refreshingRepos}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${refreshingRepos ? 'animate-spin' : ''}`} />
+                                <span>Refresh</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {githubPrefs.recentRepos.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500 mr-0.5">
+                              Recent:
+                            </span>
+                            {githubPrefs.recentRepos.slice(0, 4).map((entry) => {
+                              const active = selectedRepo === entry.fullName;
+                              return (
+                                <button
+                                  key={entry.fullName}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedRepo(entry.fullName);
+                                    setSyncBranch(entry.branch || 'main');
+                                    setSyncFolder(entry.targetDir || '');
+                                    setCustomRepoInputMode(
+                                      githubRepos.length > 0 &&
+                                        !githubRepos.some((r) => r.fullName === entry.fullName),
+                                    );
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                                      : 'bg-zinc-50 dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/[0.1] hover:border-zinc-400 dark:hover:border-white/25'
+                                  }`}
+                                >
+                                  {entry.fullName.split('/').pop()}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {githubRepos.length > 0 && !customRepoInputMode ? (
+                          <select
+                            id="wb-github-repo-target"
+                            value={selectedRepo}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setSelectedRepo(next);
+                              const matched = githubRepos.find((r) => r.fullName === next);
+                              if (matched?.defaultBranch) {
+                                setSyncBranch(matched.defaultBranch);
+                              }
+                            }}
+                            className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                          >
+                            {githubRepos.map((repo) => (
+                              <option key={repo.id} value={repo.fullName}>
+                                {repo.fullName} {repo.isPrivate ? '(Private)' : '(Public)'}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            id="wb-github-repo-target"
+                            type="text"
+                            required
+                            value={selectedRepo}
+                            onChange={(e) => setSelectedRepo(e.target.value)}
+                            placeholder="owner/repository"
+                            className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div>
+                          <label
+                            htmlFor="wb-github-new-repo"
+                            className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                          >
+                            Repository Name
+                          </label>
+                          <input
+                            id="wb-github-new-repo"
+                            type="text"
+                            required
+                            value={newRepoName}
+                            onChange={(e) => setNewRepoName(e.target.value)}
+                            placeholder="my-website-build"
+                            className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                          />
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={syncPrivate}
+                            onChange={(e) => setSyncPrivate(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
+                          />
+                          <span>Create as private repository</span>
+                        </label>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="wb-github-branch"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                        >
+                          Branch
+                        </label>
+                        <div className="relative">
+                          <GitBranch className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="wb-github-branch"
+                            type="text"
+                            value={syncBranch}
+                            onChange={(e) => setSyncBranch(e.target.value)}
+                            placeholder="main"
+                            className="w-full h-9 pl-8 pr-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="wb-github-folder"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                        >
+                          Subfolder <span className="text-zinc-400 font-normal">(optional)</span>
+                        </label>
+                        <input
+                          id="wb-github-folder"
+                          type="text"
+                          value={syncFolder}
+                          onChange={(e) => setSyncFolder(e.target.value)}
+                          placeholder="Root (/)"
+                          className="w-full h-9 px-3 text-xs font-mono bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2: Commit Details & Hosting */}
+                  <div className="pt-4 border-t border-zinc-200/80 dark:border-white/[0.08] space-y-3.5">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="wb-github-commit-message"
+                          className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                        >
+                          Commit Message
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`text-[11px] font-mono tabular-nums ${
+                              commitMessage.length > 72
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-zinc-400 dark:text-zinc-500'
+                            }`}
+                          >
+                            {commitMessage.length}/72
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowCommitDescription((v) => !v)}
+                            className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer transition-colors"
+                          >
+                            {showCommitDescription ? 'Hide description' : 'Add description'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="wb-github-commit-message"
+                          type="text"
+                          value={commitMessage}
+                          onChange={(e) => setCommitMessage(e.target.value)}
+                          maxLength={140}
+                          placeholder={`e.g. feat: update ${project.title} styles`}
+                          className="w-full h-9 pl-3 pr-8 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors"
+                        />
+                        {commitMessage && (
+                          <button
+                            type="button"
+                            onClick={() => setCommitMessage('')}
+                            aria-label="Clear commit message"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {!commitMessage.trim() && (
+                        <p className="mt-1.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+                          Leave blank to use default:{' '}
+                          <span className="font-mono text-zinc-500 dark:text-zinc-400">
+                            {syncMode === 'new'
+                              ? `Initial commit: ${project.title}`
+                              : isModified
+                                ? `Push modified ${project.title} from Lostatom`
+                                : `Push ${project.title} from Lostatom`}
+                          </span>
+                        </p>
+                      )}
+                      {showCommitDescription && (
+                        <textarea
+                          rows={2}
+                          value={commitDescription}
+                          onChange={(e) => setCommitDescription(e.target.value)}
+                          maxLength={1000}
+                          placeholder="Optional extended description explaining what changed and why..."
+                          aria-label="Extended commit description"
+                          className="mt-2 w-full px-3 py-2 text-xs bg-zinc-50 dark:bg-black border border-zinc-300 dark:border-white/[0.12] rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-900 dark:focus:border-white/40 focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors resize-none"
+                        />
+                      )}
+                    </div>
+
+                    <label className="flex items-center justify-between gap-3 pt-0.5 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={enableGitHubPages}
+                          onChange={(e) => setEnableGitHubPages(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
+                        />
+                        <span>Enable GitHub Pages</span>
+                      </span>
+                      <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                        Deploy from branch
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="px-6 py-4 border-t border-zinc-200 dark:border-white/[0.08] flex items-center justify-end gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSyncOpen(false)}
+                    className="h-9 px-4 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={syncing}
+                    className="h-9 flex-1 sm:flex-initial sm:min-w-[170px] inline-flex items-center justify-center gap-2 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {syncing ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <GitHubLogo className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {syncing
+                        ? 'Pushing...'
+                        : syncMode === 'new'
+                          ? 'Create Repo & Push'
+                          : 'Push to GitHub'}
+                    </span>
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         </div>
@@ -1101,7 +1454,7 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
               ref={previewIframeRef}
               title={`${project.title} live preview`}
               srcDoc={debouncedDoc}
-              sandbox="allow-scripts allow-forms allow-modals"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
               className="w-full flex-1 border-0 bg-white"
             />
           </div>

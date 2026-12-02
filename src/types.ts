@@ -98,6 +98,7 @@ export interface GitHubSyncResult {
   branch: string;
   repoFullName: string;
   filesUpdated: string[];
+  alreadyUpToDate?: boolean;
   pagesUrl?: string;
 }
 

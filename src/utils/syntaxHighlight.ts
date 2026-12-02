@@ -7,6 +7,8 @@ export type CodeLanguage =
   | 'json'
   | 'svg'
   | 'python'
+  | 'c'
+  | 'cpp'
   | 'markdown'
   | 'yaml'
   | 'sql'
@@ -41,6 +43,8 @@ export const LANGUAGE_LABELS: Record<CodeLanguage, string> = {
   json: 'JSON',
   svg: 'SVG',
   python: 'Python',
+  c: 'C',
+  cpp: 'C++',
   markdown: 'Markdown',
   yaml: 'YAML / Config',
   sql: 'SQL',
@@ -121,6 +125,16 @@ export function languageFromFilePath(filePath: string): {
     case 'pyw':
     case 'pyi':
       return { language: 'python', hasKnownExtension: true };
+    case 'c':
+    case 'h':
+      return { language: 'c', hasKnownExtension: true };
+    case 'cpp':
+    case 'cc':
+    case 'cxx':
+    case 'hpp':
+    case 'hh':
+    case 'hxx':
+      return { language: 'cpp', hasKnownExtension: true };
     case 'md':
     case 'mdx':
     case 'markdown':
@@ -168,12 +182,14 @@ export function detectCodeLanguage(
     return { language: 'svg', label: LANGUAGE_LABELS.svg, isAutoDetected: true };
   }
 
-  // 2. HTML document or markup fragments (avoid misclassifying JS/TS modules with JSX)
+  // 2. HTML document or markup fragments (avoid misclassifying JS/TS or C/C++ files)
   const looksLikeJsOrTs =
     /\b(import|export|interface|type|const|let|var|function)\b/.test(sample) || /=>/.test(sample);
+  const looksLikeCLikePreproc = /^\s*#\s*(include|define|ifdef|ifndef|pragma)\b/m.test(sample);
 
   if (
     !looksLikeJsOrTs &&
+    !looksLikeCLikePreproc &&
     (/<!doctype\s+html/i.test(sample) ||
       /<(html|head|body|meta|title|header|main|section|nav|footer|div|span|h[1-6]|p|a|ul|ol|li|button|form|input|script|style|img|link)[\s>/]/i.test(
         sample,
@@ -201,7 +217,7 @@ export function detectCodeLanguage(
   // 4. Python
   if (
     /^\s*def\s+[a-zA-Z_]\w*\s*\(/m.test(sample) ||
-    /^\s*(from\s+\S+\s+import\s+|import\s+[a-zA-Z_]\w*)/m.test(sample) && /:\s*$/m.test(sample) ||
+    (/^\s*(from\s+\S+\s+import\s+|import\s+[a-zA-Z_]\w*)/m.test(sample) && /:\s*$/m.test(sample)) ||
     /if\s+__name__\s*==\s*['"]__main__['"]/.test(sample)
   ) {
     return { language: 'python', label: LANGUAGE_LABELS.python, isAutoDetected: true };
@@ -217,7 +233,40 @@ export function detectCodeLanguage(
     return { language: 'shell', label: LANGUAGE_LABELS.shell, isAutoDetected: true };
   }
 
-  // 7. CSS stylesheet rules & custom properties
+  // 7. C++ and C (evaluated before CSS/JS/TS so braces, `const`, `for`, `while`, `if` do not misclassify)
+  const hasJsOnlyMarkers = /\b(function|let|var|export)\b/.test(sample) || /=>/.test(sample);
+  const hasCppMarkers =
+    /#\s*include\s*<(?:iostream|fstream|sstream|vector|string|array|deque|list|map|set|unordered_map|unordered_set|algorithm|memory|utility|tuple|optional|variant|span|thread|mutex|chrono|cmath|cstdio|cstdlib|cstring|cassert|bits\/stdc\+\+\.h)>/.test(
+      sample,
+    ) ||
+    /\bstd::/.test(sample) ||
+    /\busing\s+namespace\s+[a-zA-Z_]\w*\s*;/.test(sample) ||
+    /\b(?:cout|cerr|clog|cin)\s*(?:<<|>>)/.test(sample) ||
+    /\btemplate\s*<\s*(?:typename|class)\b/.test(sample) ||
+    /\b(?:nullptr|constexpr|consteval|constinit|noexcept|decltype|static_cast|dynamic_cast|reinterpret_cast|const_cast|override)\b/.test(
+      sample,
+    ) ||
+    /\bclass\s+[A-Z_]\w*\s*(?::\s*(?:public|private|protected)\s+[A-Za-z_]\w*|\{)/.test(sample);
+
+  if (hasCppMarkers && !hasJsOnlyMarkers) {
+    return { language: 'cpp', label: LANGUAGE_LABELS.cpp, isAutoDetected: true };
+  }
+
+  const hasCMarkers =
+    /#\s*include\s*(?:<[a-zA-Z0-9_./]+\.h>|"[^"\n]+\.h")/.test(sample) ||
+    /^\s*#\s*(?:define|ifdef|ifndef|pragma)\b/m.test(sample) ||
+    /\b(?:printf|fprintf|sprintf|snprintf|scanf|sscanf|malloc|calloc|realloc|free|memcpy|memset|strlen|strcmp)\s*\(/.test(
+      sample,
+    ) ||
+    /\btypedef\s+(?:struct|enum|union)\b/.test(sample) ||
+    /\bstruct\s+[a-zA-Z_]\w*\s*\{/.test(sample) ||
+    /\b(?:int|void)\s+main\s*\(/.test(sample);
+
+  if (hasCMarkers && !hasJsOnlyMarkers) {
+    return { language: 'c', label: LANGUAGE_LABELS.c, isAutoDetected: true };
+  }
+
+  // 8. CSS stylesheet rules & custom properties
   const hasCssMarkers =
     /@(media|keyframes|import|font-face|layer|supports|custom-variant)\b/.test(sample) ||
     /:root\s*\{/.test(sample) ||
@@ -228,7 +277,7 @@ export function detectCodeLanguage(
     return { language: 'css', label: LANGUAGE_LABELS.css, isAutoDetected: true };
   }
 
-  // 8. TypeScript vs JavaScript
+  // 9. TypeScript vs JavaScript
   const hasTsMarkers =
     /\b(interface|enum)\s+[A-Z]\w*/.test(sample) ||
     /\btype\s+[A-Z]\w*\s*=/.test(sample) ||
@@ -245,7 +294,7 @@ export function detectCodeLanguage(
     return { language: 'javascript', label: LANGUAGE_LABELS.javascript, isAutoDetected: true };
   }
 
-  // 9. Markdown headings / fenced code
+  // 10. Markdown headings / fenced code
   if (/^#{1,6}\s+\S+/m.test(sample) || /^```/m.test(sample)) {
     return { language: 'markdown', label: LANGUAGE_LABELS.markdown, isAutoDetected: true };
   }
@@ -549,6 +598,179 @@ const SHELL_KEYWORDS = new Set([
   'git',
   'docker',
   'sudo',
+]);
+
+const C_KEYWORDS = new Set([
+  'auto',
+  'break',
+  'case',
+  'const',
+  'continue',
+  'default',
+  'do',
+  'else',
+  'enum',
+  'extern',
+  'for',
+  'goto',
+  'if',
+  'inline',
+  'register',
+  'restrict',
+  'return',
+  'sizeof',
+  'static',
+  'struct',
+  'switch',
+  'typedef',
+  'union',
+  'volatile',
+  'while',
+  '_Alignas',
+  '_Alignof',
+  '_Atomic',
+  '_Bool',
+  '_Complex',
+  '_Generic',
+  '_Imaginary',
+  '_Noreturn',
+  '_Static_assert',
+  '_Thread_local',
+]);
+
+const CPP_KEYWORDS = new Set([
+  ...C_KEYWORDS,
+  'alignas',
+  'alignof',
+  'and',
+  'and_eq',
+  'asm',
+  'bitand',
+  'bitor',
+  'catch',
+  'class',
+  'compl',
+  'concept',
+  'consteval',
+  'constexpr',
+  'constinit',
+  'const_cast',
+  'co_await',
+  'co_return',
+  'co_yield',
+  'decltype',
+  'delete',
+  'dynamic_cast',
+  'explicit',
+  'export',
+  'final',
+  'friend',
+  'mutable',
+  'namespace',
+  'new',
+  'noexcept',
+  'not',
+  'not_eq',
+  'operator',
+  'or',
+  'or_eq',
+  'override',
+  'private',
+  'protected',
+  'public',
+  'reinterpret_cast',
+  'requires',
+  'static_assert',
+  'static_cast',
+  'template',
+  'this',
+  'thread_local',
+  'throw',
+  'try',
+  'typeid',
+  'typename',
+  'using',
+  'virtual',
+  'xor',
+  'xor_eq',
+]);
+
+const C_TYPES = new Set([
+  'void',
+  'char',
+  'short',
+  'int',
+  'long',
+  'float',
+  'double',
+  'signed',
+  'unsigned',
+  'bool',
+  'size_t',
+  'ssize_t',
+  'ptrdiff_t',
+  'intptr_t',
+  'uintptr_t',
+  'int8_t',
+  'int16_t',
+  'int32_t',
+  'int64_t',
+  'uint8_t',
+  'uint16_t',
+  'uint32_t',
+  'uint64_t',
+  'FILE',
+]);
+
+const CPP_TYPES = new Set([
+  ...C_TYPES,
+  'wchar_t',
+  'char8_t',
+  'char16_t',
+  'char32_t',
+  'nullptr_t',
+  'string',
+  'string_view',
+  'wstring',
+  'vector',
+  'array',
+  'deque',
+  'list',
+  'map',
+  'set',
+  'unordered_map',
+  'unordered_set',
+  'pair',
+  'tuple',
+  'optional',
+  'variant',
+  'any',
+  'span',
+  'unique_ptr',
+  'shared_ptr',
+  'weak_ptr',
+  'function',
+  'thread',
+  'mutex',
+  'std',
+]);
+
+const C_LITERALS = new Set([
+  'true',
+  'false',
+  'NULL',
+  'nullptr',
+  'EOF',
+  'EXIT_SUCCESS',
+  'EXIT_FAILURE',
+  'stdin',
+  'stdout',
+  'stderr',
+  'cin',
+  'cout',
+  'cerr',
+  'clog',
+  'endl',
 ]);
 
 function pushToken(tokens: SyntaxToken[], type: TokenType, value: string) {
@@ -1492,6 +1714,189 @@ export function tokenizeShell(code: string): SyntaxToken[] {
   return tokens;
 }
 
+export function tokenizeCLike(code: string, isCpp = false): SyntaxToken[] {
+  const tokens: SyntaxToken[] = [];
+  const keywords = isCpp ? CPP_KEYWORDS : C_KEYWORDS;
+  const types = isCpp ? CPP_TYPES : C_TYPES;
+  let i = 0;
+  const len = code.length;
+
+  while (i < len) {
+    const ch = code[i];
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /\s/.test(code[j])) j++;
+      pushToken(tokens, 'plain', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Single-line comment
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      const end = nl === -1 ? len : nl;
+      pushToken(tokens, 'comment', code.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Multi-line block comment
+    if (ch === '/' && code[i + 1] === '*') {
+      const close = code.indexOf('*/', i + 2);
+      const end = close === -1 ? len : close + 2;
+      pushToken(tokens, 'comment', code.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Preprocessor directive (#include, #define, #ifdef, #pragma...)
+    if (ch === '#') {
+      // Check if only spaces/tabs precede '#' on this line
+      let k = i - 1;
+      let atLineStart = true;
+      while (k >= 0 && code[k] !== '\n') {
+        if (code[k] !== ' ' && code[k] !== '\t') {
+          atLineStart = false;
+          break;
+        }
+        k--;
+      }
+      if (atLineStart) {
+        let j = i + 1;
+        while (j < len && (code[j] === ' ' || code[j] === '\t')) j++;
+        while (j < len && /[a-zA-Z0-9_]/.test(code[j])) j++;
+        const directive = code.slice(i, j);
+        pushToken(tokens, 'keyword', directive);
+        i = j;
+
+        // If #include, highlight <header.h> or "header.h" nicely
+        if (/^#\s*include$/.test(directive)) {
+          let sp = i;
+          while (sp < len && (code[sp] === ' ' || code[sp] === '\t')) sp++;
+          if (sp > i) {
+            pushToken(tokens, 'plain', code.slice(i, sp));
+            i = sp;
+          }
+          if (code[i] === '<') {
+            const close = code.indexOf('>', i + 1);
+            const nl = code.indexOf('\n', i + 1);
+            if (close !== -1 && (nl === -1 || close < nl)) {
+              pushToken(tokens, 'string', code.slice(i, close + 1));
+              i = close + 1;
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    // C++ raw string literal: R"delim(...)delim"
+    if (isCpp && ch === 'R' && code[i + 1] === '"') {
+      const openParen = code.indexOf('(', i + 2);
+      const nl = code.indexOf('\n', i + 2);
+      if (openParen !== -1 && (nl === -1 || openParen < nl)) {
+        const delim = code.slice(i + 2, openParen);
+        if (!/[\s()\\]/.test(delim)) {
+          const endMarker = `)${delim}"`;
+          const closeIdx = code.indexOf(endMarker, openParen + 1);
+          const end = closeIdx === -1 ? len : closeIdx + endMarker.length;
+          pushToken(tokens, 'string', code.slice(i, end));
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    // String or character literal (with optional L/u/U/u8 prefix)
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === quote || code[j] === '\n') {
+          if (code[j] === quote) j++;
+          break;
+        }
+        j++;
+      }
+      pushToken(tokens, 'string', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Numbers (hex, binary, decimal, float with optional C++ digit separators ' and suffixes)
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(code[i + 1] || ''))) {
+      let j = i + 1;
+      while (j < len && /[0-9a-fA-FxXbB.'_uUlLfF]/.test(code[j])) {
+        if ((code[j] === 'e' || code[j] === 'E' || code[j] === 'p' || code[j] === 'P') && (code[j + 1] === '+' || code[j + 1] === '-')) {
+          j += 2;
+          continue;
+        }
+        j++;
+      }
+      pushToken(tokens, 'number', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Identifiers, keywords, types, literals, functions, properties
+    if (/[a-zA-Z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[a-zA-Z0-9_]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+
+      let k = j;
+      while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+      const isCall = code[k] === '(';
+      const isScopePrefix = code[j] === ':' && code[j + 1] === ':';
+
+      // Check preceded by . or ->
+      let p = i - 1;
+      while (p >= 0 && (code[p] === ' ' || code[p] === '\t')) p--;
+      const isMember =
+        (p >= 0 && code[p] === '.') || (p >= 1 && code[p] === '>' && code[p - 1] === '-');
+
+      if (keywords.has(word)) {
+        pushToken(tokens, 'keyword', word);
+      } else if (types.has(word) || isScopePrefix) {
+        pushToken(tokens, 'tag', word);
+      } else if (C_LITERALS.has(word)) {
+        pushToken(tokens, 'attr', word);
+      } else if (isCall) {
+        pushToken(tokens, 'function', word);
+      } else if (isMember) {
+        pushToken(tokens, 'property', word);
+      } else {
+        pushToken(tokens, 'plain', word);
+      }
+      i = j;
+      continue;
+    }
+
+    if ('{}()[]'.includes(ch)) {
+      pushToken(tokens, 'bracket', ch);
+      i++;
+      continue;
+    }
+
+    if ('+-*/%=<>!&|^~?:.;,'.includes(ch)) {
+      pushToken(tokens, 'operator', ch);
+      i++;
+      continue;
+    }
+
+    pushToken(tokens, 'plain', ch);
+    i++;
+  }
+
+  return tokens;
+}
+
 export function tokenizeCode(code: string, language: CodeLanguage): SyntaxToken[] {
   const MAX_HIGHLIGHT_CHARS = 100000;
   const head = code.slice(0, MAX_HIGHLIGHT_CHARS);
@@ -1518,6 +1923,12 @@ export function tokenizeCode(code: string, language: CodeLanguage): SyntaxToken[
       break;
     case 'python':
       tokens = tokenizePython(head);
+      break;
+    case 'c':
+      tokens = tokenizeCLike(head, false);
+      break;
+    case 'cpp':
+      tokens = tokenizeCLike(head, true);
       break;
     case 'markdown':
       tokens = tokenizeMarkdown(head);

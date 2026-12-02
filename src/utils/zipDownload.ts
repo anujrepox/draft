@@ -989,6 +989,16 @@ function createPreviewRuntimeScript(
     var origWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
     window.open = function(url, target, features) {
       var str = typeof url === 'string' ? url.trim() : '';
+      var isPopupOrAuth =
+        !str ||
+        /^about:blank$/i.test(str) ||
+        Boolean(features) ||
+        target === '_blank' ||
+        /(?:__\\/auth\\/|accounts\\.google\\.com|github\\.com\\/login|login\\.microsoftonline\\.com|appleid\\.apple\\.com|oauth|firebaseapp\\.com|web\\.app)/i.test(str);
+      if (isPopupOrAuth && origWindowOpen) {
+        var popupWin = origWindowOpen(url, target, features);
+        if (popupWin) return popupWin;
+      }
       if (str && !/^(https?:)?\\/\\//i.test(str)) {
         navigateWithinPreview(str);
         return window;

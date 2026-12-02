@@ -189,6 +189,36 @@ export const ImageAssetFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' 
   </svg>
 );
 
+export const CFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#2563EB" />
+    <path
+      d="M15.6 9.3a4.5 4.5 0 1 0 0 5.4"
+      stroke="#FFFFFF"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const CppFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#4F46E5" />
+    <path
+      d="M10.8 9.2a3.9 3.9 0 1 0 0 5.6"
+      stroke="#FFFFFF"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+    />
+    <path
+      d="M13.6 10.4v3.2M12 12h3.2M18 10.4v3.2M16.4 12h3.2"
+      stroke="#FFFFFF"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
 export const GenericCodeFileIcon: React.FC<{ color?: string; className?: string }> = ({
   color = '#71717A',
   className = 'w-4 h-4',
@@ -229,6 +259,19 @@ export const LanguageFileIcon: React.FC<{ language: string; className?: string }
   }
   if (ext === 'jsx' || ext === 'tsx') {
     return <ReactFileIcon className={className} />;
+  }
+  if (ext === 'c' || ext === 'h') {
+    return <CFileIcon className={className} />;
+  }
+  if (
+    ext === 'cpp' ||
+    ext === 'cc' ||
+    ext === 'cxx' ||
+    ext === 'hpp' ||
+    ext === 'hh' ||
+    ext === 'hxx'
+  ) {
+    return <CppFileIcon className={className} />;
   }
   if (ext === 'json' || ext === 'jsonc') {
     return <JsonFileIcon className={className} />;

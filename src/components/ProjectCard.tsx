@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Code2, Download, Check, Lock } from 'lucide-react';
+import { Code2, Download, Check, Lock, Trash2 } from 'lucide-react';
 import { ProjectItem } from '../types';
 import { buildPreviewSrcDoc, formatPrice } from '../utils/zipDownload';
 
 interface ProjectCardProps {
   project: ProjectItem;
   isOwned: boolean;
+  canDelete?: boolean;
+  onDelete?: (project: ProjectItem) => Promise<void> | void;
   onInspect: (project: ProjectItem, startInEditor?: boolean) => void;
   onOpenInWorkspace?: (project: ProjectItem) => void;
   onDownloadOrBuy: (project: ProjectItem) => void;
@@ -43,11 +45,15 @@ function formatLastUpdated(tsMs: number): string {
 export const ProjectCard: React.FC<ProjectCardProps> = ({
   project,
   isOwned,
+  canDelete = false,
+  onDelete,
   onInspect,
   onOpenInWorkspace,
   onDownloadOrBuy,
 }) => {
   const [imgError, setImgError] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     setImgError(false);
@@ -112,12 +118,54 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
             </span>
             <span className="truncate">{project.stackLabel}</span>
           </div>
-          {isOwned && !isFree && (
-            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium shrink-0">
-              <Check className="w-3 h-3" />
-              Licensed
-            </span>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isOwned && !isFree && (
+              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                <Check className="w-3 h-3" />
+                Licensed
+              </span>
+            )}
+            {canDelete && onDelete && (
+              confirmingDelete ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={async () => {
+                      setDeleting(true);
+                      try {
+                        await onDelete(project);
+                      } finally {
+                        setDeleting(false);
+                        setConfirmingDelete(false);
+                      }
+                    }}
+                    className="px-2 py-0.5 text-[11px] font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer disabled:opacity-50"
+                  >
+                    {deleting ? 'Removing...' : 'Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => setConfirmingDelete(false)}
+                    className="px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(true)}
+                  aria-label={`Remove ${project.title}`}
+                  title="Remove project from catalog"
+                  className="p-1 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )
+            )}
+          </div>
         </div>
 
         <h3 className="font-display text-[17px] font-semibold text-zinc-950 dark:text-zinc-50 tracking-tight leading-snug mb-1.5">

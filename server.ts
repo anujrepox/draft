@@ -228,7 +228,7 @@ function setNamedCookie(
   const encoded = encodeURIComponent(tokenValue);
   res.setHeader(
     'Set-Cookie',
-    `${cookieName}=${encoded}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None`,
+    `${cookieName}=${encoded}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`,
   );
 }
 
@@ -786,6 +786,7 @@ async function githubFetch(
   apiPath: string,
   accessToken?: string,
   init: RequestInit = {},
+  timeoutMs = 25000,
 ): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -796,7 +797,8 @@ async function githubFetch(
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  return fetch(`https://api.github.com${apiPath}`, { ...init, headers });
+  const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
+  return fetch(`https://api.github.com${apiPath}`, { ...init, headers, signal });
 }
 
 interface GitTreeItem {
@@ -1257,7 +1259,7 @@ async function startServer() {
     if (matched.contentType.startsWith('text/html')) {
       res.setHeader(
         'Content-Security-Policy',
-        'sandbox allow-scripts allow-forms allow-modals allow-popups',
+        'sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox',
       );
       const htmlStr = matched.buffer
         .toString('utf8')
@@ -1546,7 +1548,8 @@ async function startServer() {
         issuedAt: Date.now(),
       });
 
-      setSessionCookie(res, encrypted, 60 * 60 * 24 * 7);
+      const thirtyDaysSec = 60 * 60 * 24 * 30;
+      setSessionCookie(res, encrypted, thirtyDaysSec);
 
       // Single-use handoff token so the iframe can set its own cookie even if browser isolates popup cookies
       const now = Date.now();
@@ -1610,7 +1613,7 @@ async function startServer() {
       return;
     }
     oauthHandoffs.delete(handoff);
-    setSessionCookie(res, record.encryptedSession, 60 * 60 * 24 * 7);
+    setSessionCookie(res, record.encryptedSession, 60 * 60 * 24 * 30);
     res.json({ connected: true, user: record.user });
   });
 
@@ -1673,7 +1676,8 @@ async function startServer() {
         issuedAt: Date.now(),
       });
 
-      setSessionCookie(res, encrypted, 60 * 60 * 24 * 7);
+      const thirtyDaysSec = 60 * 60 * 24 * 30;
+      setSessionCookie(res, encrypted, thirtyDaysSec);
       res.json({ connected: true, user: userSummary });
     } catch {
       res.status(502).json({ error: 'Failed to reach GitHub API.' });
@@ -1700,7 +1704,7 @@ async function startServer() {
 
     try {
       const ghRes = await githubFetch(
-        '/user/repos?sort=updated&per_page=30&affiliation=owner,collaborator',
+        '/user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator',
         session.accessToken,
       );
       if (!ghRes.ok) {
@@ -1879,8 +1883,14 @@ async function startServer() {
 
       res.json({ repoUrl: targetRepoUrl });
     } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Unable to push project to GitHub.',
+      const isTimeout =
+        err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+      res.status(isTimeout ? 504 : 400).json({
+        error: isTimeout
+          ? 'GitHub API request timed out while pushing. Please try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to push project to GitHub.',
       });
     }
   });
@@ -1912,15 +1922,20 @@ async function startServer() {
     const cssCode = typeof req.body?.cssCode === 'string' ? req.body.cssCode.slice(0, 100000) : '';
     const jsCode = typeof req.body?.jsCode === 'string' ? req.body.jsCode.slice(0, 100000) : '';
     const rawFiles = Array.isArray(req.body?.files)
-      ? (req.body.files as Array<{ path?: unknown; content?: unknown }>)
+      ? (req.body.files as Array<{ path?: unknown; content?: unknown; encoding?: unknown }>)
           .filter(
-            (f): f is { path: string; content: string } =>
+            (f): f is { path: string; content: string; encoding?: unknown } =>
               typeof f?.path === 'string' && typeof f?.content === 'string',
           )
-          .map((f) => ({
-            path: f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
-            content: f.content.slice(0, 1500000),
-          }))
+          .map((f) => {
+            const encoding: 'utf-8' | 'base64' = f.encoding === 'base64' ? 'base64' : 'utf-8';
+            const maxLen = encoding === 'base64' ? 4_000_000 : 1_500_000;
+            return {
+              path: f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
+              content: f.content.slice(0, maxLen),
+              encoding,
+            };
+          })
           .filter((f) => f.path && !f.path.includes('..') && !f.path.startsWith('.git/'))
           .slice(0, 200)
       : [];
@@ -2048,12 +2063,13 @@ async function startServer() {
       const commitMessage = rawCommitMessage || `Sync ${title} updates from Lostatom`;
 
       const prefix = cleanDir ? `${cleanDir}/` : '';
-      let filesToSync: Array<{ path: string; content: string }> = [];
+      let filesToSync: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }> = [];
 
       if (rawFiles.length > 0) {
         filesToSync = rawFiles.map((f) => ({
           path: `${prefix}${f.path}`,
           content: f.content,
+          encoding: f.encoding,
         }));
       } else {
         // Link styles.css and script.js into index.html if needed
@@ -2069,16 +2085,20 @@ async function startServer() {
             : `${exportHtml}\n<script src="./script.js"></script>`;
         }
 
-        filesToSync = [{ path: `${prefix}index.html`, content: exportHtml }];
-        if (cssCode.trim()) filesToSync.push({ path: `${prefix}styles.css`, content: cssCode });
-        if (jsCode.trim()) filesToSync.push({ path: `${prefix}script.js`, content: jsCode });
+        filesToSync = [{ path: `${prefix}index.html`, content: exportHtml, encoding: 'utf-8' }];
+        if (cssCode.trim()) {
+          filesToSync.push({ path: `${prefix}styles.css`, content: cssCode, encoding: 'utf-8' });
+        }
+        if (jsCode.trim()) {
+          filesToSync.push({ path: `${prefix}script.js`, content: jsCode, encoding: 'utf-8' });
+        }
       }
 
       if (includeHostingConfigs) {
         for (const cfg of buildHostingConfigFiles()) {
           const targetPath = `${prefix}${cfg.path}`;
           if (!filesToSync.some((f) => f.path.toLowerCase() === targetPath.toLowerCase())) {
-            filesToSync.push({ path: targetPath, content: cfg.content });
+            filesToSync.push({ path: targetPath, content: cfg.content, encoding: 'utf-8' });
           }
         }
       }
@@ -2086,6 +2106,7 @@ async function startServer() {
         filesToSync.push({
           path: 'README.md',
           content: `# ${title}\n\nPushed from Lostatom Workspace.\n`,
+          encoding: 'utf-8',
         });
       }
 
@@ -2093,7 +2114,7 @@ async function startServer() {
       // When a repository was just created with auto_init: true, retry briefly for GitHub's async initial commit.
       let branchExists = false;
       let baseCommitSha: string | null = null;
-      const retryDelays = createdNewRepo ? [0, 450, 750, 1100] : [0];
+      const retryDelays = createdNewRepo ? [0, 400, 700] : [0];
 
       for (const delayMs of retryDelays) {
         if (delayMs > 0) {
@@ -2124,8 +2145,82 @@ async function startServer() {
       }
 
       let commitSha = '';
+      let remainingFiles = filesToSync;
+      let changedFilePaths: string[] = [];
+      let alreadyUpToDate = false;
 
-      if (baseCommitSha) {
+      // If the repository is completely empty (no commits yet), seed ONE bootstrap file via Contents API
+      // so GitHub initializes the Git database, then push all remaining files in a single atomic tree commit.
+      if (!baseCommitSha && filesToSync.length > 0) {
+        const bootstrapFile =
+          filesToSync.find((f) => f.path.toLowerCase() === 'readme.md') ||
+          filesToSync.find((f) => f.encoding === 'utf-8') ||
+          filesToSync[0];
+        const encodedPath = bootstrapFile.path.split('/').map(encodeURIComponent).join('/');
+        const base64Content =
+          bootstrapFile.encoding === 'base64'
+            ? bootstrapFile.content
+            : Buffer.from(bootstrapFile.content, 'utf8').toString('base64');
+
+        const putRes = await githubFetch(
+          `/repos/${owner}/${repo}/contents/${encodedPath}`,
+          session.accessToken,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: commitMessage,
+              content: base64Content,
+            }),
+          },
+        );
+
+        if (putRes.ok) {
+          const putJson = (await putRes.json()) as { commit?: { sha?: string } };
+          const seedSha = putJson.commit?.sha || null;
+          if (seedSha) {
+            baseCommitSha = seedSha;
+            commitSha = seedSha;
+            branchExists = targetBranch === defaultBranch;
+            changedFilePaths.push(bootstrapFile.path);
+            remainingFiles = filesToSync.filter((f) => f !== bootstrapFile);
+          }
+        } else if (putRes.status === 422 || putRes.status === 409) {
+          // auto_init may have finished just before PUT; re-read default branch ref
+          const defaultRefRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+            session.accessToken,
+          );
+          if (defaultRefRes.ok) {
+            const defData = (await defaultRefRes.json()) as { object?: { sha?: string } };
+            baseCommitSha = defData.object?.sha || null;
+            branchExists = targetBranch === defaultBranch && Boolean(baseCommitSha);
+          }
+        } else {
+          const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
+          const msg = errBody.message || `Failed to commit ${bootstrapFile.path}.`;
+          if (putRes.status === 404 || putRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
+            throw new Error(
+              `GitHub could not write "${bootstrapFile.path}" to ${owner}/${repo} (${msg}). Make sure your GitHub token has repository write permission ('repo' scope on classic PAT, or Contents: Read & write on fine-grained PAT).`,
+            );
+          }
+          throw new Error(msg);
+        }
+
+        if (!baseCommitSha) {
+          const fallbackRefRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+            session.accessToken,
+          );
+          if (fallbackRefRes.ok) {
+            const defData = (await fallbackRefRes.json()) as { object?: { sha?: string } };
+            baseCommitSha = defData.object?.sha || null;
+            branchExists = targetBranch === defaultBranch && Boolean(baseCommitSha);
+          }
+        }
+      }
+
+      if (baseCommitSha && (remainingFiles.length > 0 || !branchExists)) {
         const baseCommitRes = await githubFetch(
           `/repos/${owner}/${repo}/git/commits/${baseCommitSha}`,
           session.accessToken,
@@ -2139,58 +2234,168 @@ async function startServer() {
           throw new Error('Could not read repository tree.');
         }
 
-        const treeRes = await githubFetch(`/repos/${owner}/${repo}/git/trees`, session.accessToken, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            base_tree: baseTreeSha,
-            tree: filesToSync.map((file) => ({
+        // Fast diff: fetch existing remote blob SHA-1 hashes so unchanged files are skipped
+        let filesToUpload = remainingFiles;
+        if (remainingFiles.length > 0) {
+          const existingTreeRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/trees/${baseTreeSha}?recursive=1`,
+            session.accessToken,
+            {},
+            15000,
+          ).catch(() => null);
+
+          if (existingTreeRes && existingTreeRes.ok) {
+            const existingTreeJson = (await existingTreeRes.json().catch(() => null)) as {
+              truncated?: boolean;
+              tree?: Array<{ path?: string; type?: string; sha?: string }>;
+            } | null;
+
+            if (existingTreeJson && !existingTreeJson.truncated && Array.isArray(existingTreeJson.tree)) {
+              const remoteShaByPath = new Map<string, string>();
+              for (const item of existingTreeJson.tree) {
+                if (item.type === 'blob' && item.path && item.sha) {
+                  remoteShaByPath.set(item.path, item.sha);
+                }
+              }
+
+              filesToUpload = remainingFiles.filter((file) => {
+                const remoteSha = remoteShaByPath.get(file.path);
+                if (!remoteSha) return true;
+                const rawBuf =
+                  file.encoding === 'base64'
+                    ? Buffer.from(file.content, 'base64')
+                    : Buffer.from(file.content, 'utf8');
+                const localSha = crypto
+                  .createHash('sha1')
+                  .update(`blob ${rawBuf.length}\0`)
+                  .update(rawBuf)
+                  .digest('hex');
+                return localSha !== remoteSha;
+              });
+            }
+          }
+        }
+
+        if (filesToUpload.length > 0) {
+          changedFilePaths.push(...filesToUpload.map((f) => f.path));
+
+          type TreeEntry =
+            | { path: string; mode: '100644'; type: 'blob'; sha: string }
+            | { path: string; mode: '100644'; type: 'blob'; content: string };
+
+          let inlineByteBudget = 750_000;
+          const filesNeedingBlob: Array<{ index: number; file: (typeof filesToUpload)[number] }> = [];
+          const treeEntries: Array<TreeEntry | null> = filesToUpload.map((file, index) => {
+            const byteLen = Buffer.byteLength(file.content, 'utf8');
+            if (file.encoding === 'base64' || byteLen > 65_536 || byteLen > inlineByteBudget) {
+              filesNeedingBlob.push({ index, file });
+              return null;
+            }
+            inlineByteBudget -= byteLen;
+            return {
               path: file.path,
               mode: '100644',
               type: 'blob',
               content: file.content,
-            })),
-          }),
-        });
-        if (!treeRes.ok) {
-          const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Failed to build GitHub file tree.');
-        }
-        const treeData = (await treeRes.json()) as { sha: string };
+            };
+          });
 
-        const commitRes = await githubFetch(
-          `/repos/${owner}/${repo}/git/commits`,
-          session.accessToken,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              message: commitMessage,
-              tree: treeData.sha,
-              parents: [baseCommitSha],
-            }),
-          },
-        );
-        if (!commitRes.ok) {
-          const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Failed to create Git commit.');
-        }
-        const commitData = (await commitRes.json()) as { sha: string };
-        commitSha = commitData.sha;
+          const BLOB_CONCURRENCY = 8;
+          for (let i = 0; i < filesNeedingBlob.length; i += BLOB_CONCURRENCY) {
+            const batch = filesNeedingBlob.slice(i, i + BLOB_CONCURRENCY);
+            await Promise.all(
+              batch.map(async ({ index, file }) => {
+                const blobRes = await githubFetch(
+                  `/repos/${owner}/${repo}/git/blobs`,
+                  session.accessToken,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      content: file.content,
+                      encoding: file.encoding,
+                    }),
+                  },
+                  35000,
+                );
+                if (!blobRes.ok) {
+                  const errBody = (await blobRes.json().catch(() => ({}))) as { message?: string };
+                  throw new Error(errBody.message || `Failed to upload ${file.path} to GitHub.`);
+                }
+                const blobJson = (await blobRes.json()) as { sha?: string };
+                if (!blobJson.sha) {
+                  throw new Error(`Missing blob SHA for ${file.path}.`);
+                }
+                treeEntries[index] = {
+                  path: file.path,
+                  mode: '100644',
+                  type: 'blob',
+                  sha: blobJson.sha,
+                };
+              }),
+            );
+          }
 
-        if (branchExists) {
-          const updateRefRes = await githubFetch(
-            `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(targetBranch)}`,
+          const treeRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/trees`,
             session.accessToken,
             {
-              method: 'PATCH',
+              method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ sha: commitSha, force: false }),
+              body: JSON.stringify({
+                base_tree: baseTreeSha,
+                tree: treeEntries.filter((entry): entry is TreeEntry => entry !== null),
+              }),
+            },
+            35000,
+          );
+          if (!treeRes.ok) {
+            const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
+            throw new Error(errBody.message || 'Failed to build GitHub file tree.');
+          }
+          const treeData = (await treeRes.json()) as { sha: string };
+
+          const commitRes = await githubFetch(
+            `/repos/${owner}/${repo}/git/commits`,
+            session.accessToken,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: commitMessage,
+                tree: treeData.sha,
+                parents: [baseCommitSha],
+              }),
             },
           );
-          if (!updateRefRes.ok) {
-            const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errBody.message || `Failed to update branch ${targetBranch}.`);
+          if (!commitRes.ok) {
+            const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
+            throw new Error(errBody.message || 'Failed to create Git commit.');
+          }
+          const commitData = (await commitRes.json()) as { sha: string };
+          commitSha = commitData.sha;
+        } else {
+          commitSha = baseCommitSha;
+          if (branchExists && changedFilePaths.length === 0) {
+            alreadyUpToDate = true;
+          }
+        }
+
+        if (branchExists) {
+          if (!alreadyUpToDate) {
+            const updateRefRes = await githubFetch(
+              `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(targetBranch)}`,
+              session.accessToken,
+              {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sha: commitSha, force: false }),
+              },
+            );
+            if (!updateRefRes.ok) {
+              const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
+              throw new Error(errBody.message || `Failed to update branch ${targetBranch}.`);
+            }
           }
         } else {
           const createRefRes = await githubFetch(
@@ -2210,53 +2415,8 @@ async function startServer() {
             throw new Error(errBody.message || `Failed to create branch ${targetBranch}.`);
           }
         }
-      } else {
-        // Fallback for completely empty repositories without initial commits
-        let activeFallbackBranch = branchExists ? targetBranch : '';
-        for (const file of filesToSync) {
-          const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
-          const existingFileRes = await githubFetch(
-            `/repos/${owner}/${repo}/contents/${encodedPath}${activeFallbackBranch ? `?ref=${encodeURIComponent(activeFallbackBranch)}` : ''}`,
-            session.accessToken,
-          );
-          let existingSha: string | undefined;
-          if (existingFileRes.ok) {
-            const existingFileJson = (await existingFileRes.json()) as { sha?: string };
-            existingSha = existingFileJson.sha;
-          }
-
-          const putRes = await githubFetch(
-            `/repos/${owner}/${repo}/contents/${encodedPath}`,
-            session.accessToken,
-            {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                message: commitMessage,
-                content: Buffer.from(file.content, 'utf8').toString('base64'),
-                ...(activeFallbackBranch ? { branch: activeFallbackBranch } : {}),
-                ...(existingSha ? { sha: existingSha } : {}),
-              }),
-            },
-          );
-          if (!putRes.ok) {
-            const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
-            const msg = errBody.message || `Failed to commit ${file.path}.`;
-            if (putRes.status === 404 || putRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
-              throw new Error(
-                `GitHub could not write "${file.path}" to ${owner}/${repo} (${msg}). Make sure your GitHub token has repository write permission ('repo' scope on classic PAT, or Contents: Read & write on fine-grained PAT).`,
-              );
-            }
-            throw new Error(msg);
-          }
-          const putJson = (await putRes.json()) as { commit?: { sha?: string } };
-          if (putJson.commit?.sha) {
-            commitSha = putJson.commit.sha;
-            if (!activeFallbackBranch) {
-              activeFallbackBranch = defaultBranch;
-            }
-          }
-        }
+      } else if (!baseCommitSha) {
+        throw new Error('Could not initialize target branch on GitHub repository.');
       }
 
       const shortSha = commitSha ? commitSha.slice(0, 7) : 'synced';
@@ -2270,13 +2430,15 @@ async function startServer() {
         const existingPagesRes = await githubFetch(
           `/repos/${owner}/${repo}/pages`,
           session.accessToken,
-        );
-        if (existingPagesRes.ok) {
+          {},
+          8000,
+        ).catch(() => null);
+        if (existingPagesRes && existingPagesRes.ok) {
           const existingPages = (await existingPagesRes.json().catch(() => ({}))) as {
             html_url?: string;
           };
           pagesUrl = existingPages.html_url;
-        } else {
+        } else if (existingPagesRes) {
           const enablePagesRes = await githubFetch(
             `/repos/${owner}/${repo}/pages`,
             session.accessToken,
@@ -2287,8 +2449,9 @@ async function startServer() {
                 source: { branch: targetBranch, path: pagesPath },
               }),
             },
-          );
-          if (enablePagesRes.ok) {
+            8000,
+          ).catch(() => null);
+          if (enablePagesRes && enablePagesRes.ok) {
             const pagesJson = (await enablePagesRes.json().catch(() => ({}))) as {
               html_url?: string;
             };
@@ -2304,12 +2467,19 @@ async function startServer() {
         shortSha,
         branch: targetBranch,
         repoFullName: `${owner}/${repo}`,
-        filesUpdated: filesToSync.map((f) => f.path),
+        filesUpdated: changedFilePaths,
+        ...(alreadyUpToDate ? { alreadyUpToDate: true } : {}),
         ...(pagesUrl ? { pagesUrl } : {}),
       });
     } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Unable to sync modifications to GitHub.',
+      const isTimeout =
+        err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+      res.status(isTimeout ? 504 : 400).json({
+        error: isTimeout
+          ? 'GitHub API request timed out while pushing. Please try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to sync modifications to GitHub.',
       });
     }
   });

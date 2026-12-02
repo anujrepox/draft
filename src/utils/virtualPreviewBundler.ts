@@ -535,14 +535,25 @@ export async function bundleWorkspaceWithEsbuild(
           args.importer === VIRTUAL_WRAPPER_PATH;
         const importerPath = isRootResolve ? '' : args.importer;
 
+        const qIdx = args.path.indexOf('?');
+        const cleanSpec = qIdx === -1 ? args.path : args.path.slice(0, qIdx);
+        const queryStr = qIdx === -1 ? '' : args.path.slice(qIdx + 1);
+        const queryParams = queryStr ? new URLSearchParams(queryStr) : null;
+
         if (
-          args.path.startsWith('.') ||
-          args.path.startsWith('/') ||
-          args.path.startsWith('@/') ||
-          args.path.startsWith('~/')
+          cleanSpec.startsWith('.') ||
+          cleanSpec.startsWith('/') ||
+          cleanSpec.startsWith('@/') ||
+          cleanSpec.startsWith('~/')
         ) {
           const found = findVirtualFile(fileMap, lowerMap, importerPath, args.path);
           if (found) {
+            if (queryParams?.has('raw')) {
+              return { path: found.path, namespace: 'virtual-raw' };
+            }
+            if (queryParams?.has('url')) {
+              return { path: found.path, namespace: 'virtual-url' };
+            }
             return { path: found.path, namespace: 'virtual' };
           }
           return {
@@ -554,20 +565,29 @@ export async function bundleWorkspaceWithEsbuild(
           };
         }
 
-        if (args.path.startsWith('node:') || NODE_BUILTIN_MODULES.has(args.path)) {
+        if (cleanSpec.startsWith('node:') || NODE_BUILTIN_MODULES.has(cleanSpec)) {
           stubbedNodeWarnings.add(
             `Node module "${args.path}" imported in browser preview (${importerPath || entryFile.path}) was stubbed.`,
           );
-          return { path: args.path, namespace: 'virtual-node-stub' };
+          return { path: cleanSpec, namespace: 'virtual-node-stub' };
         }
 
-        if (!SAFE_NPM_SPEC_RE.test(args.path)) {
+        if (!SAFE_NPM_SPEC_RE.test(cleanSpec)) {
           return {
             errors: [{ text: `Unsupported external module specifier "${args.path}"` }],
           };
         }
-        bareSpecifiers.add(args.path);
-        return { path: args.path, external: true };
+
+        if (queryParams?.has('url')) {
+          return { path: cleanSpec, namespace: 'virtual-npm-url' };
+        }
+
+        if (queryParams?.has('worker')) {
+          return { path: cleanSpec, namespace: 'virtual-npm-worker' };
+        }
+
+        bareSpecifiers.add(cleanSpec);
+        return { path: cleanSpec, external: true };
       });
 
       build.onLoad({ filter: /.*/, namespace: 'virtual-node-stub' }, () => {
@@ -580,6 +600,86 @@ const proxy = new Proxy(noop, {
 export default proxy;
 `;
         return { contents: stubCode, loader: 'js' };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-npm-url' }, (args) => {
+        const rootPkg = getPackageRootName(args.path);
+        const ver = pkgDeps[rootPkg];
+        const subPath = args.path.slice(rootPkg.length);
+        const pinnedPkg = ver ? `${rootPkg}@${ver}` : rootPkg;
+        const cdnUrl = `https://cdn.jsdelivr.net/npm/${pinnedPkg}${subPath}`;
+        const isEsmWorkerScript = /\.mjs$/i.test(args.path);
+        if (isEsmWorkerScript) {
+          // Wrap remote ESM worker in a same-origin Blob module so `new Worker(url, { type: 'module' })`
+          // and dynamic `import(url)` both succeed without cross-origin SecurityError in sandboxed previews.
+          const contents = `
+const cdnUrl = ${JSON.stringify(cdnUrl)};
+let resolvedUrl = cdnUrl;
+try {
+  if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    resolvedUrl = URL.createObjectURL(
+      new Blob([${JSON.stringify(`export * from ${JSON.stringify(cdnUrl)};\n`)}], { type: 'text/javascript' }),
+    );
+  }
+} catch {}
+export default resolvedUrl;
+`;
+          return { contents, loader: 'js' };
+        }
+        return {
+          contents: `export default ${JSON.stringify(cdnUrl)};`,
+          loader: 'js',
+        };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-npm-worker' }, (args) => {
+        const rootPkg = getPackageRootName(args.path);
+        const ver = pkgDeps[rootPkg];
+        const subPath = args.path.slice(rootPkg.length);
+        const pinnedPkg = ver ? `${rootPkg}@${ver}` : rootPkg;
+        const cdnUrl = `https://cdn.jsdelivr.net/npm/${pinnedPkg}${subPath}`;
+        const contents = `
+const cdnUrl = ${JSON.stringify(cdnUrl)};
+export default class VirtualNpmWorker extends Worker {
+  constructor(options) {
+    const blobUrl = URL.createObjectURL(
+      new Blob([${JSON.stringify(`export * from ${JSON.stringify(cdnUrl)};\n`)}], { type: 'text/javascript' }),
+    );
+    super(blobUrl, { type: 'module', ...(options || {}) });
+  }
+}
+`;
+        return { contents, loader: 'js' };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-raw' }, (args) => {
+        const file = fileMap.get(args.path);
+        if (!file) {
+          return { errors: [{ text: `Virtual file not found: ${args.path}` }] };
+        }
+        return {
+          contents: `export default ${JSON.stringify(file.content)};`,
+          loader: 'js',
+        };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-url' }, (args) => {
+        const file = fileMap.get(args.path);
+        if (!file) {
+          return { errors: [{ text: `Virtual file not found: ${args.path}` }] };
+        }
+        if (file.dataUrl) {
+          return { contents: `export default ${JSON.stringify(file.dataUrl)};`, loader: 'js' };
+        }
+        const mime = /\.css$/i.test(file.path)
+          ? 'text/css'
+          : /\.svg$/i.test(file.path)
+            ? 'image/svg+xml'
+            : /\.(m?js|ts)$/i.test(file.path)
+              ? 'text/javascript'
+              : 'text/plain';
+        const dataUri = `data:${mime};charset=utf-8,${encodeURIComponent(file.content)}`;
+        return { contents: `export default ${JSON.stringify(dataUri)};`, loader: 'js' };
       });
 
       build.onLoad({ filter: /.*/, namespace: 'virtual-wrapper' }, () => {

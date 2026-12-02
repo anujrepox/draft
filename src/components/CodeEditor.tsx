@@ -1,8 +1,28 @@
 import React, { useMemo, useRef } from 'react';
-import { Eye, EyeOff, ArrowDown, X } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  ArrowDown,
+  X,
+  Code2,
+  SquareFunction,
+  Box,
+  Braces,
+  SlidersHorizontal,
+  Tag,
+  Hash,
+} from 'lucide-react';
 import { FileLiveDiffState, LiveDiffDeletionInfo, LiveDiffLineInfo } from '../types';
 import { TextMatch } from '../utils/findReplace';
 import { summarizeFileLiveDiff } from '../utils/lineDiff';
+import {
+  CompletionContext,
+  CodeCompletionItem,
+  CompletionKind,
+  applyCompletionToCode,
+  extractDocumentSymbols,
+  getCodeCompletions,
+} from '../utils/codeSuggestions';
 import {
   CodeLanguage,
   TokenType,
@@ -110,6 +130,24 @@ const LANGUAGE_TOKEN_OVERRIDES: Partial<Record<CodeLanguage, Partial<Record<Toke
     attr: 'text-violet-700 dark:text-violet-400',
     number: 'text-orange-600 dark:text-orange-300',
   },
+  c: {
+    keyword: 'text-blue-700 dark:text-blue-400',
+    tag: 'text-cyan-700 dark:text-cyan-300',
+    function: 'text-indigo-700 dark:text-amber-200',
+    string: 'text-emerald-700 dark:text-emerald-400',
+    property: 'text-sky-700 dark:text-sky-300',
+    attr: 'text-amber-700 dark:text-amber-300',
+    number: 'text-teal-700 dark:text-teal-300',
+  },
+  cpp: {
+    keyword: 'text-indigo-700 dark:text-violet-400',
+    tag: 'text-cyan-700 dark:text-cyan-300',
+    function: 'text-blue-700 dark:text-amber-200',
+    string: 'text-emerald-700 dark:text-emerald-400',
+    property: 'text-sky-700 dark:text-sky-300',
+    attr: 'text-amber-700 dark:text-amber-300',
+    number: 'text-teal-700 dark:text-teal-300',
+  },
   markdown: {
     keyword: 'text-indigo-700 dark:text-indigo-300 font-semibold',
     string: 'text-emerald-700 dark:text-emerald-400',
@@ -149,6 +187,8 @@ const LANGUAGE_ACCENT_LABELS: Record<CodeLanguage, string> = {
   typescript: 'text-blue-700 dark:text-blue-400',
   json: 'text-amber-700 dark:text-amber-300',
   python: 'text-teal-700 dark:text-teal-300',
+  c: 'text-blue-700 dark:text-blue-400',
+  cpp: 'text-indigo-700 dark:text-indigo-300',
   markdown: 'text-indigo-700 dark:text-indigo-300',
   yaml: 'text-violet-700 dark:text-violet-400',
   sql: 'text-blue-700 dark:text-sky-400',
@@ -164,6 +204,30 @@ const MONO_SYNC_STYLE: React.CSSProperties = {
 
 const LINE_HEIGHT_PX = 22;
 const EDITOR_PAD_TOP_PX = 16;
+
+function renderCompletionIcon(kind: CompletionKind, isSelected: boolean) {
+  const tone = isSelected
+    ? 'text-zinc-700 dark:text-zinc-200'
+    : 'text-zinc-400 dark:text-zinc-500';
+  const cls = `w-3.5 h-3.5 shrink-0 ${tone}`;
+  switch (kind) {
+    case 'function':
+      return <SquareFunction className={cls} />;
+    case 'type':
+      return <Box className={cls} />;
+    case 'property':
+      return <SlidersHorizontal className={cls} />;
+    case 'tag':
+      return <Tag className={cls} />;
+    case 'symbol':
+      return <Hash className={cls} />;
+    case 'snippet':
+      return <Code2 className={cls} />;
+    case 'keyword':
+    default:
+      return <Braces className={cls} />;
+  }
+}
 
 function formatRelativeAgo(tsMs: number): string {
   const sec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
@@ -223,17 +287,41 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [hoveredDiffTarget, setHoveredDiffTarget] = React.useState<number | null>(null);
   const [pinnedDiffTarget, setPinnedDiffTarget] = React.useState<number | null>(null);
   const [jumpCursorIdx, setJumpCursorIdx] = React.useState(0);
+  const [autoSuggestEnabled, setAutoSuggestEnabled] = React.useState(true);
+  const [completionState, setCompletionState] = React.useState<{
+    context: CompletionContext;
+    selectedIndex: number;
+    line: number;
+    col: number;
+  } | null>(null);
+  const isComposingRef = useRef(false);
+  const charWidthRef = useRef(7.8);
 
   const pathResolution = useMemo(
     () => (fileName ? languageFromFilePath(fileName) : null),
     [fileName],
   );
 
+  const dragScrollRef = useRef<{
+    dragging: boolean;
+    clientX: number;
+    clientY: number;
+    rafId: number | null;
+    lastTime: number;
+  }>({
+    dragging: false,
+    clientX: 0,
+    clientY: 0,
+    rafId: null,
+    lastTime: 0,
+  });
+
   React.useEffect(() => {
     setOverrideLang('auto');
     setHoveredDiffTarget(null);
     setPinnedDiffTarget(null);
     setJumpCursorIdx(0);
+    setCompletionState(null);
     if (wheelAnimRef.current.rafId !== null) {
       window.cancelAnimationFrame(wheelAnimRef.current.rafId);
       wheelAnimRef.current.rafId = null;
@@ -250,9 +338,31 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   }, [fileName, languageHint]);
 
   React.useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    try {
+      const style = window.getComputedStyle(ta);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const measured = ctx.measureText('MMMMMMMMMM').width / 10;
+        if (measured > 4 && measured < 20) {
+          charWidthRef.current = measured;
+        }
+      }
+    } catch {
+      // ignore measurement error, keep 7.8px fallback
+    }
+  }, []);
+
+  React.useEffect(() => {
     return () => {
       if (wheelAnimRef.current.rafId !== null) {
         window.cancelAnimationFrame(wheelAnimRef.current.rafId);
+      }
+      if (dragScrollRef.current.rafId !== null) {
+        window.cancelAnimationFrame(dragScrollRef.current.rafId);
       }
     };
   }, []);
@@ -268,6 +378,64 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const activeLanguage: CodeLanguage =
     overrideLang === 'auto' ? detected.language : overrideLang;
+
+  const documentSymbols = useMemo(
+    () => (autoSuggestEnabled && !readOnly ? extractDocumentSymbols(value) : []),
+    [value, autoSuggestEnabled, readOnly],
+  );
+
+  const refreshCompletions = (
+    nextCode: string,
+    cursorIdx: number,
+    forceManual = false,
+  ) => {
+    if (!autoSuggestEnabled || readOnly) {
+      setCompletionState(null);
+      return;
+    }
+    const ctx = getCodeCompletions({
+      code: nextCode,
+      cursorIndex: cursorIdx,
+      language: activeLanguage,
+      documentSymbols,
+      forceManual,
+    });
+    if (!ctx) {
+      setCompletionState(null);
+      return;
+    }
+    const before = nextCode.slice(0, cursorIdx);
+    const linesBefore = before.split('\n');
+    const line = Math.max(0, linesBefore.length - 1);
+    const col = linesBefore[line]?.length ?? 0;
+    setCompletionState((prev) => ({
+      context: ctx,
+      selectedIndex:
+        prev && prev.selectedIndex < ctx.items.length ? prev.selectedIndex : 0,
+      line,
+      col,
+    }));
+  };
+
+  const acceptCompletion = (item: CodeCompletionItem) => {
+    if (!completionState || readOnly) return;
+    const { nextCode, nextCursor } = applyCompletionToCode(
+      value,
+      completionState.context,
+      item,
+    );
+    setCompletionState(null);
+    onChange(nextCode);
+    window.requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus({ preventScroll: true });
+        ta.selectionStart = nextCursor;
+        ta.selectionEnd = nextCursor;
+        keepCaretVisible(nextCode, false);
+      }
+    });
+  };
 
   const tokenClasses = useMemo(() => {
     const overrides = LANGUAGE_TOKEN_OVERRIDES[activeLanguage];
@@ -311,10 +479,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return Array.from(nums).sort((a, b) => a - b);
   }, [diffLinesMap, diffDeletionsMap]);
 
-  const prefersReducedMotion = () =>
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
   const startSmoothScrollTo = (
     nextTargetTop: number,
     nextTargetLeft: number,
@@ -327,17 +491,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
     const clampedTop = Math.max(0, Math.min(maxTop, nextTargetTop));
     const clampedLeft = Math.max(0, Math.min(maxLeft, nextTargetLeft));
-
-    if (prefersReducedMotion()) {
-      if (wheelAnimRef.current.rafId !== null) {
-        window.cancelAnimationFrame(wheelAnimRef.current.rafId);
-        wheelAnimRef.current.rafId = null;
-      }
-      wheelAnimRef.current.active = false;
-      scroller.scrollTop = clampedTop;
-      scroller.scrollLeft = clampedLeft;
-      return;
-    }
 
     const anim = wheelAnimRef.current;
     if (!anim.active) {
@@ -363,8 +516,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
         // Yield cleanly if user manually dragged the scrollbar thumb
         if (
-          Math.abs(el.scrollTop - anim.lastWrittenTop) > 4 ||
-          Math.abs(el.scrollLeft - anim.lastWrittenLeft) > 4
+          Math.abs(el.scrollTop - anim.lastWrittenTop) > 18 ||
+          Math.abs(el.scrollLeft - anim.lastWrittenLeft) > 18
         ) {
           anim.active = false;
           anim.rafId = null;
@@ -461,7 +614,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
 
     if (nextTop !== viewTop || nextLeft !== viewLeft) {
-      if (smooth && !prefersReducedMotion()) {
+      if (smooth) {
         startSmoothScrollTo(nextTop, nextLeft, 20);
       } else {
         if (wheelAnimRef.current.rafId !== null) {
@@ -499,13 +652,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [focusSearchRequest?.nonce]);
 
-  // Attach non-passive wheel listener so preventDefault cancels native abrupt scroll jumps cleanly
+  // Smooth kinetic wheel & drag-selection edge scrolling inside the code editor
   React.useEffect(() => {
     const scroller = editorScrollRef.current;
     if (!scroller) return;
 
     const handleNativeWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey || prefersReducedMotion()) return;
+      if (e.ctrlKey || e.metaKey) return;
 
       const linePx = LINE_HEIGHT_PX;
       const pagePx = Math.max(120, scroller.clientHeight * 0.85);
@@ -514,26 +667,25 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const rawX =
         e.deltaMode === 1 ? e.deltaX * linePx : e.deltaMode === 2 ? e.deltaX * pagePx : e.deltaX;
 
-      // Detect notched mouse wheels (including DPI-scaled fractional deltas) vs fine touchpad gestures
+      if (rawY === 0 && rawX === 0) return;
+
       const legacyWheelDeltaY = (e as unknown as { wheelDeltaY?: number }).wheelDeltaY;
       const legacyWheelDeltaX = (e as unknown as { wheelDeltaX?: number }).wheelDeltaX;
-      const isNotchedMouseWheel =
+      const isWheelStep =
         e.deltaMode !== 0 ||
+        e.shiftKey ||
         (typeof legacyWheelDeltaY === 'number' &&
           legacyWheelDeltaY !== 0 &&
           Math.abs(legacyWheelDeltaY) % 120 === 0) ||
         (typeof legacyWheelDeltaX === 'number' &&
           legacyWheelDeltaX !== 0 &&
           Math.abs(legacyWheelDeltaX) % 120 === 0) ||
-        Math.abs(rawY) >= 28 ||
-        Math.abs(rawX) >= 28;
+        Math.abs(rawY) >= 12 ||
+        Math.abs(rawX) >= 12;
 
-      if (!isNotchedMouseWheel) {
-        if (wheelAnimRef.current.active) {
-          wheelAnimRef.current.targetTop = scroller.scrollTop;
-          wheelAnimRef.current.targetLeft = scroller.scrollLeft;
-          wheelAnimRef.current.active = false;
-        }
+      const anim = wheelAnimRef.current;
+      // Preserve active glide across tapering wheel ticks; only hand off to native scroll for micro-pixel trackpad gestures when idle
+      if (!isWheelStep && !anim.active) {
         return;
       }
 
@@ -542,7 +694,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
 
-      const anim = wheelAnimRef.current;
       const baseTop = anim.active ? anim.targetTop : scroller.scrollTop;
       const baseLeft = anim.active ? anim.targetLeft : scroller.scrollLeft;
       const nextTargetTop = Math.max(0, Math.min(maxTop, baseTop + deltaY));
@@ -557,12 +708,83 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }
 
       e.preventDefault();
-      startSmoothScrollTo(nextTargetTop, nextTargetLeft, 15);
+      startSmoothScrollTo(nextTargetTop, nextTargetLeft, 16);
+    };
+
+    const runDragAutoScroll = (now: number) => {
+      const ds = dragScrollRef.current;
+      if (!ds.dragging || !editorScrollRef.current) {
+        ds.rafId = null;
+        return;
+      }
+      const el = editorScrollRef.current;
+      const rect = el.getBoundingClientRect();
+      const edgePx = 28;
+      let vx = 0;
+      let vy = 0;
+
+      if (ds.clientY < rect.top + edgePx) {
+        vy = -Math.min(1, (rect.top + edgePx - ds.clientY) / edgePx) * 420;
+      } else if (ds.clientY > rect.bottom - edgePx) {
+        vy = Math.min(1, (ds.clientY - (rect.bottom - edgePx)) / edgePx) * 420;
+      }
+
+      if (ds.clientX < rect.left + 56 + edgePx) {
+        vx = -Math.min(1, (rect.left + 56 + edgePx - ds.clientX) / edgePx) * 420;
+      } else if (ds.clientX > rect.right - edgePx) {
+        vx = Math.min(1, (ds.clientX - (rect.right - edgePx)) / edgePx) * 420;
+      }
+
+      const dt = Math.min(0.05, Math.max(0.001, (now - ds.lastTime) / 1000));
+      ds.lastTime = now;
+
+      if (vx !== 0 || vy !== 0) {
+        const anim = wheelAnimRef.current;
+        anim.active = false;
+        if (anim.rafId !== null) {
+          window.cancelAnimationFrame(anim.rafId);
+          anim.rafId = null;
+        }
+        el.scrollTop = Math.max(
+          0,
+          Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + vy * dt),
+        );
+        el.scrollLeft = Math.max(
+          0,
+          Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + vx * dt),
+        );
+      }
+      ds.rafId = window.requestAnimationFrame(runDragAutoScroll);
+    };
+
+    const handlePointerMove = (e: MouseEvent) => {
+      const ds = dragScrollRef.current;
+      if (!ds.dragging) return;
+      ds.clientX = e.clientX;
+      ds.clientY = e.clientY;
+      if (ds.rafId === null) {
+        ds.lastTime = performance.now();
+        ds.rafId = window.requestAnimationFrame(runDragAutoScroll);
+      }
+    };
+
+    const handlePointerUp = () => {
+      const ds = dragScrollRef.current;
+      if (!ds.dragging) return;
+      ds.dragging = false;
+      if (ds.rafId !== null) {
+        window.cancelAnimationFrame(ds.rafId);
+        ds.rafId = null;
+      }
     };
 
     scroller.addEventListener('wheel', handleNativeWheel, { passive: false });
+    window.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('mouseup', handlePointerUp);
     return () => {
       scroller.removeEventListener('wheel', handleNativeWheel);
+      window.removeEventListener('mousemove', handlePointerMove);
+      window.removeEventListener('mouseup', handlePointerUp);
     };
   }, []);
 
@@ -617,6 +839,58 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   }, [searchMatches, activeSearchMatchIndex, value]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!readOnly && completionState && completionState.context.items.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setCompletionState((prev) =>
+          prev
+            ? {
+                ...prev,
+                selectedIndex: (prev.selectedIndex + 1) % prev.context.items.length,
+              }
+            : null,
+        );
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setCompletionState((prev) =>
+          prev
+            ? {
+                ...prev,
+                selectedIndex:
+                  (prev.selectedIndex - 1 + prev.context.items.length) %
+                  prev.context.items.length,
+              }
+            : null,
+        );
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
+        e.preventDefault();
+        const chosen =
+          completionState.context.items[completionState.selectedIndex] ||
+          completionState.context.items[0];
+        if (chosen) {
+          acceptCompletion(chosen);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCompletionState(null);
+        return;
+      }
+    }
+
+    if (!readOnly && autoSuggestEnabled && e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Space') {
+      e.preventDefault();
+      const cursorIdx = e.currentTarget.selectionStart ?? value.length;
+      refreshCompletions(value, cursorIdx, true);
+      return;
+    }
+
     if (
       e.key === 'ArrowUp' ||
       e.key === 'ArrowDown' ||
@@ -627,8 +901,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       e.key === 'PageUp' ||
       e.key === 'PageDown'
     ) {
-      const isJump = e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Home' || e.key === 'End';
-      window.requestAnimationFrame(() => keepCaretVisible(undefined, isJump));
+      if (completionState) {
+        setCompletionState(null);
+      }
+      window.requestAnimationFrame(() => keepCaretVisible(undefined, true));
     }
     if (readOnly) return;
     const isMod = (e.metaKey || e.ctrlKey) && !e.altKey;
@@ -637,12 +913,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (lower === 'z' && !e.shiftKey && onUndo) {
         e.preventDefault();
         e.stopPropagation();
+        setCompletionState(null);
         onUndo();
         return;
       }
       if (((lower === 'z' && e.shiftKey) || (lower === 'y' && !e.shiftKey)) && onRedo) {
         e.preventDefault();
         e.stopPropagation();
+        setCompletionState(null);
         onRedo();
         return;
       }
@@ -862,12 +1140,43 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 ref={textareaRef}
                 value={value}
                 readOnly={readOnly}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                  setCompletionState(null);
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false;
+                  if (!readOnly) {
+                    const cursorIdx = e.currentTarget.selectionStart ?? e.currentTarget.value.length;
+                    refreshCompletions(e.currentTarget.value, cursorIdx, false);
+                  }
+                }}
                 onChange={(e) => {
                   if (!readOnly) {
                     const nextVal = e.target.value;
+                    const cursorIdx = e.target.selectionStart ?? nextVal.length;
+                    const isInsertion = nextVal.length >= value.length;
                     onChange(nextVal);
+                    if (!isComposingRef.current && (isInsertion || completionState !== null)) {
+                      refreshCompletions(nextVal, cursorIdx, false);
+                    } else if (!isInsertion) {
+                      setCompletionState(null);
+                    }
                     window.requestAnimationFrame(() => keepCaretVisible(nextVal));
                   }
+                }}
+                onMouseDown={(e) => {
+                  if (completionState) {
+                    setCompletionState(null);
+                  }
+                  if (e.button === 0) {
+                    dragScrollRef.current.dragging = true;
+                    dragScrollRef.current.clientX = e.clientX;
+                    dragScrollRef.current.clientY = e.clientY;
+                  }
+                }}
+                onBlur={() => {
+                  setCompletionState(null);
                 }}
                 onKeyDown={handleKeyDown}
                 onKeyUp={(e) => {
@@ -898,6 +1207,81 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Fast Local Code Auto-Suggestions Popover */}
+        {!readOnly &&
+          autoSuggestEnabled &&
+          completionState &&
+          completionState.context.items.length > 0 &&
+          (() => {
+            const scroller = editorScrollRef.current;
+            const scrollTop = scroller?.scrollTop ?? 0;
+            const scrollLeft = scroller?.scrollLeft ?? 0;
+            const viewH = scroller?.clientHeight ?? 320;
+            const viewW = scroller?.clientWidth ?? 560;
+            const caretTop = EDITOR_PAD_TOP_PX + completionState.line * LINE_HEIGHT_PX - scrollTop;
+            const caretLeft = 56 + 20 + completionState.col * charWidthRef.current - scrollLeft;
+            const estimatedHeight = completionState.context.items.length * 28 + 10;
+            const showAbove = caretTop + LINE_HEIGHT_PX + estimatedHeight > viewH && caretTop > estimatedHeight + 12;
+            const topPx = showAbove
+              ? Math.max(8, caretTop - estimatedHeight - 4)
+              : Math.max(8, Math.min(viewH - estimatedHeight - 8, caretTop + LINE_HEIGHT_PX + 2));
+            const leftPx = Math.max(58, Math.min(Math.max(58, viewW - 370), caretLeft));
+
+            return (
+              <div
+                role="listbox"
+                aria-label="Code auto-suggestions"
+                style={{ top: `${topPx}px`, left: `${leftPx}px` }}
+                onMouseDown={(e) => {
+                  // Keep textarea focused when clicking a suggestion
+                  e.preventDefault();
+                }}
+                className={`absolute z-30 min-w-[240px] w-max max-w-[min(360px,calc(100%-4.5rem))] rounded-md border overflow-hidden ${
+                  pitchBlack
+                    ? 'bg-white dark:bg-[#09090b] border-zinc-200 dark:border-zinc-800'
+                    : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800'
+                }`}
+              >
+                <div className="py-1 max-h-60 overflow-y-auto">
+                  {completionState.context.items.map((item, idx) => {
+                    const isSelected = idx === completionState.selectedIndex;
+                    return (
+                      <button
+                        key={`${item.label}-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() =>
+                          setCompletionState((prev) =>
+                            prev ? { ...prev, selectedIndex: idx } : null,
+                          )
+                        }
+                        onClick={() => acceptCompletion(item)}
+                        className={`w-full px-3 h-7 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-white'
+                            : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-900/70'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {renderCompletionIcon(item.kind, isSelected)}
+                          <span className="font-mono text-[12px] whitespace-nowrap truncate">
+                            {item.label}
+                          </span>
+                        </div>
+                        {item.detail && (
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 whitespace-nowrap shrink-0">
+                            {item.detail}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
         {/* GitHub-Style Unified Inline Diff Inspector Popover */}
         {showLiveDiff &&
@@ -990,7 +1374,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           </span>
           <select
             value={overrideLang}
-            onChange={(e) => setOverrideLang(e.target.value as 'auto' | CodeLanguage)}
+            onChange={(e) => {
+              setOverrideLang(e.target.value as 'auto' | CodeLanguage);
+              setCompletionState(null);
+            }}
             aria-label="Syntax language mode"
             className="bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 focus:outline-none cursor-pointer"
           >
@@ -1009,11 +1396,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             <option value="typescript" className="bg-white dark:bg-zinc-900">
               TypeScript
             </option>
-            <option value="json" className="bg-white dark:bg-zinc-900">
-              JSON
+            <option value="c" className="bg-white dark:bg-zinc-900">
+              C
+            </option>
+            <option value="cpp" className="bg-white dark:bg-zinc-900">
+              C++
             </option>
             <option value="python" className="bg-white dark:bg-zinc-900">
               Python
+            </option>
+            <option value="json" className="bg-white dark:bg-zinc-900">
+              JSON
             </option>
             <option value="markdown" className="bg-white dark:bg-zinc-900">
               Markdown
@@ -1075,6 +1468,26 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setAutoSuggestEnabled((v) => {
+                  const next = !v;
+                  if (!next) setCompletionState(null);
+                  return next;
+                });
+              }}
+              title="Toggle local code auto-suggestions (Ctrl+Space)"
+              className={`px-1.5 py-0.5 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
+                autoSuggestEnabled
+                  ? 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {autoSuggestEnabled ? 'Suggest On' : 'Suggest Off'}
+            </button>
+          )}
           {hasAnyLiveDiff && (
             <div className="flex items-center gap-1.5">
               {sortedChangedLineNums.length > 0 && (
