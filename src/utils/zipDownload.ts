@@ -64,6 +64,16 @@ const TEXT_EXTENSIONS = new Set([
   'map',
   'py',
   'pyw',
+  'pyi',
+  'java',
+  'c',
+  'h',
+  'cpp',
+  'cc',
+  'cxx',
+  'hpp',
+  'hh',
+  'hxx',
   'sql',
   'sh',
   'bash',
@@ -747,25 +757,119 @@ function createPreviewRuntimeScript(
     window.process = { env: { NODE_ENV: 'development' } };
   }
 
-  function formatConsoleArg(arg) {
-    if (arg instanceof Error) {
-      return arg.stack || arg.message || String(arg);
+  function isErrorLike(val) {
+    if (!val || typeof val !== 'object') return false;
+    if (val instanceof Error) return true;
+    if (typeof DOMException !== 'undefined' && val instanceof DOMException) return true;
+    var hasMsg = typeof val.message === 'string';
+    var hasStack = typeof val.stack === 'string';
+    var hasName = typeof val.name === 'string' && /error|exception|failure/i.test(val.name);
+    return (hasMsg && (hasStack || hasName || typeof val.code === 'string' || typeof val.code === 'number')) || (hasStack && hasName);
+  }
+
+  function formatErrorObject(err) {
+    if (!err || (typeof err !== 'object' && typeof err !== 'function')) {
+      return String(err);
     }
-    if (typeof arg === 'string') return arg;
+    var name = '';
+    var code = '';
+    var msg = '';
+    var stack = '';
+    try { name = typeof err.name === 'string' ? err.name.trim() : ''; } catch (_) {}
     try {
-      return JSON.stringify(arg);
-    } catch (_) {
+      if (typeof err.code === 'string' || typeof err.code === 'number') {
+        code = String(err.code).trim();
+      }
+    } catch (_) {}
+    try { msg = typeof err.message === 'string' ? err.message.trim() : ''; } catch (_) {}
+    try { stack = typeof err.stack === 'string' ? err.stack.trim() : ''; } catch (_) {}
+
+    var label = name || 'Error';
+    if (code && msg.indexOf(code) === -1 && label.indexOf(code) === -1) {
+      label += ' (' + code + ')';
+    }
+    var header = msg ? (label + ': ' + msg) : label;
+
+    if (stack) {
+      var normalizedStack = stack.replace(/\r\n/g, '\n');
+      var lines = normalizedStack.split('\n');
+      var firstLine = (lines[0] || '').trim();
+      var stackAlreadyHasMsg = Boolean(msg) && firstLine.indexOf(msg) !== -1;
+      var frameLines = (stackAlreadyHasMsg ? lines.slice(1) : lines)
+        .map(function(l) { return l.trim(); })
+        .filter(Boolean)
+        .slice(0, 4);
+
+      if (frameLines.length > 0) {
+        return header + '\n  ' + frameLines.join('\n  ');
+      }
+      if (stackAlreadyHasMsg) {
+        return normalizedStack;
+      }
+    }
+
+    try {
+      if (err.cause) {
+        return header + ' [cause: ' + formatConsoleArg(err.cause) + ']';
+      }
+    } catch (_) {}
+    return header;
+  }
+
+  window.__draftlineFormatError = formatErrorObject;
+
+  function formatConsoleArg(arg) {
+    if (arg === undefined) return 'undefined';
+    if (arg === null) return 'null';
+    if (typeof arg === 'string') return arg;
+    if (typeof arg === 'number' || typeof arg === 'boolean' || typeof arg === 'bigint' || typeof arg === 'symbol') {
       return String(arg);
+    }
+    if (typeof arg === 'function') {
+      return '[Function: ' + (arg.name || 'anonymous') + ']';
+    }
+    if (typeof ErrorEvent !== 'undefined' && arg instanceof ErrorEvent) {
+      if (arg.error) return formatErrorObject(arg.error);
+      var errMsg = arg.message || 'Uncaught script error';
+      var errLoc = arg.lineno
+        ? ' (' + (arg.filename || 'about:srcdoc') + ':' + arg.lineno + (arg.colno ? ':' + arg.colno : '') + ')'
+        : '';
+      return errMsg + errLoc;
+    }
+    if (typeof Event !== 'undefined' && arg instanceof Event) {
+      var targetDesc = '';
+      try {
+        var t = arg.target;
+        if (t && t.tagName) {
+          targetDesc = ' on <' + String(t.tagName).toLowerCase() + '>' + (t.src ? ' (' + t.src + ')' : (t.href ? ' (' + t.href + ')' : ''));
+        }
+      } catch (_) {}
+      return '[' + (arg.type || 'event') + ' Event' + targetDesc + ']';
+    }
+    if (isErrorLike(arg)) {
+      return formatErrorObject(arg);
+    }
+    try {
+      var serialized = JSON.stringify(arg);
+      return serialized !== undefined ? serialized : String(arg);
+    } catch (_) {
+      try {
+        return String(arg);
+      } catch (__) {
+        return '[Object]';
+      }
     }
   }
 
   function emitConsole(level, text) {
     try {
+      var cleanText = String(text || '').trim();
+      if (!cleanText) return;
       window.parent.postMessage(
         {
           type: 'draftline-preview-console',
           level: level,
-          message: String(text || '').slice(0, 1500),
+          message: cleanText.slice(0, 2000),
         },
         '*',
       );
@@ -785,14 +889,37 @@ function createPreviewRuntimeScript(
   });
 
   window.addEventListener('error', function(event) {
-    var msg = event && event.message ? event.message : 'Uncaught script error';
-    var loc = event && event.lineno ? ' (line ' + event.lineno + ')' : '';
-    emitConsole('error', msg + loc);
-  });
+    if (!event) return;
+    if (event.error) {
+      emitConsole('error', formatErrorObject(event.error));
+      return;
+    }
+    if (event.message) {
+      var loc = event.lineno
+        ? ' (' + (event.filename || 'about:srcdoc') + ':' + event.lineno + (event.colno ? ':' + event.colno : '') + ')'
+        : '';
+      emitConsole('error', event.message + loc);
+      return;
+    }
+    try {
+      var target = event.target;
+      if (target && target !== window && target.tagName) {
+        var resUrl = target.src || target.href || '';
+        if (resUrl) {
+          emitConsole('error', 'Failed to load <' + String(target.tagName).toLowerCase() + '>: ' + resUrl);
+        }
+      }
+    } catch (_) {}
+  }, true);
 
   window.addEventListener('unhandledrejection', function(event) {
-    var reason = event && event.reason ? formatConsoleArg(event.reason) : 'Unhandled promise rejection';
-    emitConsole('error', reason);
+    var hasReason = event && 'reason' in event && event.reason !== undefined;
+    var reason = hasReason ? formatConsoleArg(event.reason) : 'Unhandled promise rejection';
+    if (reason && !/(?:error|exception|rejection)/i.test(reason)) {
+      emitConsole('error', 'Unhandled promise rejection: ' + reason);
+    } else {
+      emitConsole('error', reason || 'Unhandled promise rejection');
+    }
   });
 
   function createMemoryStorage() {
@@ -1723,7 +1850,9 @@ export function buildBundledPreviewHtml(
       try { URL.revokeObjectURL(blobUrl); } catch (_) {}
     }).catch(function(err) {
       try { URL.revokeObjectURL(blobUrl); } catch (_) {}
-      var msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+      var msg = window.__draftlineFormatError
+        ? window.__draftlineFormatError(err)
+        : (err && err.message ? ((err.name || 'Error') + ': ' + err.message + (err.stack ? '\n' + err.stack : '')) : String(err));
       if (window.__draftlineReportModuleError) {
         window.__draftlineReportModuleError('Preview module error: ' + msg);
       } else {
@@ -1731,7 +1860,9 @@ export function buildBundledPreviewHtml(
       }
     });
   } catch (err) {
-    var msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+    var msg = window.__draftlineFormatError
+      ? window.__draftlineFormatError(err)
+      : (err && err.message ? ((err.name || 'Error') + ': ' + err.message + (err.stack ? '\n' + err.stack : '')) : String(err));
     if (window.__draftlineReportModuleError) {
       window.__draftlineReportModuleError('Preview boot error: ' + msg);
     } else {

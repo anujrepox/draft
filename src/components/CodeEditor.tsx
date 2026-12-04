@@ -60,8 +60,18 @@ interface CodeEditorProps {
   onUndo?: () => boolean | void;
   onRedo?: () => boolean | void;
   pitchBlack?: boolean;
+  colorTemplate?: CodeColorTemplateId;
   className?: string;
   minHeightClass?: string;
+}
+
+export type CodeColorTemplateId = 'default' | 'dracula' | 'nord' | 'amber' | 'monochrome';
+
+export interface CodeColorTemplateOption {
+  id: CodeColorTemplateId;
+  label: string;
+  swatches: [string, string, string];
+  tokens: Record<TokenType, string>;
 }
 
 const BASE_TOKEN_CLASSES: Record<TokenType, string> = {
@@ -78,6 +88,91 @@ const BASE_TOKEN_CLASSES: Record<TokenType, string> = {
   function: 'text-indigo-700 dark:text-amber-200',
   operator: 'text-zinc-600 dark:text-zinc-400',
 };
+
+export const CODE_COLOR_TEMPLATES: CodeColorTemplateOption[] = [
+  {
+    id: 'default',
+    label: 'Studio Classic',
+    swatches: ['#a78bfa', '#34d399', '#fde68a'],
+    tokens: BASE_TOKEN_CLASSES,
+  },
+  {
+    id: 'dracula',
+    label: 'Dracula Glow',
+    swatches: ['#f472b6', '#22d3ee', '#fde047'],
+    tokens: {
+      plain: 'text-zinc-900 dark:text-zinc-100',
+      comment: 'text-slate-400 dark:text-slate-500 italic',
+      tag: 'text-cyan-700 dark:text-cyan-300',
+      bracket: 'text-zinc-500 dark:text-zinc-400',
+      attr: 'text-emerald-700 dark:text-emerald-300',
+      string: 'text-amber-700 dark:text-yellow-300',
+      keyword: 'text-pink-700 dark:text-pink-400',
+      property: 'text-sky-700 dark:text-cyan-300',
+      selector: 'text-teal-700 dark:text-emerald-300',
+      number: 'text-purple-700 dark:text-purple-400',
+      function: 'text-emerald-700 dark:text-emerald-300',
+      operator: 'text-pink-600 dark:text-pink-300',
+    },
+  },
+  {
+    id: 'nord',
+    label: 'Arctic Frost',
+    swatches: ['#38bdf8', '#2dd4bf', '#a3e635'],
+    tokens: {
+      plain: 'text-slate-900 dark:text-slate-100',
+      comment: 'text-slate-400 dark:text-slate-500 italic',
+      tag: 'text-sky-700 dark:text-sky-300',
+      bracket: 'text-slate-500 dark:text-slate-400',
+      attr: 'text-teal-700 dark:text-teal-300',
+      string: 'text-lime-700 dark:text-lime-300',
+      keyword: 'text-blue-700 dark:text-sky-400',
+      property: 'text-cyan-700 dark:text-cyan-300',
+      selector: 'text-indigo-700 dark:text-indigo-300',
+      number: 'text-violet-700 dark:text-violet-300',
+      function: 'text-cyan-700 dark:text-cyan-200',
+      operator: 'text-sky-600 dark:text-sky-300',
+    },
+  },
+  {
+    id: 'amber',
+    label: 'Warm Amber',
+    swatches: ['#fb7185', '#f59e0b', '#fb923c'],
+    tokens: {
+      plain: 'text-stone-900 dark:text-stone-100',
+      comment: 'text-stone-400 dark:text-stone-500 italic',
+      tag: 'text-rose-700 dark:text-rose-400',
+      bracket: 'text-stone-500 dark:text-stone-400',
+      attr: 'text-amber-700 dark:text-amber-300',
+      string: 'text-lime-700 dark:text-lime-300',
+      keyword: 'text-rose-700 dark:text-rose-400',
+      property: 'text-orange-700 dark:text-orange-300',
+      selector: 'text-amber-700 dark:text-amber-300',
+      number: 'text-fuchsia-700 dark:text-fuchsia-300',
+      function: 'text-amber-600 dark:text-amber-300',
+      operator: 'text-orange-700 dark:text-orange-300',
+    },
+  },
+  {
+    id: 'monochrome',
+    label: 'Monochrome Ink',
+    swatches: ['#ffffff', '#a1a1aa', '#52525b'],
+    tokens: {
+      plain: 'text-zinc-900 dark:text-zinc-100',
+      comment: 'text-zinc-400 dark:text-zinc-600 italic',
+      tag: 'text-zinc-950 dark:text-white font-semibold',
+      bracket: 'text-zinc-500 dark:text-zinc-500',
+      attr: 'text-zinc-700 dark:text-zinc-300',
+      string: 'text-zinc-500 dark:text-zinc-400',
+      keyword: 'text-zinc-950 dark:text-white font-semibold',
+      property: 'text-zinc-700 dark:text-zinc-300',
+      selector: 'text-zinc-900 dark:text-zinc-100 font-medium',
+      number: 'text-zinc-800 dark:text-zinc-200',
+      function: 'text-zinc-950 dark:text-white underline decoration-zinc-400/50 dark:decoration-zinc-600/70 underline-offset-4',
+      operator: 'text-zinc-500 dark:text-zinc-400',
+    },
+  },
+];
 
 const LANGUAGE_TOKEN_OVERRIDES: Partial<Record<CodeLanguage, Partial<Record<TokenType, string>>>> = {
   html: {
@@ -153,6 +248,15 @@ const LANGUAGE_TOKEN_OVERRIDES: Partial<Record<CodeLanguage, Partial<Record<Toke
     attr: 'text-amber-700 dark:text-amber-300',
     number: 'text-teal-700 dark:text-teal-300',
   },
+  java: {
+    keyword: 'text-orange-700 dark:text-orange-400',
+    tag: 'text-cyan-700 dark:text-cyan-300',
+    function: 'text-blue-700 dark:text-amber-200',
+    string: 'text-emerald-700 dark:text-emerald-400',
+    property: 'text-sky-700 dark:text-sky-300',
+    attr: 'text-amber-700 dark:text-amber-300',
+    number: 'text-teal-700 dark:text-teal-300',
+  },
   markdown: {
     keyword: 'text-indigo-700 dark:text-indigo-300 font-semibold',
     string: 'text-emerald-700 dark:text-emerald-400',
@@ -194,6 +298,7 @@ const LANGUAGE_ACCENT_LABELS: Record<CodeLanguage, string> = {
   python: 'text-teal-700 dark:text-teal-300',
   c: 'text-blue-700 dark:text-blue-400',
   cpp: 'text-indigo-700 dark:text-indigo-300',
+  java: 'text-orange-700 dark:text-orange-400',
   markdown: 'text-indigo-700 dark:text-indigo-300',
   yaml: 'text-violet-700 dark:text-violet-400',
   sql: 'text-blue-700 dark:text-sky-400',
@@ -261,6 +366,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onUndo,
   onRedo,
   pitchBlack = false,
+  colorTemplate = 'default',
   className = '',
   minHeightClass = 'min-h-[260px]',
 }) => {
@@ -443,10 +549,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   const tokenClasses = useMemo(() => {
+    if (colorTemplate !== 'default') {
+      const matched = CODE_COLOR_TEMPLATES.find((t) => t.id === colorTemplate);
+      if (matched) return matched.tokens;
+    }
     const overrides = LANGUAGE_TOKEN_OVERRIDES[activeLanguage];
     if (!overrides) return BASE_TOKEN_CLASSES;
     return { ...BASE_TOKEN_CLASSES, ...overrides };
-  }, [activeLanguage]);
+  }, [activeLanguage, colorTemplate]);
 
   const tokens = useMemo(
     () => tokenizeCode(value, activeLanguage),
@@ -1471,6 +1581,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             </option>
             <option value="cpp" className="bg-white dark:bg-zinc-900">
               C++
+            </option>
+            <option value="java" className="bg-white dark:bg-zinc-900">
+              Java
             </option>
             <option value="python" className="bg-white dark:bg-zinc-900">
               Python

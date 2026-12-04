@@ -4,6 +4,8 @@ export interface KeyboardShortcutHandlers {
   enabled?: boolean;
   /** Triggered on Cmd/Ctrl + S */
   onSave?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + N */
+  onNewFile?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Enter */
   onDeploy?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + B */
@@ -85,6 +87,15 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
         if (lowerKey === 's' && current.onSave) {
           const handled = current.onSave();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'n' && current.onNewFile) {
+          const handled = current.onNewFile();
           if (handled !== false) {
             e.preventDefault();
             e.stopPropagation();

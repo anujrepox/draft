@@ -9,7 +9,7 @@ import type { WorkspaceFile } from '../types';
 
 let esbuildInitPromise: Promise<VirtualEsbuildLike> | null = null;
 
-async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
+export async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
   if (!esbuildInitPromise) {
     esbuildInitPromise = (async () => {
       const [esbuildMod, wasmModule] = await Promise.all([

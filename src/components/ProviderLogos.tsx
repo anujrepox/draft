@@ -219,6 +219,45 @@ export const CppFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
   </svg>
 );
 
+export const JavaFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#EA580C" />
+    <path
+      d="M7.5 13.5h6.8c0 2.5-1.5 4.1-3.4 4.1s-3.4-1.6-3.4-4.1Z"
+      fill="#FFFFFF"
+    />
+    <path
+      d="M14.3 14h1.3a1.4 1.4 0 0 1 0 2.8h-1.5"
+      stroke="#FFFFFF"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    />
+    <path
+      d="M9.6 11.4c-.6-.9.7-1.6.1-2.6M12.2 11.4c-.6-.9.7-1.6.1-2.6"
+      stroke="#FFEDD5"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const PythonFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M11.9 2.5C7.1 2.5 7.4 4.6 7.4 4.6v2.2H12v.7H5.5S2.5 7.1 2.5 11.9s2.6 4.7 2.6 4.7h1.6v-2.3s-.1-2.6 2.6-2.6h4.5s2.5 0 2.5-2.4V5.1s.4-2.6-4.4-2.6Zm-2.5 1.45a.85.85 0 1 0 0 1.7.85.85 0 0 0 0-1.7Z"
+      fill="#3776AB"
+    />
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M12.1 21.5c4.8 0 4.5-2.1 4.5-2.1v-2.2H12v-.7h6.5s3 .4 3-4.4-2.6-4.7-2.6-4.7h-1.6v2.3s.1 2.6-2.6 2.6h-4.5s-2.5 0-2.5 2.4v4.2s-.4 2.6 4.4 2.6Zm2.5-1.45a.85.85 0 1 0 0-1.7.85.85 0 0 0 0 1.7Z"
+      fill="#FFD43B"
+    />
+  </svg>
+);
+
 export const GenericCodeFileIcon: React.FC<{ color?: string; className?: string }> = ({
   color = '#71717A',
   className = 'w-4 h-4',
@@ -273,11 +312,14 @@ export const LanguageFileIcon: React.FC<{ language: string; className?: string }
   ) {
     return <CppFileIcon className={className} />;
   }
+  if (ext === 'java') {
+    return <JavaFileIcon className={className} />;
+  }
   if (ext === 'json' || ext === 'jsonc') {
     return <JsonFileIcon className={className} />;
   }
-  if (ext === 'py' || ext === 'pyw' || ext === 'pyi') {
-    return <GenericCodeFileIcon color="#0D9488" className={className} />;
+  if (ext === 'py' || ext === 'pyw' || ext === 'pyi' || ext === 'python') {
+    return <PythonFileIcon className={className} />;
   }
   if (ext === 'sql') {
     return <GenericCodeFileIcon color="#2563EB" className={className} />;

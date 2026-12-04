@@ -9,6 +9,7 @@ export type CodeLanguage =
   | 'python'
   | 'c'
   | 'cpp'
+  | 'java'
   | 'markdown'
   | 'yaml'
   | 'sql'
@@ -45,6 +46,7 @@ export const LANGUAGE_LABELS: Record<CodeLanguage, string> = {
   python: 'Python',
   c: 'C',
   cpp: 'C++',
+  java: 'Java',
   markdown: 'Markdown',
   yaml: 'YAML / Config',
   sql: 'SQL',
@@ -135,6 +137,8 @@ export function languageFromFilePath(filePath: string): {
     case 'hh':
     case 'hxx':
       return { language: 'cpp', hasKnownExtension: true };
+    case 'java':
+      return { language: 'java', hasKnownExtension: true };
     case 'md':
     case 'mdx':
     case 'markdown':
@@ -233,8 +237,19 @@ export function detectCodeLanguage(
     return { language: 'shell', label: LANGUAGE_LABELS.shell, isAutoDetected: true };
   }
 
-  // 7. C++ and C (evaluated before CSS/JS/TS so braces, `const`, `for`, `while`, `if` do not misclassify)
+  // 7. Java, C++, and C (evaluated before CSS/JS/TS so braces, `for`, `while`, `if` do not misclassify)
   const hasJsOnlyMarkers = /\b(function|let|var|export)\b/.test(sample) || /=>/.test(sample);
+  const hasJavaMarkers =
+    /^\s*package\s+[a-zA-Z_][\w.]*\s*;/m.test(sample) ||
+    /^\s*import\s+(?:static\s+)?java(?:x)?\.[\w.*]+\s*;/m.test(sample) ||
+    /\bpublic\s+static\s+void\s+main\s*\(\s*String\b/.test(sample) ||
+    /\bSystem\.(?:out|err)\.(?:println|print|printf)\s*\(/.test(sample) ||
+    /\bpublic\s+(?:class|interface|enum|record)\s+[A-Z_]\w*/.test(sample);
+
+  if (hasJavaMarkers && !hasJsOnlyMarkers) {
+    return { language: 'java', label: LANGUAGE_LABELS.java, isAutoDetected: true };
+  }
+
   const hasCppMarkers =
     /#\s*include\s*<(?:iostream|fstream|sstream|vector|string|array|deque|list|map|set|unordered_map|unordered_set|algorithm|memory|utility|tuple|optional|variant|span|thread|mutex|chrono|cmath|cstdio|cstdlib|cstring|cassert|bits\/stdc\+\+\.h)>/.test(
       sample,
@@ -772,6 +787,121 @@ const C_LITERALS = new Set([
   'clog',
   'endl',
 ]);
+
+const JAVA_KEYWORDS = new Set([
+  'abstract',
+  'assert',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'do',
+  'else',
+  'enum',
+  'exports',
+  'extends',
+  'final',
+  'finally',
+  'for',
+  'goto',
+  'if',
+  'implements',
+  'import',
+  'instanceof',
+  'interface',
+  'module',
+  'native',
+  'new',
+  'non-sealed',
+  'open',
+  'opens',
+  'package',
+  'permits',
+  'private',
+  'protected',
+  'provides',
+  'public',
+  'record',
+  'requires',
+  'return',
+  'sealed',
+  'static',
+  'strictfp',
+  'super',
+  'switch',
+  'synchronized',
+  'this',
+  'throw',
+  'throws',
+  'to',
+  'transient',
+  'transitive',
+  'try',
+  'uses',
+  'var',
+  'volatile',
+  'while',
+  'with',
+  'yield',
+]);
+
+const JAVA_TYPES = new Set([
+  'boolean',
+  'byte',
+  'char',
+  'double',
+  'float',
+  'int',
+  'long',
+  'short',
+  'void',
+  'String',
+  'Object',
+  'Integer',
+  'Long',
+  'Double',
+  'Float',
+  'Boolean',
+  'Character',
+  'Byte',
+  'Short',
+  'Void',
+  'Number',
+  'Class',
+  'System',
+  'Math',
+  'Scanner',
+  'StringBuilder',
+  'StringBuffer',
+  'Arrays',
+  'Collections',
+  'List',
+  'ArrayList',
+  'LinkedList',
+  'Map',
+  'HashMap',
+  'TreeMap',
+  'Set',
+  'HashSet',
+  'TreeSet',
+  'Queue',
+  'Deque',
+  'ArrayDeque',
+  'Stack',
+  'Optional',
+  'Stream',
+  'Exception',
+  'RuntimeException',
+  'IOException',
+  'Thread',
+  'Runnable',
+  'Override',
+]);
+
+const JAVA_LITERALS = new Set(['true', 'false', 'null']);
 
 function pushToken(tokens: SyntaxToken[], type: TokenType, value: string) {
   if (!value) return;
@@ -1897,6 +2027,144 @@ export function tokenizeCLike(code: string, isCpp = false): SyntaxToken[] {
   return tokens;
 }
 
+export function tokenizeJava(code: string): SyntaxToken[] {
+  const tokens: SyntaxToken[] = [];
+  let i = 0;
+  const len = code.length;
+
+  while (i < len) {
+    const ch = code[i];
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /\s/.test(code[j])) j++;
+      pushToken(tokens, 'plain', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Single-line comment
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      const end = nl === -1 ? len : nl;
+      pushToken(tokens, 'comment', code.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Multi-line / Javadoc comment
+    if (ch === '/' && code[i + 1] === '*') {
+      const close = code.indexOf('*/', i + 2);
+      const end = close === -1 ? len : close + 2;
+      pushToken(tokens, 'comment', code.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Annotations (@Override, @SuppressWarnings, etc.)
+    if (ch === '@' && /[a-zA-Z_]/.test(code[i + 1] || '')) {
+      let j = i + 2;
+      while (j < len && /[a-zA-Z0-9_.]/.test(code[j])) j++;
+      pushToken(tokens, 'attr', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Text blocks """...""" (Java 15+)
+    if (ch === '"' && code[i + 1] === '"' && code[i + 2] === '"') {
+      const close = code.indexOf('"""', i + 3);
+      const end = close === -1 ? len : close + 3;
+      pushToken(tokens, 'string', code.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // String or character literal
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === quote || code[j] === '\n') {
+          if (code[j] === quote) j++;
+          break;
+        }
+        j++;
+      }
+      pushToken(tokens, 'string', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Numbers (hex, binary, decimal, float with optional underscores and l/L/f/F/d/D suffixes)
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(code[i + 1] || ''))) {
+      let j = i + 1;
+      while (j < len && /[0-9a-fA-FxXbB._lLfFdD]/.test(code[j])) {
+        if ((code[j] === 'e' || code[j] === 'E' || code[j] === 'p' || code[j] === 'P') && (code[j + 1] === '+' || code[j + 1] === '-')) {
+          j += 2;
+          continue;
+        }
+        j++;
+      }
+      pushToken(tokens, 'number', code.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Identifiers, keywords, types, literals, methods, properties
+    if (/[a-zA-Z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[a-zA-Z0-9_$]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+
+      let k = j;
+      while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+      const isCall = code[k] === '(';
+
+      let p = i - 1;
+      while (p >= 0 && (code[p] === ' ' || code[p] === '\t')) p--;
+      const isMember = p >= 0 && code[p] === '.';
+
+      if (JAVA_KEYWORDS.has(word)) {
+        pushToken(tokens, 'keyword', word);
+      } else if (JAVA_TYPES.has(word) || /^[A-Z][a-zA-Z0-9_]*$/.test(word)) {
+        pushToken(tokens, 'tag', word);
+      } else if (JAVA_LITERALS.has(word)) {
+        pushToken(tokens, 'attr', word);
+      } else if (isCall) {
+        pushToken(tokens, 'function', word);
+      } else if (isMember) {
+        pushToken(tokens, 'property', word);
+      } else {
+        pushToken(tokens, 'plain', word);
+      }
+      i = j;
+      continue;
+    }
+
+    if ('{}()[]'.includes(ch)) {
+      pushToken(tokens, 'bracket', ch);
+      i++;
+      continue;
+    }
+
+    if ('+-*/%=<>!&|^~?:.;,'.includes(ch)) {
+      pushToken(tokens, 'operator', ch);
+      i++;
+      continue;
+    }
+
+    pushToken(tokens, 'plain', ch);
+    i++;
+  }
+
+  return tokens;
+}
+
 export function tokenizeCode(code: string, language: CodeLanguage): SyntaxToken[] {
   const MAX_HIGHLIGHT_CHARS = 100000;
   const head = code.slice(0, MAX_HIGHLIGHT_CHARS);
@@ -1929,6 +2197,9 @@ export function tokenizeCode(code: string, language: CodeLanguage): SyntaxToken[
       break;
     case 'cpp':
       tokens = tokenizeCLike(head, true);
+      break;
+    case 'java':
+      tokens = tokenizeJava(head);
       break;
     case 'markdown':
       tokens = tokenizeMarkdown(head);

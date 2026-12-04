@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 import { Client as FtpClient } from 'basic-ftp';
 import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import { build as esbuildBuild } from 'esbuild';
 import { bundleWorkspaceForPreview } from './serverPreviewBundler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1051,64 +1052,96 @@ async function startServer() {
       const fileMap = new Map<string, { buffer: Buffer; contentType: string }>();
       let entryHtmlPath = 'index.html';
 
+      let buildError: string | undefined;
+
       if (needsServerDeployBundle(incomingList)) {
         const bundleRes = await bundleWorkspaceForPreview(incomingList, requestedEntry || null);
         if (!bundleRes.ok) {
           const firstErr = bundleRes.errors[0];
-          res.status(400).json({
-            error: firstErr
-              ? `Build failed in ${firstErr.file} (line ${firstErr.line}): ${firstErr.text}`
-              : 'Unable to compile workspace files.',
+          buildError = firstErr
+            ? `${firstErr.file}:${firstErr.line}:${firstErr.column} — ${firstErr.text}`
+            : 'Unable to compile workspace files.';
+
+          const errCards = bundleRes.errors
+            .slice(0, 6)
+            .map((er) => {
+              const esc = (s: string) =>
+                s
+                  .replace(/&/g, '&amp;')
+                  .replace(/</g, '&lt;')
+                  .replace(/>/g, '&gt;');
+              return `<div style="border:1px solid #fecaca;background:#fff;border-radius:10px;padding:12px 14px;margin-bottom:10px"><div style="font:600 12px/1.4 ui-monospace,monospace;color:#b91c1c;margin-bottom:6px">${esc(er.file)}:${er.line}:${er.column}</div><pre style="margin:0;white-space:pre-wrap;font:12px/1.5 ui-monospace,monospace;color:#18181b">${esc(er.text)}</pre></div>`;
+            })
+            .join('');
+
+          const fallbackHtmlTarget =
+            (requestedEntry && /\.html?$/i.test(requestedEntry) && requestedEntry.toLowerCase()) ||
+            incomingList.find((f) => !f.isBinary && /\.html?$/i.test(f.path))?.path.toLowerCase() ||
+            'index.html';
+          entryHtmlPath = fallbackHtmlTarget;
+
+          fileMap.set(entryHtmlPath, {
+            buffer: Buffer.from(
+              `<!doctype html><html><head><meta charset="utf-8"><title>Build Error</title></head><body style="margin:0;padding:24px;background:#fef2f2;font-family:system-ui,sans-serif;color:#18181b"><div style="max-width:760px;margin:0 auto"><h2 style="margin:0 0 12px;font-size:15px;color:#991b1b">Preview Build Error</h2>${errCards}</div></body></html>`,
+              'utf8',
+            ),
+            contentType: 'text/html; charset=utf-8',
           });
-          return;
-        }
+        } else {
+          const targetHtmlKey = (bundleRes.bundledFromHtml || 'index.html').toLowerCase();
+          const htmlSource =
+            incomingList.find(
+              (f) => !f.isBinary && f.path.toLowerCase() === targetHtmlKey,
+            ) || incomingList.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html');
 
-        const htmlSource =
-          incomingList.find(
-            (f) => !f.isBinary && f.path.toLowerCase() === bundleRes.bundledFromHtml.toLowerCase(),
-          ) || incomingList.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html');
+          const hasCss = Boolean(bundleRes.cssCode.trim());
+          const cssPath = hasCss ? 'assets/app.bundle.css' : null;
+          const jsPath = 'assets/app.bundle.js';
+          const prodHtml = buildProductionHtmlFromBundle(
+            htmlSource?.content || '',
+            bundleRes,
+            cssPath ? `/${cssPath}` : null,
+            `/${jsPath}`,
+          );
 
-        const hasCss = Boolean(bundleRes.cssCode.trim());
-        const cssPath = hasCss ? 'assets/app.bundle.css' : null;
-        const jsPath = 'assets/app.bundle.js';
-        const prodHtml = buildProductionHtmlFromBundle(
-          htmlSource?.content || '',
-          bundleRes,
-          cssPath ? `./${cssPath}` : null,
-          `./${jsPath}`,
-        );
-
-        fileMap.set('index.html', {
-          buffer: Buffer.from(prodHtml, 'utf8'),
-          contentType: 'text/html; charset=utf-8',
-        });
-        fileMap.set(jsPath, {
-          buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
-          contentType: 'application/javascript; charset=utf-8',
-        });
-        if (hasCss && cssPath) {
-          fileMap.set(cssPath, {
-            buffer: Buffer.from(bundleRes.cssCode, 'utf8'),
-            contentType: 'text/css; charset=utf-8',
+          fileMap.set(targetHtmlKey, {
+            buffer: Buffer.from(prodHtml, 'utf8'),
+            contentType: 'text/html; charset=utf-8',
           });
-        }
-
-        for (const f of incomingList) {
-          if (f.path.toLowerCase() === 'index.html') continue;
-          if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
-            continue;
+          fileMap.set(jsPath, {
+            buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
+            contentType: 'application/javascript; charset=utf-8',
+          });
+          if (hasCss && cssPath) {
+            fileMap.set(cssPath, {
+              buffer: Buffer.from(bundleRes.cssCode, 'utf8'),
+              contentType: 'text/css; charset=utf-8',
+            });
           }
-          if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
-            const base64Part = f.dataUrl.split(',')[1] || '';
-            fileMap.set(f.path.toLowerCase(), {
-              buffer: Buffer.from(base64Part, 'base64'),
-              contentType: getContentTypeForFile(f.path),
-            });
-          } else if (!f.isBinary) {
-            fileMap.set(f.path.toLowerCase(), {
-              buffer: Buffer.from(f.content, 'utf8'),
-              contentType: getContentTypeForFile(f.path),
-            });
+
+          for (const f of incomingList) {
+            if (f.path.toLowerCase() === targetHtmlKey) continue;
+            if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
+              continue;
+            }
+            if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
+              const base64Part = f.dataUrl.split(',')[1] || '';
+              fileMap.set(f.path.toLowerCase(), {
+                buffer: Buffer.from(base64Part, 'base64'),
+                contentType: getContentTypeForFile(f.path),
+              });
+            } else if (!f.isBinary) {
+              fileMap.set(f.path.toLowerCase(), {
+                buffer: Buffer.from(f.content, 'utf8'),
+                contentType: getContentTypeForFile(f.path),
+              });
+            }
+          }
+
+          if (requestedEntry && fileMap.has(requestedEntry.toLowerCase()) && /\.html?$/i.test(requestedEntry)) {
+            entryHtmlPath = requestedEntry.toLowerCase();
+          } else {
+            entryHtmlPath = targetHtmlKey;
           }
         }
       } else {
@@ -1166,6 +1199,7 @@ async function startServer() {
             : `/local-preview/${token}/`,
         fileCount: fileMap.size,
         entryHtmlPath,
+        ...(buildError ? { buildError } : {}),
       });
     } catch (err) {
       res.status(500).json({
@@ -1261,12 +1295,19 @@ async function startServer() {
         'Content-Security-Policy',
         'sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox',
       );
-      const htmlStr = matched.buffer
+      const bridgeScript =
+        '<script>(function(){if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>';
+      let htmlStr = matched.buffer
         .toString('utf8')
         .replace(
           /(\b(?:href|src|action|poster)\s*=\s*["'])\/(?!\/|local-preview\/)([^"']*)(["'])/gi,
           `$1/local-preview/${token}/$2$3`,
         );
+      if (/<head\b[^>]*>/i.test(htmlStr)) {
+        htmlStr = htmlStr.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridgeScript}`);
+      } else {
+        htmlStr = `${bridgeScript}\n${htmlStr}`;
+      }
       res.type(matched.contentType).send(htmlStr);
       return;
     }
@@ -1276,6 +1317,557 @@ async function startServer() {
   app.get('/local-preview/:token', serveLocalPreviewAsset);
   app.get('/local-preview/:token/*', serveLocalPreviewAsset);
 
+  interface JavaToolchain {
+    javacPath: string;
+    javaPath: string;
+  }
+
+  let javaBootstrapPromise: Promise<JavaToolchain | null> | null = null;
+
+  const findInstalledJavaToolchain = (): JavaToolchain | null => {
+    const candidateBins = new Set<string>();
+    if (process.env.JAVA_HOME) {
+      candidateBins.add(path.join(process.env.JAVA_HOME, 'bin'));
+    }
+    candidateBins.add('/opt/jdk-21/bin');
+    candidateBins.add('/usr/local/bin');
+    candidateBins.add('/usr/bin');
+    candidateBins.add(path.join(os.tmpdir(), 'draftline-jdk', 'bin'));
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (dir.trim()) candidateBins.add(dir.trim());
+    }
+    for (const binDir of candidateBins) {
+      const javacPath = path.join(binDir, 'javac');
+      const javaPath = path.join(binDir, 'java');
+      if (fs.existsSync(javacPath) && fs.existsSync(javaPath)) {
+        return { javacPath, javaPath };
+      }
+    }
+    return null;
+  };
+
+  const ensureJavaToolchain = async (
+    onStatus?: (message: string) => void,
+  ): Promise<JavaToolchain | null> => {
+    const existing = findInstalledJavaToolchain();
+    if (existing) return existing;
+
+    if (javaBootstrapPromise) {
+      onStatus?.('Waiting for OpenJDK 21 runtime setup to finish...');
+      return javaBootstrapPromise;
+    }
+
+    onStatus?.('Installing OpenJDK 21 runtime on server (one-time setup)...');
+    javaBootstrapPromise = (async (): Promise<JavaToolchain | null> => {
+      const targetRoot = path.join(os.tmpdir(), 'draftline-jdk');
+      const stageRoot = path.join(os.tmpdir(), `draftline-jdk-stage-${Date.now()}`);
+      try {
+        fs.mkdirSync(stageRoot, { recursive: true });
+        const arch = process.arch === 'arm64' ? 'aarch64' : 'x64';
+        const url = `https://api.adoptium.net/v3/binary/latest/21/ga/linux/${arch}/jdk/hotspot/normal/eclipse`;
+        const response = await fetch(url, { redirect: 'follow' });
+        if (!response.ok || !response.body) {
+          throw new Error(`JDK download failed with HTTP ${response.status}.`);
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          const tarProc = spawn('tar', ['-xz', '-C', stageRoot, '--strip-components=1'], {
+            stdio: ['pipe', 'ignore', 'pipe'],
+          });
+          let tarErr = '';
+          tarProc.stderr?.on('data', (chunk: Buffer) => {
+            tarErr += chunk.toString('utf8');
+          });
+          tarProc.on('error', reject);
+          tarProc.on('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(tarErr.trim() || `tar exited with code ${code}`));
+          });
+
+          const bodyStream = Readable.fromWeb(
+            response.body as unknown as import('stream/web').ReadableStream<Uint8Array>,
+          );
+          bodyStream.on('error', reject);
+          tarProc.stdin?.on('error', () => {
+            // ignore broken pipe on early exit
+          });
+          bodyStream.pipe(tarProc.stdin!);
+        });
+
+        fs.rmSync(targetRoot, { recursive: true, force: true });
+        fs.renameSync(stageRoot, targetRoot);
+
+        const javacPath = path.join(targetRoot, 'bin', 'javac');
+        const javaPath = path.join(targetRoot, 'bin', 'java');
+        if (fs.existsSync(javacPath) && fs.existsSync(javaPath)) {
+          return { javacPath, javaPath };
+        }
+        return null;
+      } catch (err) {
+        console.error('Automatic OpenJDK bootstrap failed:', err);
+        try {
+          fs.rmSync(stageRoot, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        return null;
+      } finally {
+        javaBootstrapPromise = null;
+      }
+    })();
+
+    return javaBootstrapPromise;
+  };
+
+  let pythonBootstrapPromise: Promise<string | null> | null = null;
+
+  const findInstalledPython = (): string | null => {
+    const candidateBins = new Set<string>([
+      '/usr/bin',
+      '/usr/local/bin',
+      path.join(os.tmpdir(), 'draftline-python', 'bin'),
+    ]);
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (dir.trim()) candidateBins.add(dir.trim());
+    }
+    for (const binDir of candidateBins) {
+      const py3 = path.join(binDir, 'python3');
+      if (fs.existsSync(py3)) return py3;
+    }
+    return null;
+  };
+
+  const ensurePythonToolchain = async (
+    onStatus?: (message: string) => void,
+  ): Promise<string | null> => {
+    const existing = findInstalledPython();
+    if (existing) return existing;
+
+    if (pythonBootstrapPromise) {
+      onStatus?.('Waiting for Python 3 runtime setup to finish...');
+      return pythonBootstrapPromise;
+    }
+
+    onStatus?.('Installing Python 3 runtime on server (one-time setup)...');
+    pythonBootstrapPromise = (async (): Promise<string | null> => {
+      const targetRoot = path.join(os.tmpdir(), 'draftline-python');
+      const stageRoot = path.join(os.tmpdir(), `draftline-python-stage-${Date.now()}`);
+      try {
+        fs.mkdirSync(stageRoot, { recursive: true });
+        const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+        const url = `https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.11.18%2B20261201-${arch}-unknown-linux-gnu-install_only_stripped.tar.gz`;
+        const response = await fetch(url, { redirect: 'follow' });
+        if (!response.ok || !response.body) {
+          throw new Error(`Python download failed with HTTP ${response.status}.`);
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          const tarProc = spawn('tar', ['-xz', '-C', stageRoot, '--strip-components=1'], {
+            stdio: ['pipe', 'ignore', 'pipe'],
+          });
+          let tarErr = '';
+          tarProc.stderr?.on('data', (chunk: Buffer) => {
+            tarErr += chunk.toString('utf8');
+          });
+          tarProc.on('error', reject);
+          tarProc.on('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(tarErr.trim() || `tar exited with code ${code}`));
+          });
+
+          const bodyStream = Readable.fromWeb(
+            response.body as unknown as import('stream/web').ReadableStream<Uint8Array>,
+          );
+          bodyStream.on('error', reject);
+          tarProc.stdin?.on('error', () => {
+            // ignore broken pipe
+          });
+          bodyStream.pipe(tarProc.stdin!);
+        });
+
+        fs.rmSync(targetRoot, { recursive: true, force: true });
+        fs.renameSync(stageRoot, targetRoot);
+
+        const pyPath = path.join(targetRoot, 'bin', 'python3');
+        if (fs.existsSync(pyPath)) return pyPath;
+        return null;
+      } catch (err) {
+        console.error('Automatic Python bootstrap failed:', err);
+        try {
+          fs.rmSync(stageRoot, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+        return null;
+      } finally {
+        pythonBootstrapPromise = null;
+      }
+    })();
+
+    return pythonBootstrapPromise;
+  };
+
+  interface CToolchain {
+    kind: 'native' | 'zig';
+    compilerPath: string;
+  }
+
+  let cBootstrapPromise: Promise<CToolchain | null> | null = null;
+
+  const findInstalledCToolchain = (lang: 'c' | 'cpp'): CToolchain | null => {
+    const candidateBins = new Set<string>(['/usr/bin', '/usr/local/bin']);
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (dir.trim()) candidateBins.add(dir.trim());
+    }
+    const nativeNames = lang === 'cpp' ? ['g++', 'clang++'] : ['gcc', 'clang'];
+    for (const name of nativeNames) {
+      for (const binDir of candidateBins) {
+        const full = path.join(binDir, name);
+        if (fs.existsSync(full)) {
+          return { kind: 'native', compilerPath: full };
+        }
+      }
+    }
+    const zigBin = path.join(os.tmpdir(), 'draftline-zig', 'zig');
+    if (fs.existsSync(zigBin)) {
+      return { kind: 'zig', compilerPath: zigBin };
+    }
+    return null;
+  };
+
+  const ensureCToolchain = async (
+    lang: 'c' | 'cpp',
+    onStatus?: (message: string) => void,
+  ): Promise<CToolchain | null> => {
+    const existing = findInstalledCToolchain(lang);
+    if (existing) return existing;
+
+    if (cBootstrapPromise) {
+      onStatus?.('Waiting for C/C++ compiler setup to finish...');
+      return cBootstrapPromise;
+    }
+
+    onStatus?.('Installing C/C++ compiler on server (one-time setup)...');
+    cBootstrapPromise = (async (): Promise<CToolchain | null> => {
+      const targetRoot = path.join(os.tmpdir(), 'draftline-zig');
+      const stageRoot = path.join(os.tmpdir(), `draftline-zig-stage-${Date.now()}`);
+      const archivePath = path.join(os.tmpdir(), `draftline-zig-${Date.now()}.tar.xz`);
+      try {
+        const pyBin = await ensurePythonToolchain(onStatus);
+        if (!pyBin) {
+          throw new Error('Python helper unavailable to unpack C/C++ compiler archive.');
+        }
+
+        fs.mkdirSync(stageRoot, { recursive: true });
+        const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+        const url = `https://ziglang.org/download/0.14.0/zig-linux-${arch}-0.14.0.tar.xz`;
+        const response = await fetch(url, { redirect: 'follow' });
+        if (!response.ok || !response.body) {
+          throw new Error(`C/C++ toolchain download failed with HTTP ${response.status}.`);
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          const outStream = fs.createWriteStream(archivePath);
+          const bodyStream = Readable.fromWeb(
+            response.body as unknown as import('stream/web').ReadableStream<Uint8Array>,
+          );
+          outStream.on('error', reject);
+          bodyStream.on('error', reject);
+          outStream.on('finish', resolve);
+          bodyStream.pipe(outStream);
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          const extractProc = spawn(
+            pyBin,
+            ['-c', 'import tarfile, sys; tarfile.open(sys.argv[1], "r:xz").extractall(sys.argv[2])', archivePath, stageRoot],
+            { stdio: ['ignore', 'ignore', 'pipe'] },
+          );
+          let errOut = '';
+          extractProc.stderr?.on('data', (c: Buffer) => {
+            errOut += c.toString('utf8');
+          });
+          extractProc.on('error', reject);
+          extractProc.on('close', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(errOut.trim() || `extract exited with code ${code}`));
+          });
+        });
+
+        const entries = fs.readdirSync(stageRoot, { withFileTypes: true });
+        const innerDir = entries.find((e) => e.isDirectory())?.name;
+        if (!innerDir) {
+          throw new Error('Extracted C/C++ toolchain folder not found.');
+        }
+        const extractedRoot = path.join(stageRoot, innerDir);
+        fs.rmSync(targetRoot, { recursive: true, force: true });
+        fs.renameSync(extractedRoot, targetRoot);
+
+        const zigBin = path.join(targetRoot, 'zig');
+        if (fs.existsSync(zigBin)) {
+          return { kind: 'zig', compilerPath: zigBin };
+        }
+        return null;
+      } catch (err) {
+        console.error('Automatic C/C++ toolchain bootstrap failed:', err);
+        return null;
+      } finally {
+        try {
+          fs.rmSync(archivePath, { force: true });
+        } catch {
+          // ignore
+        }
+        try {
+          fs.rmSync(stageRoot, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+        cBootstrapPromise = null;
+      }
+    })();
+
+    return cBootstrapPromise;
+  };
+
+  const prepareJavaEntryTarget = (
+    entryContent: string,
+    resolvedEntry: string,
+    entryDir: string,
+  ): {
+    compileTarget: string;
+    mainClassName: string;
+    remapStderr: (text: string) => string;
+  } => {
+    const sanitized = entryContent.replace(
+      /"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+      (m) => {
+        if (m.startsWith('/*') || m.startsWith('//')) {
+          return m.replace(/[^\n]/g, ' ');
+        }
+        if (m.startsWith("'")) return "''";
+        return '""';
+      },
+    );
+
+    const pkgMatch = sanitized.match(/(?:^|[\n;])\s*package\s+([a-zA-Z_][\w.]*)\s*;/);
+    const fileStem = path.basename(resolvedEntry, path.extname(resolvedEntry));
+
+    const topLevelTypes: Array<{ name: string; isPublic: boolean; startIdx: number }> = [];
+    let braceDepth = 0;
+    const tokenRegex =
+      /\{|\}|\b(?:(public)\s+)?(?:(?:abstract|final|sealed|non-sealed)\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRegex.exec(sanitized)) !== null) {
+      if (match[0] === '{') {
+        braceDepth += 1;
+      } else if (match[0] === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (braceDepth === 0 && match[2]) {
+        topLevelTypes.push({
+          name: match[2],
+          isPublic: match[1] === 'public',
+          startIdx: match.index,
+        });
+      }
+    }
+
+    const publicTopType = topLevelTypes.find((t) => t.isPublic);
+    const mainIdx = sanitized.search(/\b(?:public\s+static|static\s+public|static)?\s*void\s+main\s*\(/);
+    let mainOwnerType: { name: string } | undefined;
+    if (mainIdx !== -1) {
+      for (const t of topLevelTypes) {
+        if (t.startIdx < mainIdx) mainOwnerType = t;
+      }
+    }
+
+    const simpleClassName =
+      mainOwnerType?.name || publicTopType?.name || topLevelTypes[0]?.name || fileStem;
+    const mainClassName = pkgMatch?.[1]
+      ? `${pkgMatch[1]}.${simpleClassName}`
+      : simpleClassName;
+
+    let compileTarget = resolvedEntry;
+    let aliasFromBase: string | undefined;
+    let aliasToBase: string | undefined;
+
+    if (publicTopType && publicTopType.name !== fileStem) {
+      const candidateTarget = path.join(entryDir, `${publicTopType.name}.java`);
+      if (!fs.existsSync(candidateTarget)) {
+        fs.renameSync(resolvedEntry, candidateTarget);
+        aliasFromBase = path.basename(candidateTarget);
+        aliasToBase = path.basename(resolvedEntry);
+        compileTarget = candidateTarget;
+      }
+    }
+
+    const remapStderr = (text: string): string => {
+      if (!text || !aliasFromBase || !aliasToBase) return text;
+      return text.split(`${aliasFromBase}:`).join(`${aliasToBase}:`);
+    };
+
+    return { compileTarget, mainClassName, remapStderr };
+  };
+
+  const resolveJavaRunnableClass = async (
+    javaToolchain: JavaToolchain,
+    classesDir: string,
+    tempDir: string,
+    preferredMainClass: string,
+  ): Promise<{ runClass: string; error?: string }> => {
+    const javapPath = path.join(path.dirname(javaToolchain.javacPath), 'javap');
+    if (!fs.existsSync(javapPath)) {
+      return { runClass: preferredMainClass };
+    }
+
+    const classNames: string[] = [];
+    const walkClasses = (dir: string, prefix: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          walkClasses(path.join(dir, entry.name), prefix ? `${prefix}.${entry.name}` : entry.name);
+        } else if (entry.isFile() && entry.name.endsWith('.class') && !entry.name.includes('$')) {
+          const base = entry.name.slice(0, -'.class'.length);
+          classNames.push(prefix ? `${prefix}.${base}` : base);
+        }
+      }
+    };
+    walkClasses(classesDir, '');
+
+    if (classNames.length === 0) {
+      return { runClass: preferredMainClass };
+    }
+
+    const javapOut = await new Promise<string>((resolve) => {
+      const chunks: Buffer[] = [];
+      try {
+        const proc = spawn(javapPath, ['-p', '-cp', classesDir, ...classNames], {
+          cwd: tempDir,
+          shell: false,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const timer = setTimeout(() => {
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          resolve('');
+        }, 4000);
+        proc.stdout?.on('data', (c: Buffer) => chunks.push(c));
+        proc.on('error', () => {
+          clearTimeout(timer);
+          resolve('');
+        });
+        proc.on('close', () => {
+          clearTimeout(timer);
+          resolve(Buffer.concat(chunks).toString('utf8'));
+        });
+      } catch {
+        resolve('');
+      }
+    });
+
+    if (!javapOut.trim()) {
+      return { runClass: preferredMainClass };
+    }
+
+    const standardMains: string[] = [];
+    const relaxedMains: string[] = [];
+    const sections = javapOut.split(/(?=^(?:Compiled from |(?!\s)(?:public |final |abstract )*(?:class|interface|enum|record)\s))/m);
+
+    for (const block of sections) {
+      const headerMatch = block.match(
+        /(?:^|\n)(?:(?:public|final|abstract)\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w.$]*)/,
+      );
+      if (!headerMatch) continue;
+      const clsName = headerMatch[1];
+      if (
+        /^\s*(?:public\s+static|static\s+public)\s+void\s+main\s*\(\s*java\.lang\.String(?:\[\]|\.\.\.)\s*\)/m.test(
+          block,
+        )
+      ) {
+        standardMains.push(clsName);
+      } else if (
+        /^\s*(?:(?:public|protected|private|static|final)\s+)*void\s+main\s*\(\s*(?:java\.lang\.String(?:\[\]|\.\.\.))?\s*\)\s*(?:throws\s+[^;{]+)?;/m.test(
+          block,
+        )
+      ) {
+        relaxedMains.push(clsName);
+      }
+    }
+
+    if (standardMains.length > 0) {
+      return {
+        runClass: standardMains.includes(preferredMainClass)
+          ? preferredMainClass
+          : standardMains[0],
+      };
+    }
+
+    if (relaxedMains.length > 0) {
+      const targetClass = relaxedMains.includes(preferredMainClass)
+        ? preferredMainClass
+        : relaxedMains[0];
+      const launcherSrcPath = path.join(tempDir, '__DraftlineJavaEntry.java');
+      const launcherCode = [
+        'import java.lang.reflect.Constructor;',
+        'import java.lang.reflect.InvocationTargetException;',
+        'import java.lang.reflect.Method;',
+        'import java.lang.reflect.Modifier;',
+        'public class __DraftlineJavaEntry {',
+        '  public static void main(String[] args) throws Throwable {',
+        `    Class<?> target = Class.forName(${JSON.stringify(targetClass)});`,
+        '    Method m;',
+        '    boolean takesArgs = true;',
+        '    try {',
+        '      m = target.getDeclaredMethod("main", String[].class);',
+        '    } catch (NoSuchMethodException e) {',
+        '      takesArgs = false;',
+        '      m = target.getDeclaredMethod("main");',
+        '    }',
+        '    m.setAccessible(true);',
+        '    Object instance = null;',
+        '    if (!Modifier.isStatic(m.getModifiers())) {',
+        '      Constructor<?> ctor = target.getDeclaredConstructor();',
+        '      ctor.setAccessible(true);',
+        '      instance = ctor.newInstance();',
+        '    }',
+        '    try {',
+        '      if (takesArgs) m.invoke(instance, (Object) args);',
+        '      else m.invoke(instance);',
+        '    } catch (InvocationTargetException ite) {',
+        '      throw ite.getCause() != null ? ite.getCause() : ite;',
+        '    }',
+        '  }',
+        '}',
+      ].join('\n');
+      fs.writeFileSync(launcherSrcPath, launcherCode, 'utf8');
+
+      const launcherCompiled = await new Promise<boolean>((resolve) => {
+        try {
+          const proc = spawn(
+            javaToolchain.javacPath,
+            ['-encoding', 'UTF-8', '-d', classesDir, '-cp', classesDir, launcherSrcPath],
+            { cwd: tempDir, shell: false, stdio: 'ignore' },
+          );
+          proc.on('error', () => resolve(false));
+          proc.on('close', (code) => resolve(code === 0));
+        } catch {
+          resolve(false);
+        }
+      });
+
+      if (launcherCompiled) {
+        return { runClass: '__DraftlineJavaEntry' };
+      }
+      return { runClass: targetClass };
+    }
+
+    return {
+      runClass: preferredMainClass,
+      error: `Class "${preferredMainClass}" compiled cleanly, but it does not define a main method. Add "public static void main(String[] args)" inside ${preferredMainClass} (or in another class in this file) to run it.`,
+    };
+  };
+
   app.post('/api/local-run/execute', async (req, res) => {
     if (!validateMutationOrigin(req)) {
       res.status(403).json({ error: 'Invalid request origin.' });
@@ -1284,14 +1876,33 @@ async function startServer() {
 
     const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
     const rawEntry = typeof req.body?.entryPath === 'string' ? req.body.entryPath : '';
+    const rawStdin = typeof req.body?.stdin === 'string' ? req.body.stdin.slice(0, 64 * 1024) : '';
     const entryPath = sanitizeDeployRelativePath(rawEntry);
 
     if (!rawFiles || rawFiles.length === 0 || !entryPath) {
       res.status(400).json({ error: 'Workspace files and a valid script entryPath are required.' });
       return;
     }
-    if (!/\.(js|mjs|cjs|ts)$/i.test(entryPath) || /\.d\.ts$/i.test(entryPath)) {
-      res.status(400).json({ error: 'Only .js, .mjs, .cjs, or .ts files can be executed on Node.js.' });
+
+    const getRunLanguage = (
+      p: string,
+    ): 'node' | 'typescript' | 'python' | 'c' | 'cpp' | 'java' | null => {
+      if (/\.d\.ts$/i.test(p)) return null;
+      if (/\.(js|mjs|cjs)$/i.test(p)) return 'node';
+      if (/\.ts$/i.test(p)) return 'typescript';
+      if (/\.pyw?$/i.test(p)) return 'python';
+      if (/\.c$/i.test(p)) return 'c';
+      if (/\.(cpp|cc|cxx|c\+\+)$/i.test(p)) return 'cpp';
+      if (/\.java$/i.test(p)) return 'java';
+      return null;
+    };
+
+    const runLanguage = getRunLanguage(entryPath);
+    if (!runLanguage) {
+      res.status(400).json({
+        error:
+          'Supported executable files: .js, .mjs, .cjs, .ts, .py, .c, .cpp, .cc, .cxx, .java.',
+      });
       return;
     }
 
@@ -1311,8 +1922,166 @@ async function startServer() {
       return;
     }
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'draftline-node-run-'));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'draftline-run-'));
     const startMs = Date.now();
+    const MAX_OUTPUT_BYTES = 64 * 1024;
+    const COMPILE_TIMEOUT_MS = 12000;
+    const EXEC_TIMEOUT_MS = 8000;
+
+    const cleanTempPaths = (rawText: string): string => {
+      if (!rawText) return '';
+      const prefixForward = `${tempDir.replace(/\\/g, '/')}/`;
+      const prefixNative = `${tempDir}${path.sep}`;
+      return rawText.split(prefixNative).join('').split(prefixForward).join('');
+    };
+
+    const runChildProcess = (
+      command: string,
+      args: string[],
+      options: {
+        cwd: string;
+        timeoutMs: number;
+        stdinInput?: string;
+        extraEnv?: Record<string, string>;
+      },
+    ) =>
+      new Promise<{
+        exitCode: number | null;
+        timedOut: boolean;
+        stdout: string;
+        stderr: string;
+      }>((resolve) => {
+        let settled = false;
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let stdoutTruncated = false;
+        let stderrTruncated = false;
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let timedOut = false;
+
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(command, args, {
+            cwd: options.cwd,
+            shell: false,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: {
+              PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+              HOME: tempDir,
+              TMPDIR: tempDir,
+              LC_ALL: 'C.UTF-8',
+              ...(options.extraEnv || {}),
+            },
+          });
+        } catch (spawnErr) {
+          resolve({
+            exitCode: 1,
+            timedOut: false,
+            stdout: '',
+            stderr: spawnErr instanceof Error ? spawnErr.message : 'Unable to start process.',
+          });
+          return;
+        }
+
+        const finish = (code: number | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (killTimer) clearTimeout(killTimer);
+          const outText =
+            Buffer.concat(stdoutChunks).toString('utf8') +
+            (stdoutTruncated ? '\n... [stdout truncated]' : '');
+          const errText =
+            Buffer.concat(stderrChunks).toString('utf8') +
+            (stderrTruncated ? '\n... [stderr truncated]' : '');
+          resolve({
+            exitCode: code,
+            timedOut,
+            stdout: cleanTempPaths(outText),
+            stderr: cleanTempPaths(errText),
+          });
+        };
+
+        let killTimer: ReturnType<typeof setTimeout> | null = null;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          killTimer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }, 400);
+        }, options.timeoutMs);
+
+        if (child.stdin) {
+          child.stdin.on('error', () => {
+            // Ignore EPIPE when child exits before consuming stdin
+          });
+          try {
+            if (options.stdinInput) {
+              child.stdin.write(options.stdinInput);
+            }
+            child.stdin.end();
+          } catch {
+            // Ignore write/end race errors
+          }
+        }
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (stdoutBytes >= MAX_OUTPUT_BYTES) {
+            stdoutTruncated = true;
+            return;
+          }
+          const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
+          if (chunk.length > remaining) {
+            stdoutChunks.push(chunk.subarray(0, remaining));
+            stdoutBytes = MAX_OUTPUT_BYTES;
+            stdoutTruncated = true;
+          } else {
+            stdoutChunks.push(chunk);
+            stdoutBytes += chunk.length;
+          }
+        });
+
+        child.stderr?.on('data', (chunk: Buffer) => {
+          if (stderrBytes >= MAX_OUTPUT_BYTES) {
+            stderrTruncated = true;
+            return;
+          }
+          const remaining = MAX_OUTPUT_BYTES - stderrBytes;
+          if (chunk.length > remaining) {
+            stderrChunks.push(chunk.subarray(0, remaining));
+            stderrBytes = MAX_OUTPUT_BYTES;
+            stderrTruncated = true;
+          } else {
+            stderrChunks.push(chunk);
+            stderrBytes += chunk.length;
+          }
+        });
+
+        child.on('error', (err: NodeJS.ErrnoException) => {
+          const msg =
+            err.code === 'ENOENT'
+              ? command === 'javac'
+                ? 'Java compiler (javac) is not installed on this server environment. C, C++, Python, Node.js, and TypeScript are ready to run.'
+                : `Runtime/compiler "${command}" is not installed on the server.`
+              : err.message;
+          stderrChunks.push(Buffer.from(`${stderrBytes > 0 ? '\n' : ''}${msg}`, 'utf8'));
+          finish(1);
+        });
+
+        child.on('close', (code) => {
+          finish(code);
+        });
+      });
+
     try {
       for (const f of cleanFiles) {
         const resolved = path.resolve(tempDir, f.path);
@@ -1327,86 +2096,288 @@ async function startServer() {
       if (!resolvedEntry.startsWith(tempDir + path.sep)) {
         throw new Error('Unsafe entry path rejected.');
       }
+      const entryDir = path.dirname(resolvedEntry);
 
-      const isTypeScript = /\.ts$/i.test(entryPath);
-      const tsxCli = path.resolve(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-      if (isTypeScript && !fs.existsSync(tsxCli)) {
-        res.status(500).json({ error: 'TypeScript runner (tsx) is unavailable on server.' });
+      if (runLanguage === 'c' || runLanguage === 'cpp') {
+        const cToolchain = await ensureCToolchain(runLanguage);
+        if (!cToolchain) {
+          res.json({
+            ok: false,
+            language: runLanguage,
+            compileFailed: true,
+            compileMs: 0,
+            exitCode: 1,
+            timedOut: false,
+            stdout: '',
+            stderr:
+              'C/C++ compiler is unavailable on this server environment and automatic setup could not complete.',
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
+
+        const outBin = path.join(tempDir, '__draftline_run_bin');
+        const baseFlags =
+          runLanguage === 'cpp'
+            ? ['-std=c++17', '-Wall', '-I', entryDir, '-I', tempDir, resolvedEntry, '-o', outBin]
+            : ['-std=c17', '-Wall', '-I', entryDir, '-I', tempDir, resolvedEntry, '-o', outBin, '-lm'];
+        const compileArgs =
+          cToolchain.kind === 'zig'
+            ? [runLanguage === 'cpp' ? 'c++' : 'cc', ...baseFlags]
+            : baseFlags;
+        const zigCacheDir = path.join(os.tmpdir(), 'draftline-zig-cache');
+        if (cToolchain.kind === 'zig') {
+          fs.mkdirSync(zigCacheDir, { recursive: true });
+        }
+
+        const compileStart = Date.now();
+        const compileRes = await runChildProcess(cToolchain.compilerPath, compileArgs, {
+          cwd: tempDir,
+          timeoutMs: cToolchain.kind === 'zig' ? 90000 : COMPILE_TIMEOUT_MS,
+          extraEnv:
+            cToolchain.kind === 'zig'
+              ? { ZIG_GLOBAL_CACHE_DIR: zigCacheDir, ZIG_LOCAL_CACHE_DIR: zigCacheDir }
+              : undefined,
+        });
+        const compileMs = Date.now() - compileStart;
+
+        if (compileRes.timedOut || compileRes.exitCode !== 0 || !fs.existsSync(outBin)) {
+          res.json({
+            ok: false,
+            language: runLanguage,
+            compileFailed: true,
+            compileMs,
+            exitCode: compileRes.exitCode,
+            timedOut: compileRes.timedOut,
+            stdout: compileRes.stdout,
+            stderr:
+              compileRes.stderr ||
+              (compileRes.timedOut ? 'Compilation timed out.' : 'Compilation failed.'),
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
+
+        const runRes = await runChildProcess(outBin, [], {
+          cwd: entryDir,
+          timeoutMs: EXEC_TIMEOUT_MS,
+          stdinInput: rawStdin,
+        });
+
+        const combinedStderr = [compileRes.stderr.trim(), runRes.stderr.trim()]
+          .filter(Boolean)
+          .join('\n');
+
+        res.json({
+          ok: runRes.exitCode === 0 && !runRes.timedOut,
+          language: runLanguage,
+          compileFailed: false,
+          compileMs,
+          exitCode: runRes.exitCode,
+          timedOut: runRes.timedOut,
+          stdout: runRes.stdout,
+          stderr: combinedStderr,
+          durationMs: Date.now() - startMs,
+          entryPath,
+        });
         return;
       }
 
-      const execArgs = isTypeScript ? [tsxCli, resolvedEntry] : [resolvedEntry];
-      const MAX_OUTPUT_BYTES = 64 * 1024;
-      const TIMEOUT_MS = 8000;
+      if (runLanguage === 'java') {
+        const javaToolchain = await ensureJavaToolchain();
+        if (!javaToolchain) {
+          res.json({
+            ok: false,
+            language: 'java',
+            compileFailed: true,
+            compileMs: 0,
+            exitCode: 1,
+            timedOut: false,
+            stdout: '',
+            stderr:
+              'Java compiler (javac) is unavailable on this server environment and automatic JDK setup could not complete.',
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
 
-      const result = await new Promise<{
-        exitCode: number | null;
-        timedOut: boolean;
-        stdout: string;
-        stderr: string;
-      }>((resolve) => {
-        const child = spawn(process.execPath, execArgs, {
-          cwd: tempDir,
-          shell: false,
-          env: {
-            PATH: process.env.PATH || '',
-            NODE_ENV: 'development',
-            HOME: tempDir,
-            TMPDIR: tempDir,
+        const entryContent = cleanFiles.find((f) => f.path === entryPath)?.content || '';
+        const classesDir = path.join(tempDir, '__draftline_java_classes');
+        fs.mkdirSync(classesDir, { recursive: true });
+        const { compileTarget, mainClassName, remapStderr } = prepareJavaEntryTarget(
+          entryContent,
+          resolvedEntry,
+          entryDir,
+        );
+
+        const compileStart = Date.now();
+        const compileRes = await runChildProcess(
+          javaToolchain.javacPath,
+          [
+            '-encoding',
+            'UTF-8',
+            '-d',
+            classesDir,
+            '-sourcepath',
+            `${entryDir}${path.delimiter}${tempDir}`,
+            compileTarget,
+          ],
+          {
+            cwd: tempDir,
+            timeoutMs: COMPILE_TIMEOUT_MS,
+          },
+        );
+        const compileMs = Date.now() - compileStart;
+
+        if (compileRes.timedOut || compileRes.exitCode !== 0) {
+          res.json({
+            ok: false,
+            language: 'java',
+            compileFailed: true,
+            compileMs,
+            exitCode: compileRes.exitCode,
+            timedOut: compileRes.timedOut,
+            stdout: compileRes.stdout,
+            stderr:
+              remapStderr(compileRes.stderr) ||
+              (compileRes.timedOut ? 'Java compilation timed out.' : 'Java compilation failed.'),
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
+
+        const resolvedRunTarget = await resolveJavaRunnableClass(
+          javaToolchain,
+          classesDir,
+          tempDir,
+          mainClassName,
+        );
+        if (resolvedRunTarget.error) {
+          res.json({
+            ok: false,
+            language: 'java',
+            compileFailed: false,
+            compileMs,
+            exitCode: 1,
+            timedOut: false,
+            stdout: '',
+            stderr: resolvedRunTarget.error,
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
+
+        const runRes = await runChildProcess(
+          javaToolchain.javaPath,
+          ['-cp', classesDir, resolvedRunTarget.runClass],
+          {
+            cwd: entryDir,
+            timeoutMs: EXEC_TIMEOUT_MS,
+            stdinInput: rawStdin,
+          },
+        );
+
+        const combinedStderr = [remapStderr(compileRes.stderr).trim(), runRes.stderr.trim()]
+          .filter(Boolean)
+          .join('\n');
+
+        res.json({
+          ok: runRes.exitCode === 0 && !runRes.timedOut,
+          language: 'java',
+          compileFailed: false,
+          compileMs,
+          exitCode: runRes.exitCode,
+          timedOut: runRes.timedOut,
+          stdout: runRes.stdout,
+          stderr: combinedStderr,
+          durationMs: Date.now() - startMs,
+          entryPath,
+        });
+        return;
+      }
+
+      if (runLanguage === 'python') {
+        const pythonPath = await ensurePythonToolchain();
+        if (!pythonPath) {
+          res.json({
+            ok: false,
+            language: 'python',
+            compileFailed: false,
+            exitCode: 1,
+            timedOut: false,
+            stdout: '',
+            stderr:
+              'Python 3 runtime is unavailable on this server environment and automatic setup could not complete.',
+            durationMs: Date.now() - startMs,
+            entryPath,
+          });
+          return;
+        }
+
+        const runRes = await runChildProcess(pythonPath, ['-u', resolvedEntry], {
+          cwd: entryDir,
+          timeoutMs: EXEC_TIMEOUT_MS,
+          stdinInput: rawStdin,
+          extraEnv: {
+            PYTHONPATH: `${entryDir}${path.delimiter}${tempDir}`,
+            PYTHONUNBUFFERED: '1',
+            PYTHONDONTWRITEBYTECODE: '1',
+            PYTHONIOENCODING: 'utf-8',
           },
         });
 
-        let stdout = '';
-        let stderr = '';
-        let timedOut = false;
-
-        const timer = setTimeout(() => {
-          timedOut = true;
-          child.kill('SIGTERM');
-          setTimeout(() => child.kill('SIGKILL'), 600);
-        }, TIMEOUT_MS);
-
-        child.stdout.on('data', (chunk: Buffer) => {
-          if (Buffer.byteLength(stdout, 'utf8') < MAX_OUTPUT_BYTES) {
-            stdout += chunk.toString('utf8');
-            if (Buffer.byteLength(stdout, 'utf8') >= MAX_OUTPUT_BYTES) {
-              stdout = stdout.slice(0, MAX_OUTPUT_BYTES) + '\n... [stdout truncated]';
-            }
-          }
+        res.json({
+          ok: runRes.exitCode === 0 && !runRes.timedOut,
+          language: 'python',
+          compileFailed: false,
+          exitCode: runRes.exitCode,
+          timedOut: runRes.timedOut,
+          stdout: runRes.stdout,
+          stderr: runRes.stderr,
+          durationMs: Date.now() - startMs,
+          entryPath,
         });
+        return;
+      }
 
-        child.stderr.on('data', (chunk: Buffer) => {
-          if (Buffer.byteLength(stderr, 'utf8') < MAX_OUTPUT_BYTES) {
-            stderr += chunk.toString('utf8');
-            if (Buffer.byteLength(stderr, 'utf8') >= MAX_OUTPUT_BYTES) {
-              stderr = stderr.slice(0, MAX_OUTPUT_BYTES) + '\n... [stderr truncated]';
-            }
-          }
-        });
-
-        child.on('error', (err) => {
-          clearTimeout(timer);
-          resolve({
-            exitCode: 1,
-            timedOut: false,
-            stdout,
-            stderr: `${stderr}\n${err.message}`.trim(),
+      const isTypeScript = runLanguage === 'typescript';
+      const tsxCli = path.resolve(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      let execArgs = [resolvedEntry];
+      if (isTypeScript) {
+        if (fs.existsSync(tsxCli)) {
+          execArgs = [tsxCli, resolvedEntry];
+        } else {
+          const outMjs = path.join(tempDir, '__draftline_ts_entry.mjs');
+          await esbuildBuild({
+            entryPoints: [resolvedEntry],
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            outfile: outMjs,
+            logLevel: 'silent',
           });
-        });
+          execArgs = [outMjs];
+        }
+      }
 
-        child.on('close', (code) => {
-          clearTimeout(timer);
-          resolve({
-            exitCode: code,
-            timedOut,
-            stdout,
-            stderr,
-          });
-        });
+      const result = await runChildProcess(process.execPath, execArgs, {
+        cwd: tempDir,
+        timeoutMs: EXEC_TIMEOUT_MS,
+        stdinInput: rawStdin,
+        extraEnv: {
+          NODE_ENV: 'development',
+        },
       });
 
       res.json({
         ok: result.exitCode === 0 && !result.timedOut,
+        language: runLanguage,
+        compileFailed: false,
         exitCode: result.exitCode,
         timedOut: result.timedOut,
         stdout: result.stdout,
@@ -1425,6 +2396,804 @@ async function startServer() {
         // ignore temp cleanup errors
       }
     }
+  });
+
+  interface ActiveRunSession {
+    id: string;
+    tempDir: string;
+    child: ReturnType<typeof spawn> | null;
+    closed: boolean;
+    stdinClosed: boolean;
+    idleTimer: ReturnType<typeof setTimeout> | null;
+    maxTimer: ReturnType<typeof setTimeout> | null;
+    killTimer: ReturnType<typeof setTimeout> | null;
+    resetIdleTimer: () => void;
+    stopProcess: (reason?: string) => void;
+    cleanup: () => void;
+  }
+
+  const activeRunSessions = new Map<string, ActiveRunSession>();
+  const MAX_ACTIVE_RUN_SESSIONS = 30;
+  const RUN_SESSION_IDLE_TIMEOUT_MS = 45_000;
+  const RUN_SESSION_MAX_DURATION_MS = 120_000;
+  const RUN_SESSION_COMPILE_TIMEOUT_MS = 12_000;
+  const RUN_SESSION_MAX_OUTPUT_BYTES = 128 * 1024;
+  const HAS_STDBUF = fs.existsSync('/usr/bin/stdbuf');
+
+  app.post('/api/local-run/session/start', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    const rawEntry = typeof req.body?.entryPath === 'string' ? req.body.entryPath : '';
+    const initialStdin =
+      typeof req.body?.initialStdin === 'string' ? req.body.initialStdin.slice(0, 64 * 1024) : '';
+    const entryPath = sanitizeDeployRelativePath(rawEntry);
+
+    if (!rawFiles || rawFiles.length === 0 || !entryPath) {
+      res.status(400).json({ error: 'Workspace files and a valid script entryPath are required.' });
+      return;
+    }
+
+    const getRunLanguage = (
+      p: string,
+    ): 'node' | 'typescript' | 'python' | 'c' | 'cpp' | 'java' | null => {
+      if (/\.d\.ts$/i.test(p)) return null;
+      if (/\.(js|mjs|cjs)$/i.test(p)) return 'node';
+      if (/\.ts$/i.test(p)) return 'typescript';
+      if (/\.pyw?$/i.test(p)) return 'python';
+      if (/\.c$/i.test(p)) return 'c';
+      if (/\.(cpp|cc|cxx|c\+\+)$/i.test(p)) return 'cpp';
+      if (/\.java$/i.test(p)) return 'java';
+      return null;
+    };
+
+    const runLanguage = getRunLanguage(entryPath);
+    if (!runLanguage) {
+      res.status(400).json({
+        error: 'Supported executable files: .js, .mjs, .cjs, .ts, .py, .c, .cpp, .cc, .cxx, .java.',
+      });
+      return;
+    }
+
+    const cleanFiles: Array<{ path: string; content: string }> = [];
+    for (const item of rawFiles.slice(0, 300)) {
+      if (!item || typeof item.path !== 'string' || item.isBinary) continue;
+      const cleanPath = sanitizeDeployRelativePath(item.path);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
+      cleanFiles.push({
+        path: cleanPath,
+        content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
+      });
+    }
+
+    if (!cleanFiles.some((f) => f.path === entryPath)) {
+      res.status(404).json({ error: `Entry file "${entryPath}" not found in workspace.` });
+      return;
+    }
+
+    if (activeRunSessions.size >= MAX_ACTIVE_RUN_SESSIONS) {
+      const oldestKey = activeRunSessions.keys().next().value;
+      if (oldestKey) {
+        activeRunSessions.get(oldestKey)?.stopProcess('Session limit reached.');
+      }
+    }
+
+    const sessionId = crypto.randomBytes(16).toString('hex');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'draftline-live-run-'));
+    const startMs = Date.now();
+
+    const cleanTempPaths = (rawText: string): string => {
+      if (!rawText) return '';
+      const prefixForward = `${tempDir.replace(/\\/g, '/')}/`;
+      const prefixNative = `${tempDir}${path.sep}`;
+      return rawText.split(prefixNative).join('').split(prefixForward).join('');
+    };
+
+    res.status(200);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        // ignore broken client pipe
+      }
+    };
+
+    const session: ActiveRunSession = {
+      id: sessionId,
+      tempDir,
+      child: null,
+      closed: false,
+      stdinClosed: false,
+      idleTimer: null,
+      maxTimer: null,
+      killTimer: null,
+      resetIdleTimer: () => {
+        if (session.closed) return;
+        if (session.idleTimer) clearTimeout(session.idleTimer);
+        session.idleTimer = setTimeout(() => {
+          session.stopProcess('Session timed out due to inactivity (45s).');
+        }, RUN_SESSION_IDLE_TIMEOUT_MS);
+      },
+      stopProcess: (reason?: string) => {
+        if (session.closed) return;
+        session.closed = true;
+        if (reason) {
+          writeEvent({ type: 'warn', text: reason });
+        }
+        const proc = session.child;
+        if (proc && !proc.killed) {
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          session.killTimer = setTimeout(() => {
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }, 350);
+        } else {
+          session.cleanup();
+        }
+      },
+      cleanup: () => {
+        if (session.idleTimer) {
+          clearTimeout(session.idleTimer);
+          session.idleTimer = null;
+        }
+        if (session.maxTimer) {
+          clearTimeout(session.maxTimer);
+          session.maxTimer = null;
+        }
+        if (session.killTimer) {
+          clearTimeout(session.killTimer);
+          session.killTimer = null;
+        }
+        activeRunSessions.delete(sessionId);
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {
+          // ignore temp cleanup errors
+        }
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+      },
+    };
+
+    activeRunSessions.set(sessionId, session);
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        session.stopProcess();
+      }
+    });
+
+    try {
+      for (const f of cleanFiles) {
+        const resolved = path.resolve(tempDir, f.path);
+        if (!resolved.startsWith(tempDir + path.sep)) {
+          throw new Error('Unsafe file path rejected.');
+        }
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, f.content, 'utf8');
+      }
+
+      const resolvedEntry = path.resolve(tempDir, entryPath);
+      if (!resolvedEntry.startsWith(tempDir + path.sep)) {
+        throw new Error('Unsafe entry path rejected.');
+      }
+      const entryDir = path.dirname(resolvedEntry);
+
+      writeEvent({
+        type: 'session',
+        sessionId,
+        language: runLanguage,
+        compiling: runLanguage === 'c' || runLanguage === 'cpp' || runLanguage === 'java',
+      });
+
+      let compileMs: number | undefined;
+      let command = process.execPath;
+      let args: string[] = [resolvedEntry];
+      let cwd = tempDir;
+      let extraEnv: Record<string, string> = { NODE_ENV: 'development' };
+
+      if (runLanguage === 'c' || runLanguage === 'cpp') {
+        const cToolchain = await ensureCToolchain(runLanguage, (msg) =>
+          writeEvent({ type: 'warn', text: msg }),
+        );
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+        if (!cToolchain) {
+          writeEvent({
+            type: 'stderr',
+            text: 'C/C++ compiler is unavailable on this server environment and automatic setup could not complete.',
+          });
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: true,
+            compileMs: 0,
+            exitCode: 1,
+            timedOut: false,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+
+        const outBin = path.join(tempDir, '__draftline_run_bin');
+        const baseFlags =
+          runLanguage === 'cpp'
+            ? ['-std=c++17', '-Wall', '-I', entryDir, '-I', tempDir, resolvedEntry, '-o', outBin]
+            : ['-std=c17', '-Wall', '-I', entryDir, '-I', tempDir, resolvedEntry, '-o', outBin, '-lm'];
+        const compileArgs =
+          cToolchain.kind === 'zig'
+            ? [runLanguage === 'cpp' ? 'c++' : 'cc', ...baseFlags]
+            : baseFlags;
+        const zigCacheDir = path.join(os.tmpdir(), 'draftline-zig-cache');
+        if (cToolchain.kind === 'zig') {
+          fs.mkdirSync(zigCacheDir, { recursive: true });
+        }
+
+        const compileStart = Date.now();
+        const compileResult = await new Promise<{
+          exitCode: number | null;
+          timedOut: boolean;
+          stderr: string;
+        }>((resolve) => {
+          let settled = false;
+          let stderrBytes = 0;
+          const stderrChunks: Buffer[] = [];
+          let timedOut = false;
+          let cChild: ReturnType<typeof spawn>;
+
+          try {
+            cChild = spawn(cToolchain.compilerPath, compileArgs, {
+              cwd: tempDir,
+              shell: false,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              env: {
+                PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+                HOME: tempDir,
+                TMPDIR: tempDir,
+                LC_ALL: 'C.UTF-8',
+                ...(cToolchain.kind === 'zig'
+                  ? { ZIG_GLOBAL_CACHE_DIR: zigCacheDir, ZIG_LOCAL_CACHE_DIR: zigCacheDir }
+                  : {}),
+              },
+            });
+          } catch (err) {
+            resolve({
+              exitCode: 1,
+              timedOut: false,
+              stderr: err instanceof Error ? err.message : 'Unable to start compiler.',
+            });
+            return;
+          }
+
+          session.child = cChild;
+
+          const finishCompile = (code: number | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(cTimer);
+            session.child = null;
+            resolve({
+              exitCode: code,
+              timedOut,
+              stderr: cleanTempPaths(Buffer.concat(stderrChunks).toString('utf8')),
+            });
+          };
+
+          const cTimer = setTimeout(
+            () => {
+              timedOut = true;
+              try {
+                cChild.kill('SIGTERM');
+              } catch {
+                // ignore
+              }
+              setTimeout(() => {
+                try {
+                  cChild.kill('SIGKILL');
+                } catch {
+                  // ignore
+                }
+              }, 350);
+            },
+            cToolchain.kind === 'zig' ? 90000 : RUN_SESSION_COMPILE_TIMEOUT_MS,
+          );
+
+          cChild.stderr?.on('data', (chunk: Buffer) => {
+            if (stderrBytes < 64 * 1024) {
+              const slice = chunk.subarray(0, 64 * 1024 - stderrBytes);
+              stderrChunks.push(slice);
+              stderrBytes += slice.length;
+            }
+          });
+          cChild.on('error', (err: NodeJS.ErrnoException) => {
+            const msg =
+              err.code === 'ENOENT'
+                ? 'C/C++ compiler is not installed on the server.'
+                : err.message;
+            stderrChunks.push(Buffer.from(msg, 'utf8'));
+            finishCompile(1);
+          });
+          cChild.on('close', finishCompile);
+        });
+
+        compileMs = Date.now() - compileStart;
+
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+
+        if (compileResult.timedOut || compileResult.exitCode !== 0 || !fs.existsSync(outBin)) {
+          if (compileResult.stderr) {
+            writeEvent({ type: 'stderr', text: compileResult.stderr });
+          }
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: true,
+            compileMs,
+            exitCode: compileResult.exitCode ?? 1,
+            timedOut: compileResult.timedOut,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+
+        if (compileResult.stderr.trim()) {
+          writeEvent({ type: 'warn', text: compileResult.stderr.trim() });
+        }
+
+        command = HAS_STDBUF ? 'stdbuf' : outBin;
+        args = HAS_STDBUF ? ['-o0', '-e0', outBin] : [];
+        cwd = entryDir;
+        extraEnv = {};
+      } else if (runLanguage === 'java') {
+        const javaToolchain = await ensureJavaToolchain((msg) =>
+          writeEvent({ type: 'warn', text: msg }),
+        );
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+        if (!javaToolchain) {
+          writeEvent({
+            type: 'stderr',
+            text: 'Java compiler (javac) is unavailable on this server environment and automatic JDK setup could not complete.',
+          });
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: true,
+            compileMs: 0,
+            exitCode: 1,
+            timedOut: false,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+
+        const entryContent = cleanFiles.find((f) => f.path === entryPath)?.content || '';
+        const classesDir = path.join(tempDir, '__draftline_java_classes');
+        fs.mkdirSync(classesDir, { recursive: true });
+        const { compileTarget, mainClassName, remapStderr } = prepareJavaEntryTarget(
+          entryContent,
+          resolvedEntry,
+          entryDir,
+        );
+
+        const compileStart = Date.now();
+        const compileResult = await new Promise<{
+          exitCode: number | null;
+          timedOut: boolean;
+          stderr: string;
+        }>((resolve) => {
+          let settled = false;
+          let stderrBytes = 0;
+          const stderrChunks: Buffer[] = [];
+          let timedOut = false;
+          let jChild: ReturnType<typeof spawn>;
+
+          try {
+            jChild = spawn(
+              javaToolchain.javacPath,
+              [
+                '-encoding',
+                'UTF-8',
+                '-d',
+                classesDir,
+                '-sourcepath',
+                `${entryDir}${path.delimiter}${tempDir}`,
+                compileTarget,
+              ],
+              {
+                cwd: tempDir,
+                shell: false,
+                stdio: ['ignore', 'pipe', 'pipe'],
+                env: {
+                  PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+                  HOME: tempDir,
+                  TMPDIR: tempDir,
+                  LC_ALL: 'C.UTF-8',
+                },
+              },
+            );
+          } catch (err) {
+            resolve({
+              exitCode: 1,
+              timedOut: false,
+              stderr: err instanceof Error ? err.message : 'Unable to start Java compiler.',
+            });
+            return;
+          }
+
+          session.child = jChild;
+
+          const finishCompile = (code: number | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(jTimer);
+            session.child = null;
+            resolve({
+              exitCode: code,
+              timedOut,
+              stderr: remapStderr(cleanTempPaths(Buffer.concat(stderrChunks).toString('utf8'))),
+            });
+          };
+
+          const jTimer = setTimeout(() => {
+            timedOut = true;
+            try {
+              jChild.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            setTimeout(() => {
+              try {
+                jChild.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+            }, 350);
+          }, RUN_SESSION_COMPILE_TIMEOUT_MS);
+
+          jChild.stderr?.on('data', (chunk: Buffer) => {
+            if (stderrBytes < 64 * 1024) {
+              const slice = chunk.subarray(0, 64 * 1024 - stderrBytes);
+              stderrChunks.push(slice);
+              stderrBytes += slice.length;
+            }
+          });
+          jChild.on('error', (err: NodeJS.ErrnoException) => {
+            const msg =
+              err.code === 'ENOENT'
+                ? 'Java compiler (javac) is not installed on this server environment.'
+                : err.message;
+            stderrChunks.push(Buffer.from(msg, 'utf8'));
+            finishCompile(1);
+          });
+          jChild.on('close', finishCompile);
+        });
+
+        compileMs = Date.now() - compileStart;
+
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+
+        if (compileResult.timedOut || compileResult.exitCode !== 0) {
+          if (compileResult.stderr) {
+            writeEvent({ type: 'stderr', text: compileResult.stderr });
+          }
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: true,
+            compileMs,
+            exitCode: compileResult.exitCode ?? 1,
+            timedOut: compileResult.timedOut,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+
+        if (compileResult.stderr.trim()) {
+          writeEvent({ type: 'warn', text: compileResult.stderr.trim() });
+        }
+
+        const resolvedRunTarget = await resolveJavaRunnableClass(
+          javaToolchain,
+          classesDir,
+          tempDir,
+          mainClassName,
+        );
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+        if (resolvedRunTarget.error) {
+          writeEvent({ type: 'stderr', text: resolvedRunTarget.error });
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: false,
+            compileMs,
+            exitCode: 1,
+            timedOut: false,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+
+        command = HAS_STDBUF ? 'stdbuf' : javaToolchain.javaPath;
+        args = HAS_STDBUF
+          ? ['-o0', '-e0', javaToolchain.javaPath, '-cp', classesDir, resolvedRunTarget.runClass]
+          : ['-cp', classesDir, resolvedRunTarget.runClass];
+        cwd = entryDir;
+        extraEnv = {};
+      } else if (runLanguage === 'python') {
+        const pythonPath = await ensurePythonToolchain((msg) =>
+          writeEvent({ type: 'warn', text: msg }),
+        );
+        if (session.closed) {
+          session.cleanup();
+          return;
+        }
+        if (!pythonPath) {
+          writeEvent({
+            type: 'stderr',
+            text: 'Python 3 runtime is unavailable on this server environment and automatic setup could not complete.',
+          });
+          writeEvent({
+            type: 'exit',
+            ok: false,
+            compileFailed: false,
+            exitCode: 1,
+            timedOut: false,
+            durationMs: Date.now() - startMs,
+          });
+          session.cleanup();
+          return;
+        }
+        command = pythonPath;
+        args = ['-u', resolvedEntry];
+        cwd = entryDir;
+        extraEnv = {
+          PYTHONPATH: `${entryDir}${path.delimiter}${tempDir}`,
+          PYTHONUNBUFFERED: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          PYTHONIOENCODING: 'utf-8',
+        };
+      } else if (runLanguage === 'typescript') {
+        const tsxCli = path.resolve(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+        command = process.execPath;
+        if (fs.existsSync(tsxCli)) {
+          args = [tsxCli, resolvedEntry];
+        } else {
+          const outMjs = path.join(tempDir, '__draftline_ts_entry.mjs');
+          await esbuildBuild({
+            entryPoints: [resolvedEntry],
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            outfile: outMjs,
+            logLevel: 'silent',
+          });
+          args = [outMjs];
+        }
+      }
+
+      writeEvent({ type: 'status', phase: 'running', compileMs });
+
+      const child = spawn(command, args, {
+        cwd,
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+          HOME: tempDir,
+          TMPDIR: tempDir,
+          LC_ALL: 'C.UTF-8',
+          ...extraEnv,
+        },
+      });
+      session.child = child;
+      session.resetIdleTimer();
+      session.maxTimer = setTimeout(() => {
+        session.stopProcess('Execution reached maximum runtime limit (120s).');
+      }, RUN_SESSION_MAX_DURATION_MS);
+
+      let totalOutputBytes = 0;
+      let outputLimitReached = false;
+
+      if (child.stdin) {
+        child.stdin.on('error', () => {
+          // Ignore EPIPE when child exits early
+        });
+        if (initialStdin) {
+          try {
+            child.stdin.write(initialStdin);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (outputLimitReached) return;
+        session.resetIdleTimer();
+        if (totalOutputBytes + chunk.length > RUN_SESSION_MAX_OUTPUT_BYTES) {
+          const allowed = Math.max(0, RUN_SESSION_MAX_OUTPUT_BYTES - totalOutputBytes);
+          if (allowed > 0) {
+            writeEvent({
+              type: 'stdout',
+              text: cleanTempPaths(chunk.subarray(0, allowed).toString('utf8')),
+            });
+          }
+          outputLimitReached = true;
+          session.stopProcess('Output truncated after 128 KB limit.');
+          return;
+        }
+        totalOutputBytes += chunk.length;
+        writeEvent({
+          type: 'stdout',
+          text: cleanTempPaths(chunk.toString('utf8')),
+        });
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (outputLimitReached) return;
+        session.resetIdleTimer();
+        if (totalOutputBytes + chunk.length > RUN_SESSION_MAX_OUTPUT_BYTES) {
+          const allowed = Math.max(0, RUN_SESSION_MAX_OUTPUT_BYTES - totalOutputBytes);
+          if (allowed > 0) {
+            writeEvent({
+              type: 'stderr',
+              text: cleanTempPaths(chunk.subarray(0, allowed).toString('utf8')),
+            });
+          }
+          outputLimitReached = true;
+          session.stopProcess('Output truncated after 128 KB limit.');
+          return;
+        }
+        totalOutputBytes += chunk.length;
+        writeEvent({
+          type: 'stderr',
+          text: cleanTempPaths(chunk.toString('utf8')),
+        });
+      });
+
+      child.on('error', (err: NodeJS.ErrnoException) => {
+        const msg =
+          err.code === 'ENOENT'
+            ? `Runtime "${command}" is not installed on the server.`
+            : err.message;
+        writeEvent({ type: 'error', text: msg });
+        writeEvent({
+          type: 'exit',
+          ok: false,
+          compileFailed: false,
+          compileMs,
+          exitCode: 1,
+          timedOut: false,
+          durationMs: Date.now() - startMs,
+        });
+        session.cleanup();
+      });
+
+      child.on('close', (code) => {
+        writeEvent({
+          type: 'exit',
+          ok: code === 0 && !session.closed,
+          compileFailed: false,
+          compileMs,
+          exitCode: code,
+          timedOut: false,
+          durationMs: Date.now() - startMs,
+        });
+        session.cleanup();
+      });
+    } catch (err) {
+      writeEvent({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to start execution session.',
+      });
+      writeEvent({
+        type: 'exit',
+        ok: false,
+        compileFailed: false,
+        exitCode: 1,
+        timedOut: false,
+        durationMs: Date.now() - startMs,
+      });
+      session.cleanup();
+    }
+  });
+
+  app.post('/api/local-run/session/:id/input', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const sessionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const session = sessionId ? activeRunSessions.get(sessionId) : undefined;
+    if (!session || session.closed || !session.child || !session.child.stdin) {
+      res.status(404).json({ error: 'Run session is no longer active.' });
+      return;
+    }
+
+    const sendEof = req.body?.eof === true;
+    const text = typeof req.body?.text === 'string' ? req.body.text.slice(0, 16 * 1024) : '';
+
+    try {
+      session.resetIdleTimer();
+      if (sendEof) {
+        if (!session.stdinClosed) {
+          session.stdinClosed = true;
+          session.child.stdin.end();
+        }
+        res.json({ ok: true, eof: true });
+        return;
+      }
+
+      if (session.stdinClosed || session.child.stdin.destroyed) {
+        res.status(409).json({ error: 'Program standard input stream is already closed.' });
+        return;
+      }
+
+      session.child.stdin.write(text);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to send input to running program.',
+      });
+    }
+  });
+
+  app.post('/api/local-run/session/:id/stop', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const sessionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const session = sessionId ? activeRunSessions.get(sessionId) : undefined;
+    if (!session) {
+      res.json({ ok: true, alreadyFinished: true });
+      return;
+    }
+
+    session.stopProcess('Execution stopped by user.');
+    res.json({ ok: true });
   });
 
   // 1. GitHub connection status & callback info

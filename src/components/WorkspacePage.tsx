@@ -54,6 +54,7 @@ import {
   Copy,
   ArrowLeftRight,
   Play,
+  Loader2,
   Server,
   Undo2,
   Redo2,
@@ -118,7 +119,16 @@ import {
   recordGitHubPushTarget,
   syncProjectToGitHub,
 } from '../utils/githubApi';
-import { executeWorkspaceNodeFile, serveWorkspaceLocally } from '../utils/localRunApi';
+import {
+  detectExecutableLanguage,
+  LocalServerUnavailableError,
+  sendInteractiveRunEof,
+  sendInteractiveRunInput,
+  serveWorkspaceLocally,
+  shouldAutoStartLocalServerForFiles,
+  startInteractiveRunSession,
+  stopInteractiveRunSession,
+} from '../utils/localRunApi';
 import {
   mergeRemoteDiffHighlights,
   remapDiffHighlightsOnLocalEdit,
@@ -174,12 +184,13 @@ import {
   writeLocalTodos,
 } from '../utils/todoStorage';
 import { BulkStructureModal } from './BulkStructureModal';
-import { CodeEditor } from './CodeEditor';
+import { CodeEditor, CODE_COLOR_TEMPLATES, CodeColorTemplateId } from './CodeEditor';
 import { CodeSwapModal } from './CodeSwapModal';
 import { CollaborateModal } from './CollaborateModal';
 import { DeployModal } from './DeployModal';
 import { FindReplaceBar, ProjectSearchFileResult } from './FindReplaceBar';
 import { ShortcutsModal } from './ShortcutsModal';
+import { TerminalDockMode, TerminalPanel } from './TerminalPanel';
 import { TodoListPanel } from './TodoListPanel';
 import { GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
 import {
@@ -410,7 +421,7 @@ function collectTreeDirPaths(nodes: FileTreeNode[]): string[] {
 
 interface PreviewConsoleEntry {
   id: number;
-  level: 'log' | 'info' | 'warn' | 'error';
+  level: 'log' | 'info' | 'warn' | 'error' | 'input';
   message: string;
   time: string;
 }
@@ -650,6 +661,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [customDomain, setCustomDomain] = useState(() => initialDraft?.customDomain || '');
 
   const [creatingFile, setCreatingFile] = useState(false);
+  const newFileInputRef = useRef<HTMLInputElement | null>(null);
   const [newFilename, setNewFilename] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -694,10 +706,39 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [debouncedDoc, setDebouncedDoc] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [localServerEnabled, setLocalServerEnabled] = useState(false);
-  const [localServerToken, setLocalServerToken] = useState<string | null>(null);
+  const localServerTokenRef = useRef<string | null>(null);
   const [localServerUrl, setLocalServerUrl] = useState<string | null>(null);
   const [isServingLocal, setIsServingLocal] = useState(false);
   const [isRunningNodeFile, setIsRunningNodeFile] = useState(false);
+  const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
+  const [liveStdinInput, setLiveStdinInput] = useState('');
+  const [liveStdinSentEof, setLiveStdinSentEof] = useState(false);
+  const [runStdin, setRunStdin] = useState('');
+  const [showStdinInput, setShowStdinInput] = useState(false);
+  const [terminalDock, setTerminalDock] = useState<TerminalDockMode>(() => {
+    try {
+      const saved = localStorage.getItem('lostatom-terminal-dock');
+      if (saved === 'bottom' || saved === 'right' || saved === 'popup') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'bottom';
+  });
+  const selectTerminalDock = (next: TerminalDockMode) => {
+    setTerminalDock(next);
+    try {
+      localStorage.setItem('lostatom-terminal-dock', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const runAbortRef = useRef<AbortController | null>(null);
+  const activeRunSessionIdRef = useRef<string | null>(null);
+  const openStreamLineRef = useRef<{ id: number; level: 'log' | 'error' | 'warn' } | null>(null);
+  const liveStdinInputRef = useRef<HTMLInputElement | null>(null);
+  const consoleScrollRef = useRef<HTMLDivElement | null>(null);
   const manualLocalServerChoiceRef = useRef<boolean | null>(null);
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -789,6 +830,71 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     editorTextarea: HTMLTextAreaElement | null;
   } | null>(null);
   const [personaliseSubmenuOpen, setPersonaliseSubmenuOpen] = useState(false);
+  const [codeColorSubmenuOpen, setCodeColorSubmenuOpen] = useState(false);
+  const [submenuPinned, setSubmenuPinned] = useState<'colors' | 'personalise' | null>(null);
+  const submenuTimerRef = useRef<number | null>(null);
+  const clearSubmenuTimer = () => {
+    if (submenuTimerRef.current !== null) {
+      window.clearTimeout(submenuTimerRef.current);
+      submenuTimerRef.current = null;
+    }
+  };
+  const enterSubmenuRow = (which: 'colors' | 'personalise') => {
+    clearSubmenuTimer();
+    if (submenuPinned && submenuPinned !== which) return;
+    const otherOpen =
+      which === 'colors' ? personaliseSubmenuOpen : codeColorSubmenuOpen;
+    if (otherOpen) {
+      submenuTimerRef.current = window.setTimeout(() => {
+        setCodeColorSubmenuOpen(which === 'colors');
+        setPersonaliseSubmenuOpen(which === 'personalise');
+      }, 180);
+      return;
+    }
+    setCodeColorSubmenuOpen(which === 'colors');
+    setPersonaliseSubmenuOpen(which === 'personalise');
+  };
+  const leaveSubmenuRow = (which: 'colors' | 'personalise') => {
+    if (submenuPinned === which) return;
+    clearSubmenuTimer();
+    submenuTimerRef.current = window.setTimeout(() => {
+      if (which === 'colors') setCodeColorSubmenuOpen(false);
+      else setPersonaliseSubmenuOpen(false);
+    }, 240);
+  };
+  const togglePinSubmenu = (which: 'colors' | 'personalise') => {
+    clearSubmenuTimer();
+    if (submenuPinned === which) {
+      setSubmenuPinned(null);
+      setCodeColorSubmenuOpen(false);
+      setPersonaliseSubmenuOpen(false);
+      return;
+    }
+    setSubmenuPinned(which);
+    setCodeColorSubmenuOpen(which === 'colors');
+    setPersonaliseSubmenuOpen(which === 'personalise');
+  };
+  const [codeColorTemplate, setCodeColorTemplate] = useState<CodeColorTemplateId>(() => {
+    try {
+      const saved = localStorage.getItem('lostatom-code-color-template');
+      if (saved && CODE_COLOR_TEMPLATES.some((t) => t.id === saved)) {
+        return saved as CodeColorTemplateId;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'default';
+  });
+  const selectCodeColorTemplate = (next: CodeColorTemplateId) => {
+    setCodeColorTemplate(next);
+    try {
+      localStorage.setItem('lostatom-code-color-template', next);
+    } catch {
+      // ignore storage errors
+    }
+    const matched = CODE_COLOR_TEMPLATES.find((t) => t.id === next);
+    onNotify(`Code colors: ${matched?.label ?? next}`);
+  };
   const [localDarkSurface, setLocalDarkSurface] = useState<'default' | 'black'>(() => {
     try {
       return localStorage.getItem('lostatom-dark-surface') === 'black' ? 'black' : 'default';
@@ -974,15 +1080,28 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   );
 
   useEffect(() => {
+    clearSubmenuTimer();
     setCodeContextMenu(null);
     setPersonaliseSubmenuOpen(false);
+    setCodeColorSubmenuOpen(false);
+    setSubmenuPinned(null);
   }, [activeFilePath, viewMode]);
 
   useEffect(() => {
     if (!codeContextMenu) {
+      clearSubmenuTimer();
       setPersonaliseSubmenuOpen(false);
+      setCodeColorSubmenuOpen(false);
+      setSubmenuPinned(null);
       return;
     }
+    return () => {
+      clearSubmenuTimer();
+    };
+  }, [codeContextMenu]);
+
+  useEffect(() => {
+    if (!codeContextMenu) return;
     const handlePointerDown = (e: MouseEvent) => {
       if (codeContextMenuRef.current && !codeContextMenuRef.current.contains(e.target as Node)) {
         setCodeContextMenu(null);
@@ -1609,6 +1728,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   };
 
   const appendConsoleLog = (level: PreviewConsoleEntry['level'], message: string) => {
+    openStreamLineRef.current = null;
     const time = new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
@@ -1620,12 +1740,72 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       message,
       time,
     };
-    setConsoleLogs((prev) => [...prev.slice(-99), nextEntry]);
+    setConsoleLogs((prev) => [...prev.slice(-199), nextEntry]);
+  };
+
+  const appendStreamChunk = (level: 'log' | 'error' | 'warn', rawChunk: string) => {
+    if (!rawChunk) return;
+    const normalized = rawChunk.replace(/\r\n/g, '\n');
+    const parts = normalized.split('\n');
+    const time = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+
+    setConsoleLogs((prev) => {
+      const next = [...prev];
+      let openLine = openStreamLineRef.current;
+
+      for (let i = 0; i < parts.length; i++) {
+        const segment = parts[i];
+        if (i === 0 && openLine && openLine.level === level) {
+          const targetIdx = next.findIndex((item) => item.id === openLine?.id);
+          if (targetIdx !== -1) {
+            if (segment.length > 0) {
+              next[targetIdx] = {
+                ...next[targetIdx],
+                message: next[targetIdx].message + segment,
+              };
+            }
+            if (parts.length > 1) {
+              openLine = null;
+            }
+            continue;
+          }
+          openLine = null;
+        }
+
+        const isLast = i === parts.length - 1;
+        if (isLast && segment === '') {
+          openLine = null;
+          continue;
+        }
+
+        const id = consoleIdRef.current++;
+        next.push({
+          id,
+          level,
+          message: segment,
+          time,
+        });
+
+        openLine = isLast ? { id, level } : null;
+      }
+
+      openStreamLineRef.current = openLine;
+      return next.slice(-200);
+    });
   };
 
   useEffect(() => {
     if (!hasFiles) {
       setDebouncedDoc('');
+      setIsBundlingPreview(false);
+      return;
+    }
+
+    if (localServerEnabled && localServerUrl) {
       setIsBundlingPreview(false);
       return;
     }
@@ -1751,7 +1931,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       abortController.abort();
       window.clearTimeout(timer);
     };
-  }, [hasFiles, files, activePreviewPath, previewHash]);
+  }, [hasFiles, files, activePreviewPath, previewHash, localServerEnabled, localServerUrl]);
 
   useEffect(() => {
     if (!localServerEnabled || !hasFiles) {
@@ -1768,14 +1948,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         const res = await serveWorkspaceLocally({
           files,
           entryPath: activePreviewPath,
-          token: localServerToken,
+          token: localServerTokenRef.current,
         });
         if (cancelled) return;
-        setLocalServerToken(res.token);
+        localServerTokenRef.current = res.token;
         setLocalServerUrl(res.previewUrl);
+        if (res.buildError) {
+          appendConsoleLog('error', res.buildError);
+        }
         setPreviewNonce((n) => n + 1);
       } catch (err) {
         if (cancelled) return;
+        if (err instanceof LocalServerUnavailableError) {
+          const wasManual = manualLocalServerChoiceRef.current === true;
+          manualLocalServerChoiceRef.current = false;
+          setLocalServerEnabled(false);
+          setLocalServerUrl(null);
+          if (wasManual) {
+            onNotify('Local Node.js file server is unavailable on static hosting; using built-in live preview.');
+          }
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Local Node.js file server error.';
         appendConsoleLog('error', msg);
         onNotify(msg);
@@ -1784,31 +1977,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           setIsServingLocal(false);
         }
       }
-    }, 220);
+    }, 180);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [localServerEnabled, hasFiles, files, activePreviewPath, localServerToken]);
+  }, [localServerEnabled, hasFiles, files, activePreviewPath]);
 
   useEffect(() => {
     manualLocalServerChoiceRef.current = null;
+    localServerTokenRef.current = null;
+    setLocalServerUrl(null);
   }, [activeProjectId]);
 
   useEffect(() => {
-    if (!hasFiles || localServerEnabled || manualLocalServerChoiceRef.current === false) return;
-    const usesBrowserOAuth = files.some(
-      (f) =>
-        !f.isBinary &&
-        /\.(tsx?|jsx?|mjs|html?)$/i.test(f.path) &&
-        /\b(?:signInWithPopup|signInWithRedirect|GoogleAuthProvider|OAuthProvider)\b/.test(
-          f.content,
-        ),
-    );
-    if (usesBrowserOAuth) {
-      manualLocalServerChoiceRef.current = true;
+    if (manualLocalServerChoiceRef.current !== null) return;
+    const autoStartNeeded = hasFiles && shouldAutoStartLocalServerForFiles(files);
+    if (autoStartNeeded && !localServerEnabled) {
       setLocalServerEnabled(true);
+    } else if (!autoStartNeeded && localServerEnabled) {
+      setLocalServerEnabled(false);
     }
   }, [hasFiles, files, localServerEnabled]);
 
@@ -1828,43 +2017,183 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     appendConsoleLog('info', 'Starting local Node.js HTTP file server...');
   };
 
+  useEffect(() => {
+    if (!consoleOpen) return;
+    if (consoleScrollRef.current) {
+      consoleScrollRef.current.scrollTop = consoleScrollRef.current.scrollHeight;
+    }
+  }, [consoleLogs, consoleOpen, terminalDock]);
+
+  useEffect(() => {
+    if (!activeRunSessionId || !consoleOpen) return;
+    const timer = window.setTimeout(() => {
+      liveStdinInputRef.current?.focus();
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [activeRunSessionId, consoleOpen, viewMode, terminalDock]);
+
+  useEffect(() => {
+    return () => {
+      if (activeRunSessionIdRef.current) {
+        void stopInteractiveRunSession(activeRunSessionIdRef.current);
+      }
+      runAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleStopRunningCode = () => {
+    const sid = activeRunSessionIdRef.current;
+    if (sid) {
+      void stopInteractiveRunSession(sid);
+    }
+    if (runAbortRef.current) {
+      runAbortRef.current.abort();
+      runAbortRef.current = null;
+    }
+    activeRunSessionIdRef.current = null;
+    setActiveRunSessionId(null);
+    setLiveStdinSentEof(false);
+    setIsRunningNodeFile(false);
+    appendConsoleLog('warn', 'Execution stopped.');
+  };
+
+  const handleSendLiveInput = async () => {
+    const sid = activeRunSessionIdRef.current;
+    if (!sid || liveStdinSentEof) return;
+    const rawLine = liveStdinInput;
+    setLiveStdinInput('');
+    appendConsoleLog('input', rawLine ? `> ${rawLine}` : '> (newline)');
+    try {
+      await sendInteractiveRunInput(sid, `${rawLine}\n`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to send input to process.';
+      appendConsoleLog('error', msg);
+    }
+    window.setTimeout(() => {
+      liveStdinInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleSendLiveEof = async () => {
+    const sid = activeRunSessionIdRef.current;
+    if (!sid || liveStdinSentEof) return;
+    setLiveStdinSentEof(true);
+    appendConsoleLog('info', '^D (EOF sent to stdin)');
+    try {
+      await sendInteractiveRunEof(sid);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to send EOF.';
+      appendConsoleLog('error', msg);
+    }
+  };
+
   const handleRunActiveNodeFile = async (entryPath: string) => {
     if (isRunningNodeFile) return;
+    const langInfo = detectExecutableLanguage(entryPath);
+    if (!langInfo) {
+      onNotify('Select a .js, .ts, .py, .c, .cpp, or .java file to run.');
+      return;
+    }
+
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+
+    activeRunSessionIdRef.current = null;
+    openStreamLineRef.current = null;
+    setActiveRunSessionId(null);
+    setLiveStdinInput('');
+    setLiveStdinSentEof(false);
     setIsRunningNodeFile(true);
     setConsoleOpen(true);
-    appendConsoleLog('info', `$ node ${entryPath}`);
+
+    const javaMainClass =
+      entryPath.split('/').pop()?.replace(/\.java$/i, '') || 'Main';
+    const cmdBanner =
+      langInfo.language === 'c'
+        ? `$ gcc ${entryPath} -o app -lm && ./app`
+        : langInfo.language === 'cpp'
+          ? `$ g++ -std=c++17 ${entryPath} -o app && ./app`
+          : langInfo.language === 'java'
+            ? `$ javac ${entryPath} && java ${javaMainClass}`
+            : langInfo.language === 'python'
+              ? `$ python3 ${entryPath}`
+              : langInfo.language === 'typescript'
+                ? `$ tsx ${entryPath}`
+                : `$ node ${entryPath}`;
+
+    appendConsoleLog('info', cmdBanner);
     try {
-      const result = await executeWorkspaceNodeFile({ files, entryPath });
-      if (result.stdout.trim()) {
-        result.stdout
-          .replace(/\r\n/g, '\n')
-          .split('\n')
-          .forEach((line) => {
-            if (line.length > 0) appendConsoleLog('log', line);
-          });
-      }
-      if (result.stderr.trim()) {
-        result.stderr
-          .replace(/\r\n/g, '\n')
-          .split('\n')
-          .forEach((line) => {
-            if (line.length > 0) appendConsoleLog('error', line);
-          });
-      }
-      if (result.timedOut) {
-        appendConsoleLog('warn', `Process timed out after ${result.durationMs}ms.`);
-      } else {
-        appendConsoleLog(
-          result.ok ? 'info' : 'error',
-          `Exited with code ${result.exitCode ?? 0} (${result.durationMs}ms)`,
-        );
-      }
+      await startInteractiveRunSession({
+        files,
+        entryPath,
+        initialStdin: runStdin,
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (controller.signal.aborted) return;
+          if (event.type === 'session') {
+            activeRunSessionIdRef.current = event.sessionId;
+            setActiveRunSessionId(event.sessionId);
+            return;
+          }
+          if (event.type === 'stdout') {
+            appendStreamChunk('log', event.text);
+            return;
+          }
+          if (event.type === 'stderr') {
+            appendStreamChunk('error', event.text);
+            return;
+          }
+          if (event.type === 'warn') {
+            appendStreamChunk('warn', event.text.endsWith('\n') ? event.text : `${event.text}\n`);
+            return;
+          }
+          if (event.type === 'error') {
+            appendConsoleLog('error', event.text);
+            return;
+          }
+          if (event.type === 'exit') {
+            activeRunSessionIdRef.current = null;
+            setActiveRunSessionId(null);
+            setLiveStdinSentEof(false);
+            if (event.timedOut) {
+              appendConsoleLog(
+                'warn',
+                `${event.compileFailed ? 'Compilation' : 'Program'} timed out after ${event.durationMs}ms.`,
+              );
+            } else if (event.compileFailed) {
+              appendConsoleLog(
+                'error',
+                `Compilation failed (exit code ${event.exitCode ?? 1}, ${event.durationMs}ms)`,
+              );
+            } else {
+              const timingDetail =
+                typeof event.compileMs === 'number'
+                  ? `compiled in ${event.compileMs}ms · total ${event.durationMs}ms`
+                  : `${event.durationMs}ms`;
+              appendConsoleLog(
+                event.ok ? 'info' : 'error',
+                `Exited with code ${event.exitCode ?? 0} (${timingDetail})`,
+              );
+            }
+          }
+        },
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to execute Node.js file.';
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to execute file.';
       appendConsoleLog('error', msg);
       onNotify(msg);
     } finally {
-      setIsRunningNodeFile(false);
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+        activeRunSessionIdRef.current = null;
+        setActiveRunSessionId(null);
+        setLiveStdinSentEof(false);
+        setIsRunningNodeFile(false);
+      }
     }
   };
 
@@ -2024,6 +2353,36 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     enabled: true,
     onSave: () => {
       handleSaveProject();
+      return true;
+    },
+    onNewFile: () => {
+      if (
+        deployOpen ||
+        publishModalOpen ||
+        newProjectModalOpen ||
+        pendingSwitchAction ||
+        collabModalOpen ||
+        importModalOpen ||
+        githubSetupOpen ||
+        snapshotsOpen ||
+        bulkStructureOpen
+      ) {
+        return false;
+      }
+      if (isCollabReadOnly) {
+        onNotify('View-only access: ask the owner for Editor permissions to create files.');
+        return true;
+      }
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+      }
+      setSidebarOpen(true);
+      setCreatingFolder(false);
+      setCreatingFile(true);
+      setNewFilename('');
+      window.setTimeout(() => {
+        newFileInputRef.current?.focus();
+      }, 25);
       return true;
     },
     onDeploy: () => {
@@ -6005,11 +6364,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         setCreatingFile((v) => !v);
                         setNewFilename('');
                       }}
-                      title="New file"
+                      title="New file (Ctrl/Cmd + N)"
                       aria-label="New file"
                       className={`p-1.5 rounded-md cursor-pointer transition-colors ${
                         creatingFile
-                          ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
+                          ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
                           : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
                       }`}
                     >
@@ -6076,6 +6435,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             {creatingFile && (
               <form onSubmit={handleCreateNewFile} className="pb-2.5 flex items-center gap-1.5 shrink-0 animate-ui-pop">
                 <input
+                  ref={newFileInputRef}
                   type="text"
                   autoFocus
                   value={newFilename}
@@ -6334,10 +6694,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   ? ta.value.slice(selStart, selEnd)
                   : window.getSelection()?.toString() || '';
               const menuW = 208;
-              const menuH = isCodeMode ? 336 : 228;
+              const menuH = isCodeMode ? 372 : 268;
               const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
               const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+              clearSubmenuTimer();
               setPersonaliseSubmenuOpen(false);
+              setCodeColorSubmenuOpen(false);
+              setSubmenuPinned(null);
               setCodeContextMenu({
                 x,
                 y,
@@ -6518,19 +6881,49 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       ))}
                     {activeFile &&
                       !activeFile.isBinary &&
-                      /\.(js|mjs|cjs|ts)$/i.test(activeFile.path) &&
-                      !/\.d\.ts$/i.test(activeFile.path) && (
-                        <button
-                          type="button"
-                          disabled={isRunningNodeFile}
-                          onClick={() => void handleRunActiveNodeFile(activeFile.path)}
-                          title={`Run ${activeFile.path.split('/').pop()} on local Node.js server`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-900/70 rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                        >
-                          <Play className="w-3 h-3 shrink-0" />
-                          <span>{isRunningNodeFile ? 'Running...' : 'Run'}</span>
-                        </button>
-                      )}
+                      (() => {
+                        const runnable = detectExecutableLanguage(activeFile.path);
+                        if (!runnable) return null;
+                        const fileNameOnly = activeFile.path.split('/').pop() || activeFile.path;
+                        return isRunningNodeFile ? (
+                          <button
+                            type="button"
+                            onClick={handleStopRunningCode}
+                            title="Cancel running execution"
+                            className="inline-flex items-center gap-1.5 h-6 px-2.5 text-[11px] font-medium text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span>Stop</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleRunActiveNodeFile(activeFile.path)}
+                            title={`Run ${fileNameOnly} (${runnable.label})`}
+                            className="inline-flex items-center gap-1.5 h-6 px-2.5 text-[11px] font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:text-zinc-950 dark:bg-white dark:hover:bg-zinc-200 rounded-md shadow-2xs transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                            <span>Run</span>
+                          </button>
+                        );
+                      })()}
+                    {viewMode === 'code' && (
+                      <button
+                        type="button"
+                        onClick={() => setConsoleOpen((v) => !v)}
+                        title={consoleOpen ? 'Hide Terminal' : 'Show Terminal'}
+                        aria-label="Toggle terminal"
+                        aria-pressed={consoleOpen}
+                        className={`inline-flex items-center gap-1.5 h-6 px-2 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          consoleOpen
+                            ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
+                            : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <Terminal className="w-3 h-3 shrink-0" />
+                        <span className="hidden sm:inline">Terminal</span>
+                      </button>
+                    )}
                     <div className="flex items-center gap-0.5">
                       <button
                         type="button"
@@ -6733,69 +7126,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     onUndo={handleUndoActiveFile}
                     onRedo={handleRedoActiveFile}
                     pitchBlack={isBlackSurface}
+                    colorTemplate={codeColorTemplate}
                     className="flex-1 min-h-0"
                     minHeightClass="min-h-0"
                   />
-                )}
-                {consoleOpen && viewMode === 'code' && !previewFullscreen && (
-                  <div
-                    className={`h-44 border-t ${
-                      isBlackSurface
-                        ? 'border-zinc-200 dark:border-white/[0.08] bg-black'
-                        : 'border-zinc-200 dark:border-zinc-800 bg-zinc-950'
-                    } text-zinc-100 flex flex-col shrink-0`}
-                  >
-                    <div className="h-8 px-3 border-b border-zinc-800 flex items-center justify-between text-[11px]">
-                      <div className="flex items-center gap-2 font-mono text-zinc-400">
-                        <Terminal className="w-3.5 h-3.5 text-zinc-400" />
-                        <span>Node.js &amp; Preview Console</span>
-                        <span className="text-zinc-600">({consoleLogs.length})</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setConsoleLogs([])}
-                          className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConsoleOpen(false)}
-                          aria-label="Close console"
-                          className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-1">
-                      {consoleLogs.length === 0 ? (
-                        <div className="text-zinc-500">Click Run on any .js or .ts file to execute it on Node.js.</div>
-                      ) : (
-                        consoleLogs.map((entry) => (
-                          <div
-                            key={entry.id}
-                            className={`flex items-start gap-2 leading-relaxed ${
-                              entry.level === 'error'
-                                ? 'text-red-400'
-                                : entry.level === 'warn'
-                                  ? 'text-amber-300'
-                                  : entry.level === 'info'
-                                    ? 'text-emerald-300'
-                                    : 'text-zinc-300'
-                            }`}
-                          >
-                            <span className="text-zinc-600 shrink-0">{entry.time}</span>
-                            <span className="uppercase text-[10px] font-semibold w-10 shrink-0">
-                              {entry.level}
-                            </span>
-                            <span className="break-all whitespace-pre-wrap">{entry.message}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
                 )}
               </>
             ) : (
@@ -6864,6 +7198,34 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </div>
               </div>
             )}
+            {consoleOpen &&
+              terminalDock === 'bottom' &&
+              viewMode === 'code' &&
+              !previewFullscreen && (
+                <TerminalPanel
+                  mode="bottom"
+                  onChangeMode={selectTerminalDock}
+                  onClose={() => setConsoleOpen(false)}
+                  logs={consoleLogs}
+                  onClear={() => setConsoleLogs([])}
+                  onNotify={onNotify}
+                  isBlackSurface={isBlackSurface}
+                  isRunning={isRunningNodeFile}
+                  activeRunSessionId={activeRunSessionId}
+                  showStdinInput={showStdinInput}
+                  onToggleStdinInput={() => setShowStdinInput((v) => !v)}
+                  runStdin={runStdin}
+                  onChangeRunStdin={setRunStdin}
+                  liveStdinInput={liveStdinInput}
+                  onChangeLiveStdinInput={setLiveStdinInput}
+                  liveStdinSentEof={liveStdinSentEof}
+                  onSendLiveInput={() => void handleSendLiveInput()}
+                  onSendLiveEof={() => void handleSendLiveEof()}
+                  onStopRunning={handleStopRunningCode}
+                  scrollContainerRef={consoleScrollRef}
+                  liveInputRef={liveStdinInputRef}
+                />
+              )}
           </div>
         )}
 
@@ -7020,7 +7382,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   >
                     <Server className="w-3.5 h-3.5" />
                     <span className="hidden md:inline">
-                      {isServingLocal ? 'Starting...' : 'Local Server'}
+                      {!localServerUrl && isServingLocal ? 'Starting...' : 'Local Server'}
                     </span>
                   </button>
                 )}
@@ -7055,7 +7417,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     type="button"
                     onClick={() => setConsoleOpen((v) => !v)}
                     aria-label="Toggle preview console"
-                    title="Preview console & Node.js output"
+                    title="Output & Preview console"
                     className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
                       consoleOpen
                         ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
@@ -7065,7 +7427,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     }`}
                   >
                     <Terminal className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">Console</span>
+                    <span className="hidden md:inline">Terminal</span>
                     {consoleLogs.some((l) => l.level === 'error') && (
                       <span className="px-1 rounded bg-red-600 text-white text-[10px] font-mono leading-tight">
                         {consoleLogs.filter((l) => l.level === 'error').length}
@@ -7211,61 +7573,88 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               )}
             </div>
 
-            {consoleOpen && hasFiles && (
-              <div className="h-44 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 flex flex-col shrink-0">
-                <div className="h-8 px-3 border-b border-zinc-800 flex items-center justify-between text-[11px]">
-                  <div className="flex items-center gap-2 font-mono text-zinc-400">
-                    <Terminal className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Preview Console</span>
-                    <span className="text-zinc-600">({consoleLogs.length})</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConsoleLogs([])}
-                      className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConsoleOpen(false)}
-                      aria-label="Close console"
-                      className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-1">
-                  {consoleLogs.length === 0 ? (
-                    <div className="text-zinc-500">No console messages or errors captured yet.</div>
-                  ) : (
-                    consoleLogs.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className={`flex items-start gap-2 leading-relaxed ${
-                          entry.level === 'error'
-                            ? 'text-red-400'
-                            : entry.level === 'warn'
-                              ? 'text-amber-300'
-                              : 'text-zinc-300'
-                        }`}
-                      >
-                        <span className="text-zinc-600 shrink-0">{entry.time}</span>
-                        <span className="uppercase text-[10px] font-semibold w-10 shrink-0">
-                          {entry.level}
-                        </span>
-                        <span className="break-all whitespace-pre-wrap">{entry.message}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+            {consoleOpen && terminalDock === 'bottom' && hasFiles && (
+              <TerminalPanel
+                mode="bottom"
+                onChangeMode={selectTerminalDock}
+                onClose={() => setConsoleOpen(false)}
+                logs={consoleLogs}
+                onClear={() => setConsoleLogs([])}
+                onNotify={onNotify}
+                isBlackSurface={isBlackSurface}
+                isRunning={isRunningNodeFile}
+                activeRunSessionId={activeRunSessionId}
+                showStdinInput={showStdinInput}
+                onToggleStdinInput={() => setShowStdinInput((v) => !v)}
+                runStdin={runStdin}
+                onChangeRunStdin={setRunStdin}
+                liveStdinInput={liveStdinInput}
+                onChangeLiveStdinInput={setLiveStdinInput}
+                liveStdinSentEof={liveStdinSentEof}
+                onSendLiveInput={() => void handleSendLiveInput()}
+                onSendLiveEof={() => void handleSendLiveEof()}
+                onStopRunning={handleStopRunningCode}
+                scrollContainerRef={consoleScrollRef}
+                liveInputRef={liveStdinInputRef}
+              />
             )}
           </div>
         )}
+
+        {/* Right Side Docked Terminal */}
+        {consoleOpen && terminalDock === 'right' && !previewFullscreen && (
+          <TerminalPanel
+            mode="right"
+            onChangeMode={selectTerminalDock}
+            onClose={() => setConsoleOpen(false)}
+            logs={consoleLogs}
+            onClear={() => setConsoleLogs([])}
+            onNotify={onNotify}
+            isBlackSurface={isBlackSurface}
+            isRunning={isRunningNodeFile}
+            activeRunSessionId={activeRunSessionId}
+            showStdinInput={showStdinInput}
+            onToggleStdinInput={() => setShowStdinInput((v) => !v)}
+            runStdin={runStdin}
+            onChangeRunStdin={setRunStdin}
+            liveStdinInput={liveStdinInput}
+            onChangeLiveStdinInput={setLiveStdinInput}
+            liveStdinSentEof={liveStdinSentEof}
+            onSendLiveInput={() => void handleSendLiveInput()}
+            onSendLiveEof={() => void handleSendLiveEof()}
+            onStopRunning={handleStopRunningCode}
+            scrollContainerRef={consoleScrollRef}
+            liveInputRef={liveStdinInputRef}
+          />
+        )}
       </div>
+
+      {/* Floating Popup Terminal */}
+      {consoleOpen && (terminalDock === 'popup' || (previewFullscreen && terminalDock === 'right')) && (
+        <TerminalPanel
+          mode="popup"
+          onChangeMode={selectTerminalDock}
+          onClose={() => setConsoleOpen(false)}
+          logs={consoleLogs}
+          onClear={() => setConsoleLogs([])}
+          onNotify={onNotify}
+          isBlackSurface={isBlackSurface}
+          isRunning={isRunningNodeFile}
+          activeRunSessionId={activeRunSessionId}
+          showStdinInput={showStdinInput}
+          onToggleStdinInput={() => setShowStdinInput((v) => !v)}
+          runStdin={runStdin}
+          onChangeRunStdin={setRunStdin}
+          liveStdinInput={liveStdinInput}
+          onChangeLiveStdinInput={setLiveStdinInput}
+          liveStdinSentEof={liveStdinSentEof}
+          onSendLiveInput={() => void handleSendLiveInput()}
+          onSendLiveEof={() => void handleSendLiveEof()}
+          onStopRunning={handleStopRunningCode}
+          scrollContainerRef={consoleScrollRef}
+          liveInputRef={liveStdinInputRef}
+        />
+      )}
 
       {/* Save Before Switching Prompt */}
       {pendingSwitchAction && (
@@ -9399,15 +9788,94 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
               <div
                 className="relative"
-                onMouseEnter={() => setPersonaliseSubmenuOpen(true)}
-                onMouseLeave={() => setPersonaliseSubmenuOpen(false)}
+                onMouseEnter={() => enterSubmenuRow('colors')}
+                onMouseLeave={() => leaveSubmenuRow('colors')}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={codeColorSubmenuOpen}
+                  onClick={() => togglePinSubmenu('colors')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Code2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span>Code Colors</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                </button>
+
+                {codeColorSubmenuOpen && (
+                  <div
+                    onMouseEnter={clearSubmenuTimer}
+                    className={`absolute z-[96] ${
+                      typeof window !== 'undefined' && codeContextMenu.y + 420 > window.innerHeight
+                        ? 'bottom-0'
+                        : 'top-0'
+                    } ${
+                      typeof window !== 'undefined' && codeContextMenu.x + 208 + 220 > window.innerWidth
+                        ? 'right-full pr-1.5'
+                        : 'left-full pl-1.5'
+                    }`}
+                  >
+                    <div
+                      role="menu"
+                      aria-label="Code color templates"
+                      className={`w-52 border rounded-xl shadow-xl py-1.5 ${
+                        isBlackSurface
+                          ? 'bg-white dark:bg-[#070709] border-zinc-200 dark:border-white/[0.1]'
+                          : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      {CODE_COLOR_TEMPLATES.map((tpl) => {
+                        const selected = codeColorTemplate === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setCodeContextMenu(null);
+                              selectCodeColorTemplate(tpl.id);
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className="inline-flex items-center -space-x-1 shrink-0">
+                                {tpl.swatches.map((hex, idx) => (
+                                  <span
+                                    key={`${tpl.id}-swatch-${idx}`}
+                                    style={{ backgroundColor: hex }}
+                                    className="w-2.5 h-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+                                  />
+                                ))}
+                              </span>
+                              <span className="truncate">{tpl.label}</span>
+                            </span>
+                            {selected && (
+                              <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="relative"
+                onMouseEnter={() => enterSubmenuRow('personalise')}
+                onMouseLeave={() => leaveSubmenuRow('personalise')}
               >
                 <button
                   type="button"
                   role="menuitem"
                   aria-haspopup="menu"
                   aria-expanded={personaliseSubmenuOpen}
-                  onClick={() => setPersonaliseSubmenuOpen((v) => !v)}
+                  onClick={() => togglePinSubmenu('personalise')}
                   className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5">
@@ -9419,54 +9887,59 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
                 {personaliseSubmenuOpen && (
                   <div
-                    role="menu"
-                    aria-label="Background options"
-                    className={`absolute top-0 w-44 border rounded-xl shadow-xl py-1.5 z-[96] ${
-                      typeof window !== 'undefined' && codeContextMenu.x + 208 + 180 > window.innerWidth
-                        ? 'right-full mr-1'
-                        : 'left-full ml-1'
-                    } ${
-                      isBlackSurface
-                        ? 'bg-white dark:bg-[#070709] border-zinc-200 dark:border-white/[0.1]'
-                        : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+                    onMouseEnter={clearSubmenuTimer}
+                    className={`absolute top-0 z-[96] ${
+                      typeof window !== 'undefined' && codeContextMenu.x + 208 + 184 > window.innerWidth
+                        ? 'right-full pr-1.5'
+                        : 'left-full pl-1.5'
                     }`}
                   >
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={activeDarkSurface === 'default'}
-                      onClick={() => {
-                        setCodeContextMenu(null);
-                        selectDarkSurface('default');
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                    <div
+                      role="menu"
+                      aria-label="Background options"
+                      className={`w-44 border rounded-xl shadow-xl py-1.5 ${
+                        isBlackSurface
+                          ? 'bg-white dark:bg-[#070709] border-zinc-200 dark:border-white/[0.1]'
+                          : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+                      }`}
                     >
-                      <span className="flex items-center gap-2.5">
-                        <span className="w-3 h-3 rounded-full bg-[#18181b] border border-zinc-400/50 dark:border-white/25 shrink-0" />
-                        <span>Default</span>
-                      </span>
-                      {activeDarkSurface === 'default' && (
-                        <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={activeDarkSurface === 'black'}
-                      onClick={() => {
-                        setCodeContextMenu(null);
-                        selectDarkSurface('black');
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <span className="w-3 h-3 rounded-full bg-black border border-zinc-400/50 dark:border-white/30 shrink-0" />
-                        <span>Dark Black</span>
-                      </span>
-                      {activeDarkSurface === 'black' && (
-                        <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={activeDarkSurface === 'default'}
+                        onClick={() => {
+                          setCodeContextMenu(null);
+                          selectDarkSurface('default');
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span className="w-3 h-3 rounded-full bg-[#18181b] border border-zinc-400/50 dark:border-white/25 shrink-0" />
+                          <span>Default</span>
+                        </span>
+                        {activeDarkSurface === 'default' && (
+                          <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={activeDarkSurface === 'black'}
+                        onClick={() => {
+                          setCodeContextMenu(null);
+                          selectDarkSurface('black');
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span className="w-3 h-3 rounded-full bg-black border border-zinc-400/50 dark:border-white/30 shrink-0" />
+                          <span>Dark Black</span>
+                        </span>
+                        {activeDarkSurface === 'black' && (
+                          <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -9557,6 +10030,85 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               </button>
 
               <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+
+              <div
+                className="relative"
+                onMouseEnter={() => enterSubmenuRow('colors')}
+                onMouseLeave={() => leaveSubmenuRow('colors')}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={codeColorSubmenuOpen}
+                  onClick={() => togglePinSubmenu('colors')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Code2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span>Code Colors</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                </button>
+
+                {codeColorSubmenuOpen && (
+                  <div
+                    onMouseEnter={clearSubmenuTimer}
+                    className={`absolute z-[96] ${
+                      typeof window !== 'undefined' && codeContextMenu.y + 340 > window.innerHeight
+                        ? 'bottom-0'
+                        : 'top-0'
+                    } ${
+                      typeof window !== 'undefined' && codeContextMenu.x + 208 + 220 > window.innerWidth
+                        ? 'right-full pr-1.5'
+                        : 'left-full pl-1.5'
+                    }`}
+                  >
+                    <div
+                      role="menu"
+                      aria-label="Code color templates"
+                      className={`w-52 border rounded-xl shadow-xl py-1.5 ${
+                        isBlackSurface
+                          ? 'bg-white dark:bg-[#070709] border-zinc-200 dark:border-white/[0.1]'
+                          : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      {CODE_COLOR_TEMPLATES.map((tpl) => {
+                        const selected = codeColorTemplate === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setCodeContextMenu(null);
+                              selectCodeColorTemplate(tpl.id);
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span className="inline-flex items-center -space-x-1 shrink-0">
+                                {tpl.swatches.map((hex, idx) => (
+                                  <span
+                                    key={`${tpl.id}-ws-swatch-${idx}`}
+                                    style={{ backgroundColor: hex }}
+                                    className="w-2.5 h-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+                                  />
+                                ))}
+                              </span>
+                              <span className="truncate">{tpl.label}</span>
+                            </span>
+                            {selected && (
+                              <Check className="w-3.5 h-3.5 text-zinc-900 dark:text-white shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="px-3.5 py-1.5 flex items-center gap-2 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 <Palette className="w-3 h-3 shrink-0" />

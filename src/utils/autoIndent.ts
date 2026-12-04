@@ -17,6 +17,7 @@ const BRACE_LANGUAGES = new Set<CodeLanguage>([
   'json',
   'c',
   'cpp',
+  'java',
   'shell',
 ]);
 
@@ -49,6 +50,7 @@ function getCommentPrefixes(language: CodeLanguage): string[] {
     case 'typescript':
     case 'c':
     case 'cpp':
+    case 'java':
     case 'css':
     case 'json':
       return ['//'];

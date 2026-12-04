@@ -1481,17 +1481,41 @@ function StudioApp() {
       }}
       className={`${
         activePage === 'home'
-          ? 'h-dvh overflow-hidden flex flex-col'
+          ? 'relative h-dvh overflow-hidden flex flex-col'
           : 'min-h-screen flex flex-col'
       } bg-[#F8FAFC] ${
         activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
       } text-slate-950 dark:text-slate-100 transition-colors duration-150`}
     >
+      {/* Homepage Full-Bleed Theme Background */}
+      {activePage === 'home' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-0 overflow-hidden z-0"
+        >
+          <div className="dark:hidden absolute inset-0 bg-[radial-gradient(ellipse_75%_55%_at_85%_100%,rgba(56,189,248,0.14)_0%,rgba(37,99,235,0.05)_45%,transparent_75%)]" />
+          <div className="hidden dark:block absolute inset-0 bg-black">
+            <img
+              src="/assets/aistudio/image_fa8da989.png"
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-[70%_85%]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/35 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/60" />
+          </div>
+        </div>
+      )}
+
       {/* Strict 3-Zone Top Bar (hidden only on standalone Open Workspace IDE view) */}
       {activePage !== 'workspace' && (
         <header
           className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/85 ${
-            activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black/80' : 'dark:bg-[#020307]/85'
+            activePage === 'home'
+              ? 'dark:bg-black/45'
+              : darkSurface === 'black'
+                ? 'dark:bg-black/80'
+                : 'dark:bg-[#020307]/85'
           } backdrop-blur-xl border-b border-slate-200/80 dark:border-white/[0.08]`}
         >
           <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between gap-6">
@@ -2019,51 +2043,66 @@ function StudioApp() {
             </section>
         ) : (
           /* Glossy Pitch-Black Single-Screen Hero */
-          <section className="relative flex-1 min-h-0 overflow-hidden flex items-center py-6 sm:py-8">
-            {/* Subtle Obsidian Specular Atmosphere */}
-            <div className="pointer-events-none select-none absolute inset-0 overflow-hidden" aria-hidden="true">
-              <div className="hidden dark:block absolute inset-0 bg-[radial-gradient(ellipse_75%_45%_at_50%_-8%,rgba(255,255,255,0.065)_0%,rgba(255,255,255,0.015)_35%,transparent_70%)]" />
-              <div className="hidden dark:block absolute top-[18%] right-[8%] w-[460px] h-[340px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.12)_0%,rgba(14,165,233,0.04)_42%,transparent_72%)] blur-2xl" />
-            </div>
-
+          <section className="relative z-10 flex-1 min-h-0 overflow-hidden flex items-center py-6 sm:py-8">
             <div className="relative w-full max-w-6xl mx-auto px-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-                {/* Left Column: Clean Typography, Single Focused Value Prop & Glossy Actions */}
+                {/* Left Column: Clean Typography, Single Focused Value Prop & Refined Actions */}
                 <div className="lg:col-span-5 flex flex-col justify-center">
-                  <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[40px] xl:text-[44px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
-                    <span className="block">Build. Edit.</span>
-                    <span className="block">Deploy.</span>
-                  </h1>
+                  <div className="w-full max-w-[396px]">
+                    <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
+                      <span className="block">Build. Edit.</span>
+                      <span className="block">Deploy.</span>
+                    </h1>
 
-                  <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed max-w-sm mb-7">
-                    Clean web templates, live code editing, and instant hosting in one workspace.
-                  </p>
+                    <p className="text-[15px] sm:text-base text-slate-600 dark:text-zinc-400 leading-[1.6] tracking-[0.005em] mb-7">
+                      Clean web templates, live code editing, and instant hosting in one workspace.
+                    </p>
 
-                  <div className="flex flex-wrap items-center gap-3 mb-8">
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('workspace')}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg border border-blue-500/40 shadow-[0_12px_28px_-8px_rgba(37,99,235,0.55)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <span>Open Workspace</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('projects')}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-900 dark:text-zinc-100 bg-white hover:bg-slate-100 dark:bg-[#0c0c10] dark:hover:bg-[#16161c] border border-slate-300 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <LayoutGrid className="w-4 h-4 text-blue-600 dark:text-zinc-300" />
-                      <span>Browse Templates</span>
-                    </button>
-                  </div>
+                    <div className="flex flex-wrap items-center gap-3 mb-7">
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('workspace')}
+                        className="inline-flex items-center justify-center gap-2 h-10 px-5 text-[13px] font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg border border-blue-400/25 shadow-xs transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>Open Workspace</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('projects')}
+                        className="inline-flex items-center justify-center gap-2 h-10 px-5 text-[13px] font-medium text-slate-900 dark:text-zinc-200 bg-white hover:bg-slate-50 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-300 dark:border-white/[0.14] backdrop-blur-md rounded-lg transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5 text-blue-600 dark:text-zinc-300" />
+                        <span>Browse Templates</span>
+                      </button>
+                    </div>
 
-                  <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-zinc-500 whitespace-nowrap">
-                    <span className="text-slate-700 dark:text-zinc-300">Instant Deploy</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-700 dark:text-zinc-300">Clean Code</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-700 dark:text-zinc-300">Global Hosting</span>
+                    <div className="pt-5 border-t border-slate-200/80 dark:border-white/[0.1] flex flex-wrap items-start justify-between gap-x-5 gap-y-3">
+                      <div>
+                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
+                          Instant Deploy
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
+                          Live in seconds
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
+                          Clean Code
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
+                          Editable source
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
+                          Global Hosting
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
+                          Edge network
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -2198,20 +2237,6 @@ function StudioApp() {
           </section>
         )}
       </main>
-
-      {/* Clean Studio Footer (shown only on Home page) */}
-      {activePage === 'home' && (
-        <footer className="shrink-0 border-t border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-black">
-          <div className="max-w-6xl mx-auto px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-zinc-500">
-            <div className="flex items-center">
-              <LostAtomWordmark className="text-sm" />
-            </div>
-            <div className="flex items-center tabular-nums">
-              <span>© 2026 Lostatom</span>
-            </div>
-          </div>
-        </footer>
-      )}
 
       {/* Interactive Live Code Workbench */}
       <WorkbenchModal

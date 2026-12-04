@@ -488,12 +488,54 @@ const SHELL_COMPLETIONS: CodeCompletionItem[] = [
   s('local', 'keyword'),
 ];
 
+const JAVA_COMPLETIONS: CodeCompletionItem[] = [
+  s('public static void main', 'snippet', 'public static void main(String[] args) {\n  $0\n}', 'Main method'),
+  s('System.out.println', 'function', 'System.out.println($0);', 'Print line'),
+  s('System.out.print', 'function', 'System.out.print($0);', 'Print inline'),
+  s('Scanner', 'snippet', 'Scanner sc = new Scanner(System.in);\n$0', 'Input scanner'),
+  s('import java.util.*', 'snippet', 'import java.util.*;\n$0', 'Import java.util'),
+  s('public class', 'snippet', 'public class $0 {\n  \n}', 'Class declaration'),
+  s('class', 'snippet', 'class $0 {\n  \n}'),
+  s('interface', 'snippet', 'interface $0 {\n  \n}'),
+  s('enum', 'snippet', 'enum $0 {\n  \n}'),
+  s('@Override', 'keyword', '@Override'),
+  s('String', 'type'),
+  s('int', 'type'),
+  s('long', 'type'),
+  s('double', 'type'),
+  s('float', 'type'),
+  s('boolean', 'type'),
+  s('char', 'type'),
+  s('void', 'type'),
+  s('ArrayList', 'type', 'ArrayList<$0>'),
+  s('HashMap', 'type', 'HashMap<$0, >'),
+  s('HashSet', 'type', 'HashSet<$0>'),
+  s('StringBuilder', 'type', 'StringBuilder $0 = new StringBuilder();'),
+  s('public', 'keyword'),
+  s('private', 'keyword'),
+  s('protected', 'keyword'),
+  s('static', 'keyword'),
+  s('final', 'keyword'),
+  s('return', 'keyword'),
+  s('new', 'keyword'),
+  s('if', 'snippet', 'if ($0) {\n  \n}'),
+  s('else', 'snippet', 'else {\n  $0\n}'),
+  s('for', 'snippet', 'for (int i = 0; i < $0; i++) {\n  \n}'),
+  s('while', 'snippet', 'while ($0) {\n  \n}'),
+  s('try', 'snippet', 'try {\n  $0\n} catch (Exception e) {\n  e.printStackTrace();\n}'),
+  s('true', 'keyword'),
+  s('false', 'keyword'),
+  s('null', 'keyword'),
+];
+
 function getCatalogForLanguage(language: CodeLanguage): CodeCompletionItem[] {
   switch (language) {
     case 'c':
       return C_BASE_COMPLETIONS;
     case 'cpp':
       return [...CPP_EXTRA_COMPLETIONS, ...C_BASE_COMPLETIONS];
+    case 'java':
+      return JAVA_COMPLETIONS;
     case 'javascript':
       return JS_COMPLETIONS;
     case 'typescript':
@@ -558,6 +600,7 @@ function isInCommentOrPlainString(
       if (
         (language === 'c' ||
           language === 'cpp' ||
+          language === 'java' ||
           language === 'javascript' ||
           language === 'typescript' ||
           language === 'css') &&
