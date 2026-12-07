@@ -82,6 +82,14 @@ const TEXT_EXTENSIONS = new Set([
   'cts',
   'markdown',
   'log',
+  'gltf',
+  'obj',
+  'mtl',
+  'dae',
+  'glsl',
+  'vert',
+  'frag',
+  'wgsl',
 ]);
 
 const BINARY_MIME_MAP: Record<string, string> = {
@@ -91,11 +99,43 @@ const BINARY_MIME_MAP: Record<string, string> = {
   gif: 'image/gif',
   webp: 'image/webp',
   ico: 'image/x-icon',
+  cur: 'image/x-icon',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
   avif: 'image/avif',
   woff: 'font/woff',
   woff2: 'font/woff2',
   ttf: 'font/ttf',
   otf: 'font/otf',
+  eot: 'application/vnd.ms-fontobject',
+  glb: 'model/gltf-binary',
+  bin: 'application/octet-stream',
+  stl: 'model/stl',
+  fbx: 'application/octet-stream',
+  usdz: 'model/vnd.usdz+zip',
+  ply: 'application/octet-stream',
+  '3mf': 'model/3mf',
+  bvh: 'application/octet-stream',
+  vrm: 'model/gltf-binary',
+  ktx2: 'image/ktx2',
+  basis: 'application/octet-stream',
+  hdr: 'application/octet-stream',
+  exr: 'application/octet-stream',
+  wasm: 'application/wasm',
+  lottie: 'application/zip',
+  riv: 'application/octet-stream',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/mp4',
+  ogv: 'video/ogg',
 };
 
 export function isIgnoredRepoOrBundlePath(path: string): boolean {
@@ -132,14 +172,43 @@ function getBinaryMimeType(path: string): string | null {
   return BINARY_MIME_MAP[ext] || null;
 }
 
-function arrayBufferToDataUrl(buffer: ArrayBuffer, mimeType: string): string {
+function arrayBufferToDataUrlSync(buffer: ArrayBuffer, mimeType: string): string {
   const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  const chunkSize = 0x4000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return `data:${mimeType};base64,${btoa(binary)}`;
+  return `data:${mimeType};base64,${btoa(chunks.join(''))}`;
+}
+
+async function blobToDataUrl(blob: Blob, mimeType: string): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        if (mimeType && res.startsWith('data:application/octet-stream;')) {
+          resolve(`data:${mimeType};${res.slice('data:application/octet-stream;'.length)}`);
+        } else if (mimeType && res.startsWith('data:;')) {
+          resolve(`data:${mimeType};${res.slice('data:;'.length)}`);
+        } else {
+          resolve(res);
+        }
+      };
+      reader.onerror = () => reject(reader.error || new Error('Failed to read binary file.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+  const buf = await blob.arrayBuffer();
+  return arrayBufferToDataUrlSync(buf, mimeType);
+}
+
+async function arrayBufferToDataUrl(buffer: ArrayBuffer, mimeType: string): Promise<string> {
+  if (typeof FileReader !== 'undefined' && typeof Blob !== 'undefined') {
+    return blobToDataUrl(new Blob([buffer], { type: mimeType }), mimeType);
+  }
+  return arrayBufferToDataUrlSync(buffer, mimeType);
 }
 
 export function derivePrimaryCodeFromFiles(files: WorkspaceFile[]): {
@@ -689,14 +758,14 @@ function buildVirtualFetchPayload(
 ): Record<string, { body: string; contentType: string; isDataUrl?: boolean }> {
   const map: Record<string, { body: string; contentType: string; isDataUrl?: boolean }> = {};
   let totalBytes = 0;
-  const MAX_TOTAL_BYTES = 600_000;
+  const MAX_TOTAL_BYTES = 24_000_000;
   const baseDir = basePath.includes('/') ? basePath.slice(0, basePath.lastIndexOf('/') + 1) : '';
 
   for (const f of files) {
     if (totalBytes >= MAX_TOTAL_BYTES) break;
     const lower = f.path.toLowerCase();
     if (f.isBinary) {
-      if (f.dataUrl && f.dataUrl.length <= 120_000) {
+      if (f.dataUrl && f.dataUrl.length <= 24_000_000) {
         const entry = {
           body: f.dataUrl,
           contentType: f.mimeType || 'application/octet-stream',
@@ -711,20 +780,22 @@ function buildVirtualFetchPayload(
       continue;
     }
 
-    if (!/\.(json|jsonc|html?|txt|csv|xml|svg|md)$/i.test(lower)) continue;
-    if (f.content.length > 150_000) continue;
+    if (!/\.(json|jsonc|gltf|obj|mtl|dae|html?|txt|csv|xml|svg|md)$/i.test(lower)) continue;
+    if (f.content.length > 1_500_000) continue;
 
-    const contentType = lower.endsWith('.json') || lower.endsWith('.jsonc')
-      ? 'application/json; charset=utf-8'
-      : lower.endsWith('.html') || lower.endsWith('.htm')
-        ? 'text/html; charset=utf-8'
-        : lower.endsWith('.svg')
-          ? 'image/svg+xml; charset=utf-8'
-          : lower.endsWith('.xml')
-            ? 'application/xml; charset=utf-8'
-            : lower.endsWith('.csv')
-              ? 'text/csv; charset=utf-8'
-              : 'text/plain; charset=utf-8';
+    const contentType = lower.endsWith('.gltf')
+      ? 'model/gltf+json; charset=utf-8'
+      : lower.endsWith('.json') || lower.endsWith('.jsonc')
+        ? 'application/json; charset=utf-8'
+        : lower.endsWith('.html') || lower.endsWith('.htm')
+          ? 'text/html; charset=utf-8'
+          : lower.endsWith('.svg')
+            ? 'image/svg+xml; charset=utf-8'
+            : lower.endsWith('.xml')
+              ? 'application/xml; charset=utf-8'
+              : lower.endsWith('.csv')
+                ? 'text/csv; charset=utf-8'
+                : 'text/plain; charset=utf-8';
 
     const entry = { body: f.content, contentType };
     totalBytes += f.content.length;
@@ -981,12 +1052,16 @@ function createPreviewRuntimeScript(
     } catch (__) {}
   }
 
-  // Intercept relative workspace fetch() calls inside srcdoc previews (JSON, HTML partials, CSV, SVG)
+  // Intercept relative workspace fetch() calls inside srcdoc previews (JSON, glTF/GLB, binaries, HTML partials, CSV, SVG)
   if (typeof window.fetch === 'function' && VIRTUAL_FILES && Object.keys(VIRTUAL_FILES).length > 0) {
     var origFetch = window.fetch.bind(window);
     window.fetch = function(input, init) {
       try {
-        var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        var reqUrl = typeof input === 'string'
+          ? input
+          : (typeof URL !== 'undefined' && input instanceof URL)
+            ? input.href
+            : (input && input.url ? input.url : '');
         if (reqUrl && !/^(https?:|data:|blob:|\\/\\/)/i.test(reqUrl)) {
           var cleanKey = reqUrl.split('?')[0].split('#')[0].replace(/^(\\.\\/|\\/)+/, '').toLowerCase();
           var hit = VIRTUAL_FILES[cleanKey];
@@ -1001,6 +1076,18 @@ function createPreviewRuntimeScript(
           }
           if (hit) {
             if (hit.isDataUrl) {
+              var commaIdx = hit.body.indexOf(',');
+              if (commaIdx !== -1 && hit.body.slice(0, commaIdx).indexOf(';base64') !== -1) {
+                var binStr = atob(hit.body.slice(commaIdx + 1));
+                var bytes = new Uint8Array(binStr.length);
+                for (var bi = 0; bi < binStr.length; bi++) {
+                  bytes[bi] = binStr.charCodeAt(bi);
+                }
+                return Promise.resolve(new Response(bytes, {
+                  status: 200,
+                  headers: { 'Content-Type': hit.contentType || 'application/octet-stream' }
+                }));
+              }
               return origFetch(hit.body);
             }
             return Promise.resolve(new Response(hit.body, {
@@ -1953,9 +2040,12 @@ export function buildHostingConfigFiles(): Array<{ path: string; content: string
   ];
 }
 
+const MAX_BINARY_UPLOAD_BYTES = 150_000_000;
+
 export async function extractWorkspaceZipFile(file: File): Promise<{
   projectName: string;
   files: WorkspaceFile[];
+  skippedFiles?: Array<{ path: string; reason: 'too_large' | 'unsupported' }>;
 }> {
   const zip = await JSZip.loadAsync(file);
   const entries = Object.values(zip.files).filter((entry) => {
@@ -1969,6 +2059,8 @@ export async function extractWorkspaceZipFile(file: File): Promise<{
   }
 
   const loadedFiles: WorkspaceFile[] = [];
+  const skippedFiles: Array<{ path: string; reason: 'too_large' | 'unsupported' }> = [];
+
   for (const entry of entries.slice(0, 300)) {
     const cleanPath = normalizeWorkspacePath(entry.name);
     if (!cleanPath) continue;
@@ -1980,20 +2072,27 @@ export async function extractWorkspaceZipFile(file: File): Promise<{
       const mimeType = getBinaryMimeType(cleanPath);
       if (mimeType) {
         const buf = await entry.async('arraybuffer');
-        if (buf.byteLength <= 2_500_000) {
+        if (buf.byteLength <= MAX_BINARY_UPLOAD_BYTES) {
           loadedFiles.push({
             path: cleanPath,
             content: '',
             isBinary: true,
             mimeType,
-            dataUrl: arrayBufferToDataUrl(buf, mimeType),
+            dataUrl: await arrayBufferToDataUrl(buf, mimeType),
           });
+        } else {
+          skippedFiles.push({ path: cleanPath, reason: 'too_large' });
         }
+      } else {
+        skippedFiles.push({ path: cleanPath, reason: 'unsupported' });
       }
     }
   }
 
   if (loadedFiles.length === 0) {
+    if (skippedFiles.some((s) => s.reason === 'too_large')) {
+      throw new Error('Binary assets inside that ZIP exceed the 150 MB per-file limit.');
+    }
     throw new Error('No supported website or code files found inside that ZIP archive.');
   }
 
@@ -2003,15 +2102,18 @@ export async function extractWorkspaceZipFile(file: File): Promise<{
   return {
     projectName: baseName,
     files: loadedFiles,
+    ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
   };
 }
 
 export async function readBrowserFileList(fileList: FileList | File[]): Promise<{
   projectName: string;
   files: WorkspaceFile[];
+  skippedFiles?: Array<{ path: string; reason: 'too_large' | 'unsupported' }>;
 }> {
   const rawFiles = Array.from(fileList);
   const loaded: WorkspaceFile[] = [];
+  const skippedFiles: Array<{ path: string; reason: 'too_large' | 'unsupported' }> = [];
   let folderRoot = '';
 
   for (const file of rawFiles) {
@@ -2028,21 +2130,41 @@ export async function readBrowserFileList(fileList: FileList | File[]): Promise<
       const content = (await file.text()).slice(0, 1_500_000);
       loaded.push({ path: cleanPath, content, isBinary: false });
     } else {
-      const mimeType = getBinaryMimeType(cleanPath) || (file.type || null);
-      if (mimeType && file.size <= 2_500_000) {
-        const buf = await file.arrayBuffer();
-        loaded.push({
-          path: cleanPath,
-          content: '',
-          isBinary: true,
-          mimeType,
-          dataUrl: arrayBufferToDataUrl(buf, mimeType),
-        });
+      const isExplicitFilePick = !rel;
+      const mimeType =
+        getBinaryMimeType(cleanPath) ||
+        (file.type || (isExplicitFilePick ? 'application/octet-stream' : null));
+      if (mimeType) {
+        if (file.size <= MAX_BINARY_UPLOAD_BYTES) {
+          const dataUrl =
+            typeof FileReader !== 'undefined' && typeof Blob !== 'undefined'
+              ? await blobToDataUrl(file.slice(0, file.size, mimeType), mimeType)
+              : await arrayBufferToDataUrl(await file.arrayBuffer(), mimeType);
+          loaded.push({
+            path: cleanPath,
+            content: '',
+            isBinary: true,
+            mimeType,
+            dataUrl,
+          });
+        } else {
+          skippedFiles.push({ path: cleanPath, reason: 'too_large' });
+        }
+      } else {
+        skippedFiles.push({ path: cleanPath, reason: 'unsupported' });
       }
     }
   }
 
   if (loaded.length === 0) {
+    if (skippedFiles.some((s) => s.reason === 'too_large')) {
+      throw new Error(
+        `Skipped ${skippedFiles[0].path} because binary assets are limited to 150 MB per file.`,
+      );
+    }
+    if (skippedFiles.length > 0) {
+      throw new Error(`Unsupported file format for "${skippedFiles[0].path}".`);
+    }
     throw new Error('No readable files detected in selection.');
   }
 
@@ -2054,6 +2176,7 @@ export async function readBrowserFileList(fileList: FileList | File[]): Promise<
   return {
     projectName: inferredName || 'Uploaded Site',
     files: loaded,
+    ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
   };
 }
 
@@ -2453,6 +2576,19 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json; charset=utf-8',
+  '.bin': 'application/octet-stream',
+  '.stl': 'model/stl',
+  '.ktx2': 'image/ktx2',
+  '.wasm': 'application/wasm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 };

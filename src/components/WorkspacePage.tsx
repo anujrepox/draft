@@ -14,7 +14,6 @@ import {
   Monitor,
   Tablet,
   Smartphone,
-  RotateCcw,
   Check,
   ExternalLink,
   RefreshCw,
@@ -23,6 +22,7 @@ import {
   BookmarkPlus,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   ChevronLeft,
   ArrowLeft,
   Layers,
@@ -49,8 +49,6 @@ import {
   Keyboard,
   PanelLeft,
   PanelLeftClose,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Copy,
   ArrowLeftRight,
   Play,
@@ -63,6 +61,10 @@ import {
   TextSelect,
   ImagePlus,
   GitBranch,
+  Box,
+  Network,
+  MoreHorizontal,
+  ShieldCheck,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -122,12 +124,15 @@ import {
 import {
   detectExecutableLanguage,
   LocalServerUnavailableError,
+  resetTerminalWorkspaceSession,
+  runTerminalCommandSession,
   sendInteractiveRunEof,
   sendInteractiveRunInput,
   serveWorkspaceLocally,
   shouldAutoStartLocalServerForFiles,
   startInteractiveRunSession,
   stopInteractiveRunSession,
+  type TerminalSyncPayload,
 } from '../utils/localRunApi';
 import {
   mergeRemoteDiffHighlights,
@@ -183,15 +188,28 @@ import {
   updateWorkspaceTodo,
   writeLocalTodos,
 } from '../utils/todoStorage';
+import {
+  clearWorkspaceDraftIdb,
+  loadWorkspaceDraftIdb,
+  saveWorkspaceDraftIdb,
+} from '../utils/indexedDbStorage';
+import {
+  downloadAndroidCapacitorZip,
+  downloadPwaBundleZip,
+} from '../utils/gameExport';
+import { rewriteWorkspaceLinksAfterMove } from '../utils/treeRefactor';
 import { BulkStructureModal } from './BulkStructureModal';
 import { CodeEditor, CODE_COLOR_TEMPLATES, CodeColorTemplateId } from './CodeEditor';
 import { CodeSwapModal } from './CodeSwapModal';
+import { GlbViewportCard } from './GlbViewportCard';
+import { WorkspaceTreeMapModal } from './WorkspaceTreeMapModal';
 import { CollaborateModal } from './CollaborateModal';
 import { DeployModal } from './DeployModal';
 import { FindReplaceBar, ProjectSearchFileResult } from './FindReplaceBar';
 import { ShortcutsModal } from './ShortcutsModal';
-import { TerminalDockMode, TerminalPanel } from './TerminalPanel';
+import { TerminalDockMode, TerminalPanel, TerminalQuickCommand } from './TerminalPanel';
 import { TodoListPanel } from './TodoListPanel';
+import { SiteAuditModal } from './SiteAuditModal';
 import { GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
 import {
   FindReplaceOptions,
@@ -370,21 +388,15 @@ function buildFileTree(files: WorkspaceFile[], folders: string[] = []): FileTree
   return sortTree(root);
 }
 
-
-function getFileExtensionBadge(filename: string): string {
-  const base = filename.split('/').pop() || filename;
-  if (!base.includes('.')) return '';
-  return (base.split('.').pop() || '').toUpperCase().slice(0, 5);
-}
-
 const ASSET_MEDIA_EXT_REGEX =
-  /\.(png|jpe?g|webp|gif|svg|ico|avif|bmp|apng|tiff?|heic|heif|mp3|wav|ogg|m4a|aac|flac|opus|weba|mp4|webm|mov|m4v|ogv|avi|mkv)$/i;
+  /\.(png|jpe?g|webp|gif|svg|ico|avif|bmp|apng|tiff?|heic|heif|mp3|wav|ogg|m4a|aac|flac|opus|weba|mp4|webm|mov|m4v|ogv|avi|mkv|glb|gltf|obj|mtl|stl|fbx|dae|usdz|bin|hdr|exr|ktx2)$/i;
 
 const ASSET_IMAGE_EXT_REGEX =
   /\.(png|jpe?g|webp|gif|svg|ico|avif|bmp|apng|tiff?|heic|heif)$/i;
 
 const ASSET_VIDEO_EXT_REGEX = /\.(mp4|webm|mov|m4v|ogv|avi|mkv)$/i;
 const ASSET_AUDIO_EXT_REGEX = /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/i;
+const ASSET_3D_EXT_REGEX = /\.(glb|gltf|obj|mtl|stl|fbx|dae|usdz|bin|hdr|exr|ktx2)$/i;
 
 function isProjectAssetFile(file: WorkspaceFile): boolean {
   const mime = (file.mimeType || '').toLowerCase();
@@ -392,7 +404,8 @@ function isProjectAssetFile(file: WorkspaceFile): boolean {
     ASSET_MEDIA_EXT_REGEX.test(file.path) ||
       mime.startsWith('image/') ||
       mime.startsWith('audio/') ||
-      mime.startsWith('video/'),
+      mime.startsWith('video/') ||
+      mime.startsWith('model/'),
   );
 }
 
@@ -574,6 +587,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   onNotify,
 }) => {
   const initialDraft = useMemo(() => readInitialWorkspaceDraft(), []);
+  const bootHydrationEligibleRef = useRef(!initialProject && !collabWorkspaceId);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(
     () => initialDraft?.activeProjectId || null,
   );
@@ -667,6 +681,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [bulkStructureOpen, setBulkStructureOpen] = useState(false);
   const [bulkStructureBaseDir, setBulkStructureBaseDir] = useState('');
+  const [treeMapOpen, setTreeMapOpen] = useState(false);
   const [addFilesTargetDir, setAddFilesTargetDir] = useState<string>('');
   const [explorerFilter, setExplorerFilter] = useState('');
   const [explorerScope, setExplorerScope] = useState<'all' | 'assets'>('all');
@@ -686,6 +701,29 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   const [explorerFilterOpen, setExplorerFilterOpen] = useState(false);
   const explorerFilterInputRef = useRef<HTMLInputElement | null>(null);
+  const [explorerActionsMenuOpen, setExplorerActionsMenuOpen] = useState(false);
+  const explorerActionsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!explorerActionsMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        explorerActionsMenuRef.current &&
+        !explorerActionsMenuRef.current.contains(e.target as Node)
+      ) {
+        setExplorerActionsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExplorerActionsMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [explorerActionsMenuOpen]);
 
   const [snapshots, setSnapshots] = useState<WorkspaceSnapshot[]>(() => readInitialSnapshots());
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
@@ -693,6 +731,54 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('lostatom-sidebar-width'));
+      if (Number.isFinite(saved) && saved >= 176 && saved <= 360) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 220;
+  });
+  const handleStartSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = Math.max(176, Math.min(360, startWidth + (moveEvent.clientX - startX)));
+      setSidebarWidth(latestWidth);
+    };
+    const onUp = () => {
+      try {
+        localStorage.setItem('lostatom-sidebar-width', String(latestWidth));
+      } catch {
+        // ignore storage errors
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+  const [sidebarActionsOpen, setSidebarActionsOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('lostatom-sidebar-actions') !== 'hidden';
+    } catch {
+      return true;
+    }
+  });
+  const toggleSidebarActions = () => {
+    setSidebarActionsOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('lostatom-sidebar-actions', next ? 'shown' : 'hidden');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -736,6 +822,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   };
   const runAbortRef = useRef<AbortController | null>(null);
   const activeRunSessionIdRef = useRef<string | null>(null);
+  const terminalWorkspaceIdRef = useRef<string | null>(null);
+  const [terminalCwd, setTerminalCwd] = useState('~');
+  const [terminalHistory, setTerminalHistory] = useState<string[]>([]);
+  const latestFilesRef = useRef(files);
+  latestFilesRef.current = files;
+  const latestCustomFoldersRef = useRef(customFolders);
+  latestCustomFoldersRef.current = customFolders;
   const openStreamLineRef = useRef<{ id: number; level: 'log' | 'error' | 'warn' } | null>(null);
   const liveStdinInputRef = useRef<HTMLInputElement | null>(null);
   const consoleScrollRef = useRef<HTMLDivElement | null>(null);
@@ -819,6 +912,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [todoPanelOpen, setTodoPanelOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [codeSwapOpen, setCodeSwapOpen] = useState(false);
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [codeSwapPrefillFind, setCodeSwapPrefillFind] = useState('');
   const [codeContextMenu, setCodeContextMenu] = useState<{
     x: number;
@@ -1989,6 +2083,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     manualLocalServerChoiceRef.current = null;
     localServerTokenRef.current = null;
     setLocalServerUrl(null);
+    if (terminalWorkspaceIdRef.current) {
+      void resetTerminalWorkspaceSession(terminalWorkspaceIdRef.current);
+      terminalWorkspaceIdRef.current = null;
+    }
+    setTerminalCwd('~');
   }, [activeProjectId]);
 
   useEffect(() => {
@@ -2197,6 +2296,271 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
+  const terminalQuickCommands = useMemo<TerminalQuickCommand[]>(() => {
+    const items: TerminalQuickCommand[] = [];
+    const seen = new Set<string>();
+    const pushCmd = (label: string, command: string) => {
+      if (items.length >= 5 || seen.has(command)) return;
+      seen.add(command);
+      items.push({ label, command });
+    };
+
+    const pkgFile = files.find((f) => !f.isBinary && f.path.toLowerCase() === 'package.json');
+    if (pkgFile) {
+      pushCmd('npm install', 'npm install');
+      try {
+        const parsed = JSON.parse(pkgFile.content) as { scripts?: Record<string, unknown> };
+        const scripts = parsed?.scripts;
+        if (scripts && typeof scripts === 'object') {
+          const priority = ['dev', 'build', 'start', 'test', 'lint', 'typecheck'];
+          const names = Object.keys(scripts).sort((a, b) => {
+            const ia = priority.indexOf(a);
+            const ib = priority.indexOf(b);
+            if (ia !== -1 || ib !== -1) {
+              return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            }
+            return a.localeCompare(b);
+          });
+          for (const name of names.slice(0, 3)) {
+            pushCmd(`npm run ${name}`, `npm run ${name}`);
+          }
+        }
+      } catch {
+        // ignore invalid package.json
+      }
+    }
+
+    const hasTypeScript = files.some(
+      (f) =>
+        !f.isBinary &&
+        (/\.tsx?$/i.test(f.path) || f.path.toLowerCase() === 'tsconfig.json'),
+    );
+    if (hasTypeScript) {
+      pushCmd('tsc --noEmit', 'tsc --noEmit');
+    }
+
+    if (activeFile) {
+      const lang = detectExecutableLanguage(activeFile.path);
+      if (lang) {
+        const baseName = activeFile.path.split('/').pop() || activeFile.path;
+        pushCmd(`${lang.command} ${baseName}`, `${lang.command} ${activeFile.path}`);
+      }
+    }
+
+    return items;
+  }, [files, activeFile]);
+
+  const terminalAutocompletePaths = useMemo<string[]>(() => {
+    const folderPaths = customFolders.map((d) => `${d.replace(/\/+$/, '')}/`);
+    const filePaths = files.map((f) => f.path);
+    return Array.from(new Set([...folderPaths, ...filePaths])).sort();
+  }, [files, customFolders]);
+
+  const applyTerminalSyncChanges = (sync: TerminalSyncPayload) => {
+    if (isCollabReadOnly) return;
+
+    const currentFiles = latestFilesRef.current;
+    const currentFolders = latestCustomFoldersRef.current;
+    const deletedSet = new Set(sync.deletedPaths);
+    const updatedMap = new Map(sync.updatedFiles.map((u) => [u.path, u.content]));
+
+    const hasFileUpdates = sync.updatedFiles.length > 0 || sync.deletedPaths.length > 0;
+    const normalizedSyncFolders = Array.from(new Set(sync.folders)).sort();
+    const foldersChanged =
+      normalizedSyncFolders.length !== currentFolders.length ||
+      normalizedSyncFolders.some((f, idx) => f !== currentFolders[idx]);
+
+    if (!hasFileUpdates && !foldersChanged) return;
+
+    if (hasFileUpdates) {
+      const updatedFilesList: WorkspaceFile[] = [];
+      const untouchedExisting = currentFiles.filter(
+        (f) => !deletedSet.has(f.path) && !updatedMap.has(f.path),
+      );
+      const updatedExisting = currentFiles
+        .filter((f) => !deletedSet.has(f.path) && updatedMap.has(f.path))
+        .map((f) => {
+          const updated: WorkspaceFile = {
+            path: f.path,
+            content: updatedMap.get(f.path)!,
+            isBinary: false,
+          };
+          updatedFilesList.push(updated);
+          return updated;
+        });
+      const existingPathSet = new Set(currentFiles.map((f) => f.path));
+      const newlyAdded: WorkspaceFile[] = sync.updatedFiles
+        .filter((u) => !existingPathSet.has(u.path))
+        .map((u) => {
+          const created: WorkspaceFile = {
+            path: u.path,
+            content: u.content,
+            isBinary: false,
+          };
+          updatedFilesList.push(created);
+          return created;
+        });
+
+      const nextFiles = [...untouchedExisting, ...updatedExisting, ...newlyAdded];
+      const changedPaths = [
+        ...sync.updatedFiles.map((u) => u.path),
+      ];
+      for (const p of changedPaths) {
+        lastLocalTypedAtRef.current[p] = Date.now();
+      }
+      setFiles(nextFiles);
+
+      if (sync.deletedPaths.length > 0) {
+        setOpenTabs((prev) => prev.filter((p) => !deletedSet.has(p)));
+        setUnsavedPaths((prev) => prev.filter((p) => !deletedSet.has(p)));
+        setSessionTouchedPaths((prev) => prev.filter((p) => !deletedSet.has(p)));
+        if (activeFilePath && deletedSet.has(activeFilePath)) {
+          const fallback = nextFiles.find((f) => !f.isBinary) || nextFiles[0] || null;
+          setActiveFilePath(fallback?.path || null);
+        }
+      }
+      if (changedPaths.length > 0) {
+        setUnsavedPaths((prev) => Array.from(new Set([...prev, ...changedPaths])));
+        setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...changedPaths])));
+      }
+
+      if (activeCollabId && user) {
+        for (const f of updatedFilesList) {
+          syncWorkspaceFileToCloud({
+            workspaceId: activeCollabId,
+            user,
+            file: f,
+            existsInCloud: cloudFilePathsRef.current.has(f.path),
+          })
+            .then((ok) => {
+              if (ok) cloudFilePathsRef.current.add(f.path);
+            })
+            .catch(() => {});
+        }
+        if (sync.deletedPaths.length > 0) {
+          deleteWorkspaceFilesInCloud({
+            workspaceId: activeCollabId,
+            paths: sync.deletedPaths,
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (foldersChanged) {
+      setCustomFolders(normalizedSyncFolders);
+      if (activeCollabId && user) {
+        syncWorkspaceMetadataToCloud({
+          workspaceId: activeCollabId,
+          user,
+          isOwner: isCollabOwner,
+          folders: normalizedSyncFolders,
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handleRunTerminalCommand = async (rawCommand: string) => {
+    const cmd = rawCommand.trim();
+    if (!cmd || isRunningNodeFile) return;
+
+    setTerminalHistory((prev) =>
+      prev[prev.length - 1] === cmd ? prev : [...prev.slice(-99), cmd],
+    );
+    setConsoleOpen(true);
+
+    if (cmd === 'clear') {
+      setConsoleLogs([]);
+      return;
+    }
+
+    runAbortRef.current?.abort();
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+
+    activeRunSessionIdRef.current = null;
+    openStreamLineRef.current = null;
+    setActiveRunSessionId(null);
+    setLiveStdinInput('');
+    setLiveStdinSentEof(false);
+    setIsRunningNodeFile(true);
+
+    appendConsoleLog('input', `${terminalCwd} $ ${cmd}`);
+
+    try {
+      await runTerminalCommandSession({
+        workspaceId: terminalWorkspaceIdRef.current,
+        files,
+        folders: customFolders,
+        command: cmd,
+        cwd: terminalCwd,
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (controller.signal.aborted) return;
+          if (event.type === 'session') {
+            activeRunSessionIdRef.current = event.sessionId;
+            setActiveRunSessionId(event.sessionId);
+            terminalWorkspaceIdRef.current = event.workspaceId;
+            setTerminalCwd(event.cwd);
+            return;
+          }
+          if (event.type === 'cwd') {
+            setTerminalCwd(event.cwd);
+            return;
+          }
+          if (event.type === 'clear') {
+            setConsoleLogs([]);
+            return;
+          }
+          if (event.type === 'sync') {
+            applyTerminalSyncChanges(event);
+            return;
+          }
+          if (event.type === 'stdout') {
+            appendStreamChunk('log', event.text);
+            return;
+          }
+          if (event.type === 'stderr') {
+            appendStreamChunk('error', event.text);
+            return;
+          }
+          if (event.type === 'warn') {
+            appendStreamChunk('warn', event.text.endsWith('\n') ? event.text : `${event.text}\n`);
+            return;
+          }
+          if (event.type === 'error') {
+            appendConsoleLog('error', event.text);
+            return;
+          }
+          if (event.type === 'exit') {
+            activeRunSessionIdRef.current = null;
+            setActiveRunSessionId(null);
+            setLiveStdinSentEof(false);
+            if (!event.ok && event.exitCode !== 0) {
+              appendConsoleLog(
+                'error',
+                `Command exited with code ${event.exitCode ?? 1} (${event.durationMs}ms)`,
+              );
+            }
+          }
+        },
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to execute command.';
+      appendConsoleLog('error', msg);
+    } finally {
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+        activeRunSessionIdRef.current = null;
+        setActiveRunSessionId(null);
+        setLiveStdinSentEof(false);
+        setIsRunningNodeFile(false);
+      }
+    }
+  };
+
   const handleAddLocalServerToWorkspace = () => {
     if (isCollabReadOnly) {
       onNotify('Read-only collaboration rooms cannot add files.');
@@ -2301,10 +2665,54 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     return () => window.removeEventListener('message', handlePreviewMessage);
   }, [files, activePreviewPath, onNotify]);
 
-  // Persist workspace draft cleanly to localStorage without leaving stale prior drafts on quota overflow
+  // Hydrate full binary payloads (including >2MB .glb/audio) from IndexedDB on initial mount
+  useEffect(() => {
+    if (!bootHydrationEligibleRef.current) return;
+    let cancelled = false;
+    void loadWorkspaceDraftIdb().then((idbDraft) => {
+      if (cancelled || !idbDraft || !bootHydrationEligibleRef.current) return;
+      const idbFiles = Array.isArray(idbDraft.files) ? idbDraft.files : [];
+      const idbFolders = Array.isArray(idbDraft.folders) ? idbDraft.folders : [];
+      if (idbFiles.length === 0 && idbFolders.length === 0) return;
+
+      setFiles((prev) => {
+        if (prev.length === 0) return idbFiles;
+        const idbMap = new Map(idbFiles.map((f) => [f.path, f]));
+        let changed = idbFiles.length !== prev.length;
+        const merged = prev.map((f) => {
+          const matched = idbMap.get(f.path);
+          if (f.isBinary && !f.dataUrl && matched?.dataUrl) {
+            changed = true;
+            return { ...f, dataUrl: matched.dataUrl };
+          }
+          return f;
+        });
+        return changed ? idbFiles : merged;
+      });
+
+      if (idbFolders.length > 0) {
+        setCustomFolders((prev) => (prev.length > 0 ? prev : idbFolders));
+      }
+      if (idbDraft.siteTitle && siteTitle === 'Untitled Site') {
+        setSiteTitle(idbDraft.siteTitle);
+      }
+      if (idbDraft.description && !siteDescription) {
+        setSiteDescription(idbDraft.description);
+      }
+      if (idbDraft.activeFilePath) {
+        setActiveFilePath((prev) => prev || idbDraft.activeFilePath);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist workspace draft cleanly to localStorage + full binary payloads to IndexedDB
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (files.length === 0 && customFolders.length === 0) {
+        void clearWorkspaceDraftIdb();
         try {
           window.localStorage.removeItem(WORKSPACE_DRAFT_KEY);
         } catch {
@@ -2312,6 +2720,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         }
         return;
       }
+
+      void saveWorkspaceDraftIdb({
+        activeProjectId,
+        siteTitle,
+        description: siteDescription,
+        files,
+        folders: customFolders,
+        sourceOrigin,
+        activeFilePath,
+        customDomain,
+        updatedAtMs: Date.now(),
+      });
 
       const buildPayload = (compacted: WorkspaceFile[]) =>
         JSON.stringify({
@@ -2365,7 +2785,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         importModalOpen ||
         githubSetupOpen ||
         snapshotsOpen ||
-        bulkStructureOpen
+        bulkStructureOpen ||
+        treeMapOpen
       ) {
         return false;
       }
@@ -2440,7 +2861,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         snapshotsOpen ||
         shortcutsOpen ||
         codeSwapOpen ||
-        bulkStructureOpen
+        bulkStructureOpen ||
+        treeMapOpen
       ) {
         return false;
       }
@@ -2458,7 +2880,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         snapshotsOpen ||
         shortcutsOpen ||
         codeSwapOpen ||
-        bulkStructureOpen
+        bulkStructureOpen ||
+        treeMapOpen
       ) {
         return false;
       }
@@ -2469,6 +2892,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       return true;
     },
     onEscape: () => {
+      if (treeMapOpen) {
+        setTreeMapOpen(false);
+        return true;
+      }
       if (codeSwapOpen) {
         setCodeSwapOpen(false);
         return true;
@@ -2580,6 +3007,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       onNotify('View-only access: ask the owner for Editor permissions to modify files.');
       return;
     }
+    bootHydrationEligibleRef.current = false;
     let finalFiles = nextFiles;
     if (mergeExisting && files.length > 0) {
       const map = new Map<string, WorkspaceFile>();
@@ -2666,6 +3094,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   useEffect(() => {
     if (!initialProject) return;
+    bootHydrationEligibleRef.current = false;
     const tplFiles: WorkspaceFile[] =
       initialProject.files && initialProject.files.length > 0
         ? initialProject.files
@@ -2716,10 +3145,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         if (!mergeIntoExisting) {
           setSiteDescription(cleanOverrideDesc);
         }
+        const skipNote =
+          extracted.skippedFiles && extracted.skippedFiles.length > 0
+            ? ` (${extracted.skippedFiles.length} skipped — ${
+                extracted.skippedFiles.some((s) => s.reason === 'too_large')
+                  ? 'max 150 MB per binary asset'
+                  : 'unsupported format'
+              })`
+            : '';
         onNotify(
           mergeIntoExisting
-            ? `Added ${extracted.files.length} files from ${zipFile.name} to current project`
-            : `Opened "${resolvedTitle}" (${extracted.files.length} files from ${zipFile.name})`,
+            ? `Added ${extracted.files.length} files from ${zipFile.name} to current project${skipNote}`
+            : `Opened "${resolvedTitle}" (${extracted.files.length} files from ${zipFile.name})${skipNote}`,
         );
         return true;
       } catch (err) {
@@ -2755,15 +3192,23 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       if (!mergeIntoExisting) {
         setSiteDescription(cleanOverrideDesc);
       }
+      const skipNote =
+        result.skippedFiles && result.skippedFiles.length > 0
+          ? ` (${result.skippedFiles.length} skipped — ${
+              result.skippedFiles.some((s) => s.reason === 'too_large')
+                ? 'max 150 MB per binary asset'
+                : 'unsupported format'
+            })`
+          : '';
       if (mergeIntoExisting) {
         onNotify(
           cleanPrefix
-            ? `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to ${cleanPrefix}/`
-            : `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to current project.`,
+            ? `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to ${cleanPrefix}/${skipNote}`
+            : `Added ${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'} to current project.${skipNote}`,
         );
       } else {
         onNotify(
-          `Opened "${resolvedTitle}" (${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'})`,
+          `Opened "${resolvedTitle}" (${prefixedFiles.length} ${prefixedFiles.length === 1 ? 'file' : 'files'})${skipNote}`,
         );
       }
       return true;
@@ -2850,6 +3295,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setPreviewHistory([]);
     setPreviewFullscreen(false);
     setConsoleLogs([]);
+    if (terminalWorkspaceIdRef.current) {
+      void resetTerminalWorkspaceSession(terminalWorkspaceIdRef.current);
+      terminalWorkspaceIdRef.current = null;
+    }
+    setTerminalCwd('~');
     setCollapsedDirs({});
     setCreatingFile(false);
     setCreatingFolder(false);
@@ -3978,6 +4428,454 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
+  const applyTreePathBatchMove = (params: {
+    fileMappings: Map<string, string>;
+    folderMappings: Array<{ oldPrefix: string; newPrefix: string }>;
+    autoUpdateLinks: boolean;
+    notifyMessage: string;
+  }): boolean => {
+    const { fileMappings, folderMappings, autoUpdateLinks, notifyMessage } = params;
+    if (isCollabReadOnly) return false;
+
+    const remapExactOrPrefix = (p: string): string => {
+      if (fileMappings.has(p)) return fileMappings.get(p)!;
+      for (const { oldPrefix, newPrefix } of folderMappings) {
+        const oldWithSlash = `${oldPrefix}/`.toLowerCase();
+        if (p.toLowerCase() === oldPrefix.toLowerCase()) return newPrefix;
+        if (p.toLowerCase().startsWith(oldWithSlash)) {
+          const suffix = p.slice(oldPrefix.length + 1);
+          return newPrefix ? `${newPrefix}/${suffix}` : suffix;
+        }
+      }
+      return p;
+    };
+
+    const nowTs = Date.now();
+    const touchedTargetPaths: string[] = [];
+
+    for (const [oldPath, newPath] of fileMappings.entries()) {
+      if (oldPath === newPath) continue;
+      touchedTargetPaths.push(newPath);
+      lastLocalTypedAtRef.current[newPath] = nowTs;
+      if (oldPath in lastCloudContentRef.current) {
+        lastCloudContentRef.current[newPath] = lastCloudContentRef.current[oldPath];
+        delete lastCloudContentRef.current[oldPath];
+      }
+      if (oldPath in fileHistoryRef.current) {
+        fileHistoryRef.current[newPath] = fileHistoryRef.current[oldPath];
+        delete fileHistoryRef.current[oldPath];
+      }
+    }
+
+    const oldFilesSnapshot = files;
+    let updatedFiles = oldFilesSnapshot.map((f) => {
+      const nextPath = fileMappings.get(f.path);
+      return nextPath && nextPath !== f.path ? { ...f, path: nextPath } : f;
+    });
+
+    let rewrittenReferrerPaths: string[] = [];
+    if (autoUpdateLinks && fileMappings.size > 0) {
+      const rewritten = rewriteWorkspaceLinksAfterMove({
+        oldFiles: oldFilesSnapshot,
+        nextFiles: updatedFiles,
+        oldToNewPath: fileMappings,
+      });
+      updatedFiles = rewritten.files;
+      rewrittenReferrerPaths = rewritten.updatedPaths;
+      for (const p of rewrittenReferrerPaths) {
+        lastLocalTypedAtRef.current[p] = nowTs;
+      }
+    }
+
+    const touchedSet = new Set([...touchedTargetPaths, ...rewrittenReferrerPaths]);
+
+    setFiles(updatedFiles);
+    setOpenTabs((prev) => Array.from(new Set(prev.map(remapExactOrPrefix))));
+    setUnsavedPaths((prev) =>
+      Array.from(new Set([...prev.map(remapExactOrPrefix), ...Array.from(touchedSet)])),
+    );
+    setSessionTouchedPaths((prev) =>
+      Array.from(new Set([...prev.map(remapExactOrPrefix), ...Array.from(touchedSet)])),
+    );
+
+    if (activeFilePath) setActiveFilePath(remapExactOrPrefix(activeFilePath));
+    if (previewEntryPath) setPreviewEntryPath(remapExactOrPrefix(previewEntryPath));
+
+    setLiveDiffsByPath((prev) => {
+      let changed = false;
+      const next: Record<string, FileLiveDiffState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const mapped = remapExactOrPrefix(k);
+        if (mapped !== k) changed = true;
+        next[mapped] = v;
+      }
+      return changed ? next : prev;
+    });
+
+    const nextFoldersSet = new Set<string>();
+    for (const dir of customFolders) {
+      const mapped = remapExactOrPrefix(dir);
+      if (mapped) nextFoldersSet.add(mapped);
+    }
+    for (const { newPrefix } of folderMappings) {
+      if (newPrefix) nextFoldersSet.add(newPrefix);
+    }
+    const nextFolders = Array.from(nextFoldersSet);
+    setCustomFolders(nextFolders);
+
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(prev)) {
+        const mapped = remapExactOrPrefix(k);
+        if (mapped !== k) {
+          delete next[k];
+          next[mapped] = v;
+        }
+      }
+      for (const newPath of touchedTargetPaths) {
+        const parts = newPath.split('/').slice(0, -1);
+        let accum = '';
+        for (const part of parts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+      }
+      return next;
+    });
+
+    if (activeCollabId && user) {
+      const allNewPathsSet = new Set(fileMappings.values());
+      const removedCloudPaths = Array.from(fileMappings.keys()).filter(
+        (oldP) => !allNewPathsSet.has(oldP),
+      );
+      if (removedCloudPaths.length > 0) {
+        deleteWorkspaceFilesInCloud({
+          workspaceId: activeCollabId,
+          paths: removedCloudPaths,
+        }).catch(() => {});
+      }
+      for (const [, newPath] of fileMappings.entries()) {
+        const nextFileObj = updatedFiles.find((f) => f.path === newPath);
+        if (nextFileObj) {
+          syncWorkspaceFileToCloud({
+            workspaceId: activeCollabId,
+            user,
+            file: nextFileObj,
+            existsInCloud: cloudFilePathsRef.current.has(newPath),
+          })
+            .then((ok) => {
+              if (ok) cloudFilePathsRef.current.add(newPath);
+            })
+            .catch(() => {});
+        }
+      }
+      for (const p of rewrittenReferrerPaths) {
+        const fileObj = updatedFiles.find((f) => f.path === p);
+        if (fileObj && !allNewPathsSet.has(p)) {
+          syncWorkspaceFileToCloud({
+            workspaceId: activeCollabId,
+            user,
+            file: fileObj,
+            existsInCloud: cloudFilePathsRef.current.has(p),
+          })
+            .then((ok) => {
+              if (ok) cloudFilePathsRef.current.add(p);
+            })
+            .catch(() => {});
+        }
+      }
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        folders: nextFolders,
+      }).catch(() => {});
+    }
+
+    const linkSuffix =
+      rewrittenReferrerPaths.length > 0
+        ? ` (updated ${rewrittenReferrerPaths.length} linked ${rewrittenReferrerPaths.length === 1 ? 'file' : 'files'})`
+        : '';
+    onNotify(`${notifyMessage}${linkSuffix}`);
+    return true;
+  };
+
+  const handleTreeMapMoveNode = (
+    source: { type: 'file' | 'dir'; path: string },
+    targetDir: string,
+    autoUpdateLinks: boolean,
+  ): boolean => {
+    if (isCollabReadOnly) return false;
+    const baseName = source.path.split('/').pop() || source.path;
+    const nextPath = targetDir ? `${targetDir}/${baseName}` : baseName;
+    if (nextPath.toLowerCase() === source.path.toLowerCase()) return false;
+
+    if (source.type === 'file') {
+      if (files.some((f) => f.path.toLowerCase() === nextPath.toLowerCase() && f.path !== source.path)) {
+        onNotify(`A file named "${nextPath}" already exists.`);
+        return false;
+      }
+      const fileMappings = new Map<string, string>([[source.path, nextPath]]);
+      return applyTreePathBatchMove({
+        fileMappings,
+        folderMappings: [],
+        autoUpdateLinks,
+        notifyMessage: `Moved ${baseName} to ${targetDir ? `${targetDir}/` : 'root'}`,
+      });
+    }
+
+    const oldLow = source.path.toLowerCase();
+    const targetLow = targetDir.toLowerCase();
+    if (targetLow === oldLow || targetLow.startsWith(`${oldLow}/`)) {
+      onNotify('Cannot move a folder inside itself.');
+      return false;
+    }
+
+    const oldPrefix = `${source.path}/`;
+    const oldPrefixLow = oldPrefix.toLowerCase();
+    const outsideLow = new Set(
+      files
+        .filter((f) => !f.path.toLowerCase().startsWith(oldPrefixLow))
+        .map((f) => f.path.toLowerCase()),
+    );
+    const fileMappings = new Map<string, string>();
+    for (const f of files) {
+      if (f.path.toLowerCase().startsWith(oldPrefixLow)) {
+        const suffix = f.path.slice(oldPrefix.length);
+        const mapped = `${nextPath}/${suffix}`;
+        if (outsideLow.has(mapped.toLowerCase())) {
+          onNotify(`Cannot move folder: "${mapped}" already exists.`);
+          return false;
+        }
+        fileMappings.set(f.path, mapped);
+      }
+    }
+
+    return applyTreePathBatchMove({
+      fileMappings,
+      folderMappings: [{ oldPrefix: source.path, newPrefix: nextPath }],
+      autoUpdateLinks,
+      notifyMessage: `Moved ${baseName}/ to ${targetDir ? `${targetDir}/` : 'root'}`,
+    });
+  };
+
+  const handleTreeMapSwapNodes = (
+    source: { type: 'file' | 'dir'; path: string },
+    target: { type: 'file' | 'dir'; path: string },
+    autoUpdateLinks: boolean,
+  ): boolean => {
+    if (isCollabReadOnly) return false;
+    if (source.type !== target.type) return false;
+    if (source.path.toLowerCase() === target.path.toLowerCase()) return false;
+
+    const getParent = (p: string) => {
+      const idx = p.lastIndexOf('/');
+      return idx === -1 ? '' : p.slice(0, idx);
+    };
+
+    const nameA = source.path.split('/').pop() || source.path;
+    const nameB = target.path.split('/').pop() || target.path;
+    const parentA = getParent(source.path);
+    const parentB = getParent(target.path);
+
+    if (source.type === 'file') {
+      let nextA: string;
+      let nextB: string;
+      if (parentA.toLowerCase() === parentB.toLowerCase()) {
+        // Same folder: swap exact filenames/paths
+        nextA = target.path;
+        nextB = source.path;
+      } else {
+        // Different branches: interchange folders while keeping file names
+        nextA = parentB ? `${parentB}/${nameA}` : nameA;
+        nextB = parentA ? `${parentA}/${nameB}` : nameB;
+      }
+
+      const movingSetLow = new Set([source.path.toLowerCase(), target.path.toLowerCase()]);
+      const collisionA = files.some(
+        (f) => f.path.toLowerCase() === nextA.toLowerCase() && !movingSetLow.has(f.path.toLowerCase()),
+      );
+      const collisionB = files.some(
+        (f) => f.path.toLowerCase() === nextB.toLowerCase() && !movingSetLow.has(f.path.toLowerCase()),
+      );
+      if (collisionA || collisionB || nextA.toLowerCase() === nextB.toLowerCase()) {
+        onNotify('Cannot interchange: a file with that name already exists at the destination.');
+        return false;
+      }
+
+      const fileMappings = new Map<string, string>([
+        [source.path, nextA],
+        [target.path, nextB],
+      ]);
+      return applyTreePathBatchMove({
+        fileMappings,
+        folderMappings: [],
+        autoUpdateLinks,
+        notifyMessage:
+          parentA.toLowerCase() === parentB.toLowerCase()
+            ? `Swapped ${nameA} <-> ${nameB}`
+            : `Interchanged ${nameA} and ${nameB} between branches`,
+      });
+    }
+
+    // Folder <-> Folder swap
+    const lowA = source.path.toLowerCase();
+    const lowB = target.path.toLowerCase();
+    if (lowA.startsWith(`${lowB}/`) || lowB.startsWith(`${lowA}/`)) {
+      onNotify('Cannot interchange a parent folder with its descendant.');
+      return false;
+    }
+
+    let nextFolderA: string;
+    let nextFolderB: string;
+    if (parentA.toLowerCase() === parentB.toLowerCase()) {
+      nextFolderA = target.path;
+      nextFolderB = source.path;
+    } else {
+      nextFolderA = parentB ? `${parentB}/${nameA}` : nameA;
+      nextFolderB = parentA ? `${parentA}/${nameB}` : nameB;
+    }
+
+    if (nextFolderA.toLowerCase() === nextFolderB.toLowerCase()) {
+      onNotify('Cannot interchange: target folders resolve to the same path.');
+      return false;
+    }
+
+    const prefixALow = `${source.path}/`.toLowerCase();
+    const prefixBLow = `${target.path}/`.toLowerCase();
+    const outsideLow = new Set(
+      files
+        .filter(
+          (f) =>
+            !f.path.toLowerCase().startsWith(prefixALow) &&
+            !f.path.toLowerCase().startsWith(prefixBLow),
+        )
+        .map((f) => f.path.toLowerCase()),
+    );
+
+    const fileMappings = new Map<string, string>();
+    const targetsSeenLow = new Set<string>();
+
+    for (const f of files) {
+      const fLow = f.path.toLowerCase();
+      let mapped: string | null = null;
+      if (fLow.startsWith(prefixALow)) {
+        mapped = `${nextFolderA}/${f.path.slice(source.path.length + 1)}`;
+      } else if (fLow.startsWith(prefixBLow)) {
+        mapped = `${nextFolderB}/${f.path.slice(target.path.length + 1)}`;
+      }
+      if (mapped) {
+        const mappedLow = mapped.toLowerCase();
+        if (outsideLow.has(mappedLow) || targetsSeenLow.has(mappedLow)) {
+          onNotify(`Cannot interchange folders: "${mapped}" would collide with an existing file.`);
+          return false;
+        }
+        targetsSeenLow.add(mappedLow);
+        fileMappings.set(f.path, mapped);
+      }
+    }
+
+    return applyTreePathBatchMove({
+      fileMappings,
+      folderMappings: [
+        { oldPrefix: source.path, newPrefix: nextFolderA },
+        { oldPrefix: target.path, newPrefix: nextFolderB },
+      ],
+      autoUpdateLinks,
+      notifyMessage: `Interchanged folders ${nameA}/ <-> ${nameB}/`,
+    });
+  };
+
+  const handleTreeMapCreateFile = (rawPath: string): string | null => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to create files.');
+      return null;
+    }
+    const cleanPath = normalizeWorkspacePath(rawPath.trim());
+    if (!cleanPath) return null;
+    const existing = files.find((f) => f.path.toLowerCase() === cleanPath.toLowerCase());
+    if (existing) {
+      onNotify(`A file named "${existing.path}" already exists.`);
+      return existing.path;
+    }
+
+    const parts = cleanPath.split('/').slice(0, -1);
+    if (parts.length > 0) {
+      setCollapsedDirs((prev) => {
+        const next = { ...prev };
+        let accum = '';
+        for (const part of parts) {
+          accum = accum ? `${accum}/${part}` : part;
+          next[accum] = false;
+        }
+        return next;
+      });
+    }
+
+    const nextFile: WorkspaceFile = { path: cleanPath, content: '', isBinary: false };
+    lastLocalTypedAtRef.current[cleanPath] = Date.now();
+    setFiles((prev) => [...prev, nextFile]);
+    setOpenTabs((prev) => (prev.includes(cleanPath) ? prev : [...prev, cleanPath]));
+    setActiveFilePath(cleanPath);
+    setUnsavedPaths((prev) => Array.from(new Set([...prev, cleanPath])));
+    setSessionTouchedPaths((prev) => Array.from(new Set([...prev, cleanPath])));
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (activeCollabId && user) {
+      syncWorkspaceFileToCloud({
+        workspaceId: activeCollabId,
+        user,
+        file: nextFile,
+        existsInCloud: cloudFilePathsRef.current.has(cleanPath),
+      })
+        .then((ok) => {
+          if (ok) cloudFilePathsRef.current.add(cleanPath);
+        })
+        .catch(() => {});
+    }
+    onNotify(`Created ${cleanPath}`);
+    return cleanPath;
+  };
+
+  const handleTreeMapCreateFolder = (rawFolderPath: string): string | null => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to create folders.');
+      return null;
+    }
+    const cleanFolder = normalizeWorkspacePath(rawFolderPath.trim());
+    if (!cleanFolder) return null;
+
+    const alreadyExists = customFolders.some(
+      (f) => f.toLowerCase() === cleanFolder.toLowerCase(),
+    );
+    const nextFolders = alreadyExists ? customFolders : [...customFolders, cleanFolder];
+    if (!alreadyExists) {
+      setCustomFolders(nextFolders);
+    }
+
+    const parts = cleanFolder.split('/').filter(Boolean);
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      let accum = '';
+      for (const part of parts) {
+        accum = accum ? `${accum}/${part}` : part;
+        next[accum] = false;
+      }
+      return next;
+    });
+
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (!alreadyExists && activeCollabId && user) {
+      syncWorkspaceMetadataToCloud({
+        workspaceId: activeCollabId,
+        user,
+        isOwner: isCollabOwner,
+        folders: nextFolders,
+      }).catch(() => {});
+    }
+    onNotify(`Created folder ${cleanFolder}/`);
+    return cleanFolder;
+  };
+
   const handleToggleAllFolders = () => {
     if (allTreeDirPaths.length === 0) return;
     const shouldExpand = areAllDirsCollapsed;
@@ -4392,7 +5290,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       const cleanTitle = res.repoName.replace(/[-_]+/g, ' ');
       const importedFiles: WorkspaceFile[] =
         res.files && res.files.length > 0
-          ? res.files.map((f) => ({ path: f.path, content: f.content, isBinary: false }))
+          ? res.files.map((f) => ({
+              path: f.path,
+              content: f.isBinary ? '' : f.content,
+              isBinary: Boolean(f.isBinary),
+              ...(f.mimeType ? { mimeType: f.mimeType } : {}),
+              ...(f.dataUrl ? { dataUrl: f.dataUrl } : {}),
+            }))
           : [
               { path: 'index.html', content: res.htmlCode },
               ...(res.cssCode.trim() ? [{ path: 'styles.css', content: res.cssCode }] : []),
@@ -4756,8 +5660,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <form
               key={`rename-dir-${node.path}`}
               onSubmit={handleConfirmRenameFolder}
-              style={{ paddingLeft: `${8 + depth * 14}px` }}
-              className="pr-1 py-0.5 flex items-center gap-1"
+              className="pl-1.5 pr-1 py-0.5 flex items-center gap-1"
             >
               <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
               <input
@@ -4816,11 +5719,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             >
               <button
                 type="button"
+                title={node.path}
                 onClick={() =>
                   setCollapsedDirs((prev) => ({ ...prev, [node.path]: !prev[node.path] }))
                 }
-                style={{ paddingLeft: `${8 + depth * 14}px` }}
-                className="flex-1 min-w-0 py-1 text-left text-xs flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                className="flex-1 min-w-0 pl-1.5 py-1 text-left text-xs flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 cursor-pointer"
               >
                 {isCollapsed ? (
                   <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -4839,7 +5742,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </span>
                 )}
               </button>
-              <div className="flex items-center gap-0.5 shrink-0">
+              <div className="flex sm:hidden sm:group-hover/dir:flex sm:group-focus-within/dir:flex items-center gap-0.5 shrink-0">
                 {!isCollabReadOnly && (
                   <>
                     <button
@@ -4853,7 +5756,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }}
                       title={`New file inside ${node.path}`}
                       aria-label={`New file inside ${node.name}`}
-                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                      className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                     >
                       <FilePlus className="w-3 h-3" />
                     </button>
@@ -4868,7 +5771,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }}
                       title={`New subfolder inside ${node.path}`}
                       aria-label={`New subfolder inside ${node.name}`}
-                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                      className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                     >
                       <FolderPlus className="w-3 h-3" />
                     </button>
@@ -4882,7 +5785,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       }}
                       title={`Add files into ${node.path}`}
                       aria-label={`Add files into ${node.name}`}
-                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                      className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                     >
                       <Upload className="w-3 h-3" />
                     </button>
@@ -4891,7 +5794,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       onClick={(e) => handleStartRenameFolder(node.path, e)}
                       title={`Rename folder ${node.name}`}
                       aria-label={`Rename folder ${node.name}`}
-                      className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                      className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -4910,7 +5813,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   }}
                   title={`Export folder ${node.name} as .zip`}
                   aria-label={`Export folder ${node.name} as zip`}
-                  className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-blue-700 dark:hover:text-blue-400 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                  className="p-0.5 rounded text-zinc-400 hover:text-blue-700 dark:hover:text-blue-400 hover:bg-zinc-300/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                 >
                   <FolderArchive className="w-3 h-3" />
                 </button>
@@ -4920,7 +5823,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     onClick={(e) => handleDeleteFolder(node.path, e)}
                     title={`Delete folder ${node.name}`}
                     aria-label={`Delete folder ${node.name}`}
-                    className="opacity-100 sm:opacity-0 sm:group-hover/dir:opacity-100 p-0.5 rounded text-zinc-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-950/60 cursor-pointer shrink-0"
+                    className="p-0.5 rounded text-zinc-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-950/60 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -4929,8 +5832,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </div>
             {!isCollapsed && (
               <div
-                style={{ marginLeft: `${14 + depth * 14}px` }}
-                className="border-l border-zinc-200/70 dark:border-zinc-800/70"
+                style={{ marginLeft: `${depth < 5 ? 10 : 4}px` }}
+                className="border-l border-zinc-200/70 dark:border-zinc-800/70 pl-0.5"
               >
                 {renderTreeNodes(node.children, depth + 1)}
               </div>
@@ -4941,7 +5844,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
       const isActive = activeFilePath === node.path && viewMode !== 'preview';
       const isUnsaved = unsavedPaths.includes(node.path);
-      const extBadge = getFileExtensionBadge(node.name);
       const isImageThumbnail = Boolean(
         node.file?.isBinary &&
           node.file.dataUrl &&
@@ -4953,8 +5855,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <form
             key={`rename-${node.path}`}
             onSubmit={handleConfirmRename}
-            style={{ paddingLeft: `${depth > 0 ? 12 : 18}px` }}
-            className="pr-1 py-0.5 flex items-center gap-1"
+            className={`${depth > 0 ? 'pl-2.5' : 'pl-2'} pr-1 py-0.5 flex items-center gap-1`}
           >
             <input
               type="text"
@@ -4975,7 +5876,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       return (
         <div
           key={`file-${node.path}`}
-          style={{ paddingLeft: `${depth > 0 ? 12 : 20}px` }}
           title={node.path}
           draggable={!isCollabReadOnly}
           onDragStart={(e) => {
@@ -5003,7 +5903,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               handleOpenFile(node.path);
             }
           }}
-          className={`group w-full pr-1.5 py-1.5 text-left text-xs font-mono rounded-md flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
+          className={`group w-full ${depth > 0 ? 'pl-2.5' : 'pl-2'} pr-1.5 py-1.5 text-left text-xs font-mono rounded-md flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
             isActive
               ? 'bg-zinc-200/75 dark:bg-zinc-800/90 text-zinc-950 dark:text-zinc-50 font-medium'
               : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/40 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -5074,47 +5974,44 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 </span>
               );
             })()}
-            <button
-              type="button"
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (!node.file) return;
-                await downloadSingleFileAsZip(node.file);
-                onNotify(`Exported ${node.name}.zip`);
-              }}
-              aria-label={`Export ${node.name} as zip`}
-              title="Export file as .zip"
-              className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-blue-700 dark:hover:text-blue-400 transition-opacity cursor-pointer"
-            >
-              <FolderArchive className="w-3 h-3" />
-            </button>
-            {!isCollabReadOnly && (
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => handleStartRename(node.path, e)}
-                  aria-label={`Rename ${node.name}`}
-                  title="Rename file"
-                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-opacity cursor-pointer"
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => handleDeleteFile(node.path, e)}
-                  aria-label={`Delete ${node.name}`}
-                  title="Delete file"
-                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-950/60 text-zinc-500 hover:text-red-600 transition-opacity cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </>
-            )}
-            {extBadge && (
-              <span className="group-hover:hidden text-[10px] font-sans font-normal text-zinc-400 dark:text-zinc-500">
-                {extBadge}
-              </span>
-            )}
+            <span className="flex sm:hidden sm:group-hover:flex sm:group-focus-within:flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (!node.file) return;
+                  await downloadSingleFileAsZip(node.file);
+                  onNotify(`Exported ${node.name}.zip`);
+                }}
+                aria-label={`Export ${node.name} as zip`}
+                title="Export file as .zip"
+                className="p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-blue-700 dark:hover:text-blue-400 transition-colors cursor-pointer"
+              >
+                <FolderArchive className="w-3 h-3" />
+              </button>
+              {!isCollabReadOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => handleStartRename(node.path, e)}
+                    aria-label={`Rename ${node.name}`}
+                    title="Rename file"
+                    className="p-0.5 rounded hover:bg-zinc-300/70 dark:hover:bg-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteFile(node.path, e)}
+                    aria-label={`Delete ${node.name}`}
+                    title="Delete file"
+                    className="p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-950/60 text-zinc-500 hover:text-red-600 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+            </span>
           </span>
         </div>
       );
@@ -5305,7 +6202,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           </button>
 
           {/* Unified Project Title & Actions Menu */}
-          <div ref={projectMenuRef} className="relative flex items-center gap-1.5 shrink-0">
+          <div ref={projectMenuRef} className="relative flex items-center gap-1.5 min-w-0 shrink">
             {renamingProjectTitle ? (
               <input
                 type="text"
@@ -5350,7 +6247,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 style={{
                   width: `${Math.max(10, Math.min(24, (projectRenameDraft || 'Untitled Site').length + 2))}ch`,
                 }}
-                className="px-2.5 h-8 min-w-[116px] max-w-[180px] xl:max-w-[240px] text-sm font-semibold tracking-tight bg-zinc-100 dark:bg-white/[0.07] border border-zinc-300 dark:border-white/25 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none"
+                className="px-2.5 h-8 min-w-[80px] max-w-[180px] xl:max-w-[220px] shrink text-sm font-semibold tracking-tight bg-zinc-100 dark:bg-white/[0.07] border border-zinc-300 dark:border-white/25 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none"
               />
             ) : (
               <button
@@ -5367,7 +6264,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 }}
                 title="Project menu (double-click to rename)"
                 aria-label="Project options"
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer whitespace-nowrap select-none"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-white/[0.06] transition-colors min-w-0 shrink cursor-pointer whitespace-nowrap select-none"
               >
                 <span className="max-w-[140px] lg:max-w-[180px] xl:max-w-[220px] truncate">
                   {siteTitle || 'Untitled Site'}
@@ -5384,7 +6281,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   setCollabModalOpen(true);
                 }}
                 title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded cursor-pointer shrink-0 whitespace-nowrap"
+                className="hidden sm:inline-flex items-center gap-1.5 h-6 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
@@ -5771,6 +6668,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
           <button
             type="button"
+            onClick={() => setAuditModalOpen(true)}
+            title="Test all website files for bugs, syntax errors, and security risks with Gemini AI"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
+            <span className="hidden xl:inline">Audit</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTodoPanelOpen(true)}
             title={activeCollabId ? 'Shared Room To-Do List' : 'Open To-Do List'}
             className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
@@ -6093,6 +7000,59 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setExportMenuOpen(false);
+                    if (!hasFiles) {
+                      onNotify('Upload files or create code before exporting.');
+                      return;
+                    }
+                    await downloadAndroidCapacitorZip({
+                      title: workspaceProject.title,
+                      slug: workspaceProject.slug,
+                      files,
+                    });
+                    onNotify(
+                      `Downloaded ${workspaceProject.slug}-android-capacitor.zip (includes APK GitHub Action)`,
+                    );
+                  }}
+                  className="w-full px-2.5 py-2 text-left text-xs text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg flex items-start gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium">Android Capacitor + APK CI (.zip)</div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Android project + GitHub APK workflow
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setExportMenuOpen(false);
+                    if (!hasFiles) {
+                      onNotify('Upload files or create code before exporting.');
+                      return;
+                    }
+                    await downloadPwaBundleZip({
+                      title: workspaceProject.title,
+                      slug: workspaceProject.slug,
+                      files,
+                    });
+                    onNotify(`Downloaded ${workspaceProject.slug}-pwa-mobile.zip`);
+                  }}
+                  className="w-full px-2.5 py-2 text-left text-xs text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg flex items-start gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5 text-cyan-500 mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium">Mobile PWA Bundle (.zip)</div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Offline Service Worker + Web Manifest
+                    </div>
+                  </div>
+                </button>
+
                 <div className="my-1.5 border-t border-zinc-200 dark:border-white/[0.08]" />
                 <button
                   type="button"
@@ -6274,7 +7234,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         {/* Left Explorer Sidebar */}
         {sidebarOpen && (
         <aside
-          className={`w-full lg:w-[256px] shrink-0 border-b lg:border-b-0 lg:border-r flex flex-col min-h-0 ${
+          style={{ '--sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
+          className={`relative w-full lg:w-[var(--sidebar-w)] shrink-0 border-b lg:border-b-0 lg:border-r flex flex-col min-h-0 ${
             isBlackSurface
               ? 'bg-[#FAFAFA] dark:bg-[#050506] border-zinc-200/80 dark:border-white/[0.08]'
               : 'bg-[#FAFAFA] dark:bg-[#09090B] border-zinc-200/80 dark:border-zinc-800/80'
@@ -6299,14 +7260,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 e.stopPropagation();
                 handleDropIntoDirectory('');
               }}
-              className={`h-10 px-3.5 border-b border-zinc-200/70 dark:border-zinc-800/70 flex items-center justify-between shrink-0 transition-colors ${
+              className={`h-10 px-3 border-b flex items-center justify-between gap-2 shrink-0 transition-colors ${
                 dropTargetDir === '__root__'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-inset ring-blue-500'
-                  : ''
+                  ? 'bg-zinc-100 dark:bg-white/[0.08] border-zinc-300 dark:border-white/[0.2] ring-1 ring-inset ring-zinc-400/50 dark:ring-white/25'
+                  : isBlackSurface
+                    ? 'border-zinc-200/70 dark:border-white/[0.08]'
+                    : 'border-zinc-200/70 dark:border-zinc-800/70'
               }`}
             >
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
                   Files
                 </span>
                 {hasFiles && (
@@ -6315,7 +7278,45 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center gap-0.5 shrink-0">
+                {!isCollabReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFolder(false);
+                        setCreatingFile((v) => !v);
+                        setNewFilename('');
+                      }}
+                      title="New file (Ctrl/Cmd + N)"
+                      aria-label="New file"
+                      className={`w-6 h-6 inline-flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                        creatingFile
+                          ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <FilePlus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatingFile(false);
+                        setCreatingFolder((v) => !v);
+                        setNewFolderName('');
+                      }}
+                      title="New folder"
+                      aria-label="New folder"
+                      className={`w-6 h-6 inline-flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                        creatingFolder
+                          ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
                 {hasFiles && (
                   <button
                     type="button"
@@ -6331,107 +7332,102 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     }}
                     title="Filter files"
                     aria-label="Filter files"
-                    className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                    className={`w-6 h-6 inline-flex items-center justify-center rounded-md cursor-pointer transition-colors ${
                       explorerFilterOpen || explorerFilter.length > 0
-                        ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
-                        : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                        ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
                     }`}
                   >
                     <Search className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {allTreeDirPaths.length > 0 && (
+                {hasTreeEntries && (
                   <button
                     type="button"
-                    onClick={handleToggleAllFolders}
-                    title={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
-                    aria-label={areAllDirsCollapsed ? 'Expand all folders' : 'Collapse all folders'}
-                    className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
+                    onClick={() => setTreeMapOpen(true)}
+                    title="Tree map view"
+                    aria-label="Open tree map"
+                    className={`w-6 h-6 inline-flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                      treeMapOpen
+                        ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
+                    }`}
                   >
-                    {areAllDirsCollapsed ? (
-                      <ChevronsUpDown className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronsDownUp className="w-3.5 h-3.5" />
-                    )}
+                    <Network className="w-3.5 h-3.5" />
                   </button>
                 )}
                 {!isCollabReadOnly && (
-                  <>
+                  <div ref={explorerActionsMenuRef} className="relative">
                     <button
                       type="button"
-                      onClick={() => {
-                        setCreatingFolder(false);
-                        setCreatingFile((v) => !v);
-                        setNewFilename('');
-                      }}
-                      title="New file (Ctrl/Cmd + N)"
-                      aria-label="New file"
-                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                        creatingFile
+                      onClick={() => setExplorerActionsMenuOpen((v) => !v)}
+                      title="More file actions"
+                      aria-label="More file actions"
+                      aria-expanded={explorerActionsMenuOpen}
+                      className={`w-6 h-6 inline-flex items-center justify-center rounded-md cursor-pointer transition-colors ${
+                        explorerActionsMenuOpen
                           ? 'text-zinc-950 dark:text-white bg-zinc-200/80 dark:bg-white/[0.12]'
-                          : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
                       }`}
                     >
-                      <FilePlus className="w-3.5 h-3.5" />
+                      <MoreHorizontal className="w-3.5 h-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCreatingFile(false);
-                        setCreatingFolder((v) => !v);
-                        setNewFolderName('');
-                      }}
-                      title="New folder"
-                      aria-label="New folder"
-                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                        creatingFolder
-                          ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60'
-                          : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      <FolderPlus className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBulkStructureBaseDir('');
-                        setBulkStructureOpen(true);
-                      }}
-                      title="Bulk create folders & files from tree"
-                      aria-label="Bulk create folders and files"
-                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
-                    >
-                      <FolderTree className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAddFilesTargetDir('');
-                        addFilesInputRef.current?.click();
-                      }}
-                      title="Upload files"
-                      aria-label="Upload files"
-                      className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                    </button>
-                    {hasTreeEntries && (
-                      <button
-                        type="button"
-                        onClick={handleResetWorkspace}
-                        title="Clear workspace"
-                        aria-label="Clear workspace"
-                        className="text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 p-1.5 rounded-md cursor-pointer transition-colors"
+                    {explorerActionsMenuOpen && (
+                      <div
+                        role="menu"
+                        className={`absolute right-0 top-full mt-1.5 w-48 rounded-xl border p-1 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.45)] z-50 animate-ui-pop ${
+                          isBlackSurface
+                            ? 'bg-white dark:bg-[#0D0D10] border-zinc-200 dark:border-white/[0.12]'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
+                        }`}
                       >
-                        <RotateCcw className="w-3 h-3" />
-                      </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExplorerActionsMenuOpen(false);
+                            setAddFilesTargetDir('');
+                            addFilesInputRef.current?.click();
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>Upload Files...</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExplorerActionsMenuOpen(false);
+                            folderInputRef.current?.click();
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <FolderUp className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>Upload Folder...</span>
+                        </button>
+                        <div className="my-1 border-t border-zinc-200/70 dark:border-white/[0.08]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExplorerActionsMenuOpen(false);
+                            setBulkStructureBaseDir('');
+                            setBulkStructureOpen(true);
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <FolderTree className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>Paste Structure...</span>
+                        </button>
+                      </div>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 flex flex-col px-3 pt-2.5 pb-2">
+            <div className="flex-1 min-h-0 flex flex-col px-2 pt-2.5 pb-2">
             {creatingFile && (
               <form onSubmit={handleCreateNewFile} className="pb-2.5 flex items-center gap-1.5 shrink-0 animate-ui-pop">
                 <input
@@ -6616,62 +7612,89 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </div>
           </div>
 
-          {/* Balanced Sidebar Footer */}
+          {/* Collapsible Sidebar Footer */}
           <div
-            className={`px-3 py-3 border-t space-y-2 shrink-0 ${
+            className={`border-t shrink-0 ${
               isBlackSurface
                 ? 'border-zinc-200/80 dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#050506]'
                 : 'border-zinc-200/80 dark:border-zinc-800/80 bg-[#FAFAFA] dark:bg-[#09090B]'
             }`}
           >
-            {hasTreeEntries && !isCollabReadOnly && (
-              <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={toggleSidebarActions}
+              aria-expanded={sidebarActionsOpen}
+              title={sidebarActionsOpen ? 'Hide quick actions' : 'Show quick actions'}
+              className="w-full h-8 px-3 flex items-center justify-between text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/40 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+            >
+              <span>Quick Actions</span>
+              <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 dark:text-zinc-500">
+                <span>{sidebarActionsOpen ? 'Hide' : 'Show'}</span>
+                {sidebarActionsOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
+              </span>
+            </button>
+
+            {sidebarActionsOpen && (
+              <div className="px-2.5 pb-2.5 pt-1 space-y-1.5">
+                {hasTreeEntries && !isCollabReadOnly && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddFilesTargetDir('');
+                        addFilesInputRef.current?.click();
+                      }}
+                      className="flex items-center justify-center gap-1 h-7.5 px-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
+                      title="Add files into the open project"
+                    >
+                      <FilePlus className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Add Files</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddFilesTargetDir('');
+                        addFolderInputRef.current?.click();
+                      }}
+                      className="flex items-center justify-center gap-1 h-7.5 px-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
+                      title="Add a folder into the open project"
+                    >
+                      <FolderPlus className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Add Folder</span>
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setAddFilesTargetDir('');
-                    addFilesInputRef.current?.click();
-                  }}
-                  className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
-                  title="Add files into the open project"
+                  onClick={() => openNewProjectModal('fresh')}
+                  className="w-full flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap shadow-2xs active:scale-[0.985]"
+                  title="Create a fresh project or upload a folder, files, or .zip archive"
                 >
-                  <FilePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>Add Files</span>
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>New Project</span>
                 </button>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setAddFilesTargetDir('');
-                    addFolderInputRef.current?.click();
-                  }}
-                  className="flex items-center justify-center gap-1.5 h-8 px-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.98]"
-                  title="Add a folder into the open project"
+                  onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
+                  className="w-full flex items-center justify-center gap-1.5 h-7.5 px-2.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.985]"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>Add Folder</span>
+                  <GitHubLogo className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
+                  <span>Import from GitHub</span>
                 </button>
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={() => openNewProjectModal('fresh')}
-              className="w-full flex items-center justify-center gap-1.5 h-8.5 px-3 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap shadow-2xs active:scale-[0.985]"
-              title="Create a fresh project or upload a folder, files, or .zip archive"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>New Project</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => guardUnsavedAction({ kind: 'open_import_github' })}
-              className="w-full flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.985]"
-            >
-              <GitHubLogo className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
-              <span>Import from GitHub</span>
-            </button>
           </div>
+          <div
+            onPointerDown={handleStartSidebarResize}
+            title="Drag to resize file explorer"
+            className="hidden lg:block absolute top-0 bottom-0 -right-0.5 w-1.5 cursor-col-resize hover:bg-blue-500/35 active:bg-blue-500/50 transition-colors z-10"
+          />
         </aside>
         )}
 
@@ -6994,20 +8017,46 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       mime.startsWith('video/') || ASSET_VIDEO_EXT_REGEX.test(activeFile.path);
                     const isAudioAsset =
                       mime.startsWith('audio/') || ASSET_AUDIO_EXT_REGEX.test(activeFile.path);
+                    const is3DAsset =
+                      mime.startsWith('model/') || ASSET_3D_EXT_REGEX.test(activeFile.path);
                     const isImageAsset =
                       !isVideoAsset &&
                       !isAudioAsset &&
+                      !is3DAsset &&
                       (mime.startsWith('image/') || ASSET_IMAGE_EXT_REGEX.test(activeFile.path));
                     const altLabel =
                       activeFile.path.split('/').pop()?.replace(/\.[^.]+$/, '') || 'asset';
+                    const binaryByteSize = (() => {
+                      if (!activeFile.dataUrl) return 0;
+                      const comma = activeFile.dataUrl.indexOf(',');
+                      if (comma === -1) return 0;
+                      const b64 = activeFile.dataUrl.slice(comma + 1);
+                      const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+                      return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+                    })();
+                    const formattedSize =
+                      binaryByteSize >= 1_048_576
+                        ? `${(binaryByteSize / 1_048_576).toFixed(2)} MB`
+                        : binaryByteSize >= 1024
+                          ? `${(binaryByteSize / 1024).toFixed(1)} KB`
+                          : binaryByteSize > 0
+                            ? `${binaryByteSize} B`
+                            : 'Payload missing';
+
+                    const isWeb3DInspectable =
+                      is3DAsset && /\.(glb|gltf|obj|stl)$/i.test(activeFile.path);
 
                     return (
                       <div
-                        className={`flex-1 flex items-center justify-center p-6 ${
+                        className={`flex-1 flex items-center justify-center p-6 overflow-y-auto ${
                           isBlackSurface ? 'bg-zinc-50 dark:bg-black' : 'bg-zinc-50 dark:bg-zinc-950'
                         }`}
                       >
-                        <div className="max-w-md w-full bg-white dark:bg-[#08080a] border border-zinc-200 dark:border-white/[0.1] rounded-xl p-6 text-center space-y-4">
+                        <div
+                          className={`${
+                            isWeb3DInspectable ? 'max-w-3xl' : 'max-w-md'
+                          } w-full bg-white dark:bg-[#08080a] border border-zinc-200 dark:border-white/[0.1] rounded-xl p-5 sm:p-6 text-center space-y-4`}
+                        >
                           {activeFile.dataUrl && isImageAsset ? (
                             <div className="p-4 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[linear-gradient(45deg,#f4f4f5_25%,transparent_25%,transparent_75%,#f4f4f5_75%,#f4f4f5),linear-gradient(45deg,#f4f4f5_25%,transparent_25%,transparent_75%,#f4f4f5_75%,#f4f4f5)] dark:bg-[linear-gradient(45deg,#18181b_25%,transparent_25%,transparent_75%,#18181b_75%,#18181b),linear-gradient(45deg,#18181b_25%,transparent_25%,transparent_75%,#18181b_75%,#18181b)] bg-[length:16px_16px] bg-[position:0_0,8px_8px]">
                               <img
@@ -7026,16 +8075,32 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                             <div className="p-4 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-black">
                               <audio src={activeFile.dataUrl} controls className="w-full" />
                             </div>
+                          ) : isWeb3DInspectable ? (
+                            <GlbViewportCard file={activeFile} />
+                          ) : is3DAsset ? (
+                            <div className="p-5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-black/60 flex flex-col items-center gap-2">
+                              <div className="w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-500">
+                                <Box className="w-5 h-5" />
+                              </div>
+                              <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                3D Model Binary Asset
+                              </div>
+                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {activeFile.dataUrl
+                                  ? 'Binary payload loaded and served automatically by Local HTTP Server & Preview.'
+                                  : 'Binary bytes missing. Re-upload this file to serve it.'}
+                              </div>
+                            </div>
                           ) : null}
                           <div className="space-y-1">
                             <div className="text-xs font-mono font-medium text-zinc-900 dark:text-zinc-100 break-all">
                               {activeFile.path}
                             </div>
                             <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                              Binary asset ({activeFile.mimeType || 'asset'}) · Automatically bundled on export
+                              {activeFile.mimeType || 'application/octet-stream'} · {formattedSize} · Saved in IndexedDB & bundled on export
                             </div>
                           </div>
-                          <div className="flex items-center justify-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                             <button
                               type="button"
                               onClick={async () => {
@@ -7047,6 +8112,30 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                               <Copy className="w-3.5 h-3.5" />
                               <span>Copy Path</span>
                             </button>
+                            {activeFile.dataUrl && (
+                              <a
+                                href={activeFile.dataUrl}
+                                download={activeFile.path.split('/').pop() || 'asset'}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-md transition-colors cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download</span>
+                              </a>
+                            )}
+                            {activeFile.dataUrl && is3DAsset && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const snippet = `new GLTFLoader().load('./${activeFile.path}', (gltf) => {\n  scene.add(gltf.scene);\n});`;
+                                  await navigator.clipboard.writeText(snippet);
+                                  onNotify('Copied GLTFLoader snippet');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-md transition-colors cursor-pointer"
+                              >
+                                <Code2 className="w-3.5 h-3.5" />
+                                <span>Copy GLTFLoader</span>
+                              </button>
+                            )}
                             {activeFile.dataUrl && (isImageAsset || isVideoAsset || isAudioAsset) && (
                               <button
                                 type="button"
@@ -7212,6 +8301,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   isBlackSurface={isBlackSurface}
                   isRunning={isRunningNodeFile}
                   activeRunSessionId={activeRunSessionId}
+                  cwd={terminalCwd}
+                  commandHistory={terminalHistory}
+                  autocompletePaths={terminalAutocompletePaths}
+                  quickCommands={terminalQuickCommands}
+                  onRunCommand={(cmd) => void handleRunTerminalCommand(cmd)}
                   showStdinInput={showStdinInput}
                   onToggleStdinInput={() => setShowStdinInput((v) => !v)}
                   runStdin={runStdin}
@@ -7268,60 +8362,86 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <div className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[320px]">
-                  <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
-                  <span className="truncate">
-                    {Object.values(deployments)[0]?.liveUrl ||
-                      `preview.local/${workspaceProject.slug}${
-                        activePreviewPath && activePreviewPath.toLowerCase() !== 'index.html'
-                          ? `/${activePreviewPath}`
-                          : ''
-                      }`}
-                  </span>
-                </div>
-                {htmlPages.length > 1 && (
-                  <select
-                    value={activePreviewPath || ''}
-                    onChange={(e) => {
-                      const nextPath = e.target.value;
-                      if (nextPath && nextPath !== activePreviewPath) {
-                        setPreviewHistory((prev) =>
-                          activePreviewPath ? [...prev, activePreviewPath] : prev,
-                        );
-                        setPreviewEntryPath(nextPath);
-                        setPreviewHash('');
-                      }
-                    }}
-                    aria-label="Switch preview page"
-                    className="h-7 px-2 text-[11px] font-mono bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-800 rounded-lg cursor-pointer max-w-[160px] truncate"
+                {htmlPages.length > 1 && !Object.values(deployments)[0]?.liveUrl ? (
+                  <div
+                    className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border text-[11px] font-mono ${
+                      isBlackSurface
+                        ? 'bg-white dark:bg-[#0D0D10] border-zinc-200 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-300'
+                        : 'bg-white dark:bg-zinc-900 border-zinc-200/80 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    }`}
                   >
-                    {htmlPages.map((page) => (
-                      <option key={page.path} value={page.path}>
-                        /{page.path}
-                      </option>
-                    ))}
-                  </select>
+                    <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
+                    <select
+                      value={activePreviewPath || ''}
+                      onChange={(e) => {
+                        const nextPath = e.target.value;
+                        if (nextPath && nextPath !== activePreviewPath) {
+                          setPreviewHistory((prev) =>
+                            activePreviewPath ? [...prev, activePreviewPath] : prev,
+                          );
+                          setPreviewEntryPath(nextPath);
+                          setPreviewHash('');
+                        }
+                      }}
+                      aria-label="Switch preview page"
+                      className="bg-transparent text-[11px] font-mono text-zinc-700 dark:text-zinc-200 outline-none cursor-pointer max-w-[240px] truncate pr-1"
+                    >
+                      {htmlPages.map((page) => (
+                        <option
+                          key={page.path}
+                          value={page.path}
+                          className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                        >
+                          /{page.path}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div
+                    title={
+                      Object.values(deployments)[0]?.liveUrl ||
+                      `/${activePreviewPath || 'index.html'}`
+                    }
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-mono max-w-[280px] ${
+                      isBlackSurface
+                        ? 'bg-white dark:bg-[#0D0D10] border-zinc-200 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-300'
+                        : 'bg-white dark:bg-zinc-900 border-zinc-200/80 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
+                    <span className="truncate">
+                      {Object.values(deployments)[0]?.liveUrl ||
+                        `/${activePreviewPath || 'index.html'}`}
+                    </span>
+                  </div>
                 )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
                 {isBundlingPreview && (
-                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 animate-pulse">
+                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400">
                     Bundling...
                   </span>
                 )}
-                <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 hidden sm:inline">
-                  {viewport === 'desktop' ? '100%' : viewport === 'tablet' ? '768px' : '375px'}
-                </span>
-                <div className="flex items-center h-7 p-0.5 bg-zinc-100/90 dark:bg-zinc-900 border border-zinc-200/70 dark:border-zinc-800 rounded-lg">
+                <div
+                  className={`inline-flex items-center h-7 p-0.5 rounded-lg border shrink-0 ${
+                    isBlackSurface
+                      ? 'bg-zinc-100/90 dark:bg-white/[0.04] border-zinc-200 dark:border-white/[0.1]'
+                      : 'bg-zinc-100/90 dark:bg-zinc-900 border-zinc-200/70 dark:border-zinc-800'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => setViewport('desktop')}
+                    title="Desktop (100%)"
                     aria-label="Desktop preview"
-                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
+                    className={`h-full px-1.5 rounded-md cursor-pointer transition-colors inline-flex items-center justify-center ${
                       viewport === 'desktop'
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        ? isBlackSurface
+                          ? 'bg-white dark:bg-white/[0.12] text-zinc-950 dark:text-white shadow-2xs'
+                          : 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                     }`}
                   >
                     <Monitor className="w-3.5 h-3.5" />
@@ -7329,11 +8449,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewport('tablet')}
+                    title="Tablet (768px)"
                     aria-label="Tablet preview"
-                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
+                    className={`h-full px-1.5 rounded-md cursor-pointer transition-colors inline-flex items-center justify-center ${
                       viewport === 'tablet'
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        ? isBlackSurface
+                          ? 'bg-white dark:bg-white/[0.12] text-zinc-950 dark:text-white shadow-2xs'
+                          : 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                     }`}
                   >
                     <Tablet className="w-3.5 h-3.5" />
@@ -7341,15 +8464,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewport('mobile')}
+                    title="Mobile (375px)"
                     aria-label="Mobile preview"
-                    className={`p-1 rounded-md cursor-pointer transition-all duration-150 ${
+                    className={`h-full px-1.5 rounded-md cursor-pointer transition-colors inline-flex items-center justify-center ${
                       viewport === 'mobile'
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        ? isBlackSurface
+                          ? 'bg-white dark:bg-white/[0.12] text-zinc-950 dark:text-white shadow-2xs'
+                          : 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-2xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
                   </button>
+                  <span
+                    className={`hidden sm:inline-flex items-center h-4 ml-1 pl-2 pr-1.5 border-l text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                      isBlackSurface
+                        ? 'border-zinc-200 dark:border-white/[0.1] text-zinc-500 dark:text-zinc-400'
+                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {viewport === 'desktop' ? '100%' : viewport === 'tablet' ? '768px' : '375px'}
+                  </span>
                 </div>
 
                 {hasFiles && (
@@ -7369,35 +8504,49 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 )}
 
                 {hasFiles && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleLocalServer()}
-                    aria-pressed={localServerEnabled}
-                    title="Serve workspace files over HTTP via the local Node.js server"
-                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                  <div
+                    className={`inline-flex items-center h-7 rounded-lg border transition-colors shrink-0 overflow-hidden ${
                       localServerEnabled
-                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-900/70'
-                        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100'
+                        ? 'bg-zinc-100/90 dark:bg-zinc-900 border-zinc-300/80 dark:border-white/[0.14]'
+                        : 'border-transparent hover:bg-zinc-200/60 dark:hover:bg-zinc-800/80'
                     }`}
                   >
-                    <Server className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">
-                      {!localServerUrl && isServingLocal ? 'Starting...' : 'Local Server'}
-                    </span>
-                  </button>
-                )}
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleLocalServer()}
+                      aria-pressed={localServerEnabled}
+                      title="Serve workspace files over HTTP via the local Node.js server"
+                      className={`inline-flex items-center gap-1.5 h-full px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        localServerEnabled
+                          ? 'text-zinc-900 dark:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.06]'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                      }`}
+                    >
+                      <Server
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          localServerEnabled
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      />
+                      <span className="hidden md:inline">
+                        {!localServerUrl && isServingLocal ? 'Starting...' : 'Local Server'}
+                      </span>
+                    </button>
 
-                {hasFiles && localServerEnabled && localServerUrl && (
-                  <a
-                    href={localServerUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Open local Node.js server URL in a new tab"
-                    aria-label="Open local server preview in new tab"
-                    className="inline-flex items-center justify-center w-7 h-7 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                    {localServerEnabled && localServerUrl && (
+                      <a
+                        href={localServerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open local Node.js server URL in a new tab"
+                        aria-label="Open local server preview in new tab"
+                        className="inline-flex items-center justify-center w-7 h-full border-l border-zinc-200/80 dark:border-white/[0.1] text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
                 )}
 
                 {hasFiles && (
@@ -7584,6 +8733,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 isBlackSurface={isBlackSurface}
                 isRunning={isRunningNodeFile}
                 activeRunSessionId={activeRunSessionId}
+                cwd={terminalCwd}
+                commandHistory={terminalHistory}
+                autocompletePaths={terminalAutocompletePaths}
+                quickCommands={terminalQuickCommands}
+                onRunCommand={(cmd) => void handleRunTerminalCommand(cmd)}
                 showStdinInput={showStdinInput}
                 onToggleStdinInput={() => setShowStdinInput((v) => !v)}
                 runStdin={runStdin}
@@ -7613,6 +8767,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             isBlackSurface={isBlackSurface}
             isRunning={isRunningNodeFile}
             activeRunSessionId={activeRunSessionId}
+            cwd={terminalCwd}
+            commandHistory={terminalHistory}
+            autocompletePaths={terminalAutocompletePaths}
+            quickCommands={terminalQuickCommands}
+            onRunCommand={(cmd) => void handleRunTerminalCommand(cmd)}
             showStdinInput={showStdinInput}
             onToggleStdinInput={() => setShowStdinInput((v) => !v)}
             runStdin={runStdin}
@@ -7641,6 +8800,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           isBlackSurface={isBlackSurface}
           isRunning={isRunningNodeFile}
           activeRunSessionId={activeRunSessionId}
+          cwd={terminalCwd}
+          commandHistory={terminalHistory}
+          autocompletePaths={terminalAutocompletePaths}
+          quickCommands={terminalQuickCommands}
+          onRunCommand={(cmd) => void handleRunTerminalCommand(cmd)}
           showStdinInput={showStdinInput}
           onToggleStdinInput={() => setShowStdinInput((v) => !v)}
           runStdin={runStdin}
@@ -9529,10 +10693,55 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         onNotify={onNotify}
       />
 
+      {/* Full-Screen Interactive Branch Tree Map Modal */}
+      <WorkspaceTreeMapModal
+        isOpen={treeMapOpen}
+        onClose={() => setTreeMapOpen(false)}
+        projectTitle={siteTitle}
+        files={files}
+        customFolders={customFolders}
+        activeFilePath={activeFilePath}
+        unsavedPaths={unsavedPaths}
+        isReadOnly={isCollabReadOnly}
+        isBlackSurface={isBlackSurface}
+        onOpenFile={(path) => {
+          handleOpenFile(path);
+        }}
+        onCreateFile={handleTreeMapCreateFile}
+        onCreateFolder={handleTreeMapCreateFolder}
+        onMoveNode={handleTreeMapMoveNode}
+        onSwapNodes={handleTreeMapSwapNodes}
+      />
+
       {/* Keyboard Shortcuts List Modal */}
       <ShortcutsModal
         isOpen={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Full-Site Bug, Error & Security Audit with Gemini AI Summary */}
+      <SiteAuditModal
+        isOpen={auditModalOpen}
+        onClose={() => setAuditModalOpen(false)}
+        projectTitle={siteTitle}
+        files={files}
+        isBlackSurface={isBlackSurface}
+        onJumpToFile={(filePath, line) => {
+          handleOpenFile(filePath);
+          if (viewMode === 'preview') {
+            setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+          }
+          if (line && line > 0) {
+            window.setTimeout(() => {
+              setFocusLineRequest({
+                path: filePath,
+                line,
+                nonce: Date.now(),
+              });
+            }, 30);
+          }
+        }}
+        onNotify={onNotify}
       />
 
       {/* Delete File / Folder Confirmation Modal */}

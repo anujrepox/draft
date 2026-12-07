@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  CornerDownLeft,
   GripHorizontal,
   Loader2,
   PanelBottom,
   PanelRight,
   PictureInPicture2,
+  Play,
   Terminal,
   X,
 } from 'lucide-react';
@@ -20,6 +22,11 @@ export interface TerminalLogEntry {
   time: string;
 }
 
+export interface TerminalQuickCommand {
+  label: string;
+  command: string;
+}
+
 interface TerminalPanelProps {
   mode: TerminalDockMode;
   onChangeMode: (next: TerminalDockMode) => void;
@@ -30,6 +37,11 @@ interface TerminalPanelProps {
   isBlackSurface: boolean;
   isRunning: boolean;
   activeRunSessionId: string | null;
+  cwd: string;
+  commandHistory: string[];
+  autocompletePaths: string[];
+  quickCommands: TerminalQuickCommand[];
+  onRunCommand: (command: string) => void;
   showStdinInput: boolean;
   onToggleStdinInput: () => void;
   runStdin: string;
@@ -44,8 +56,57 @@ interface TerminalPanelProps {
   liveInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
-const POPUP_MIN_W = 340;
-const POPUP_MIN_H = 240;
+const POPUP_MIN_W = 360;
+const POPUP_MIN_H = 260;
+
+const COMMON_SHELL_COMMANDS = [
+  'help',
+  'clear',
+  'ls',
+  'll',
+  'cd',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'mkdir',
+  'touch',
+  'rm',
+  'mv',
+  'cp',
+  'echo',
+  'node',
+  'npm',
+  'npx',
+  'bun',
+  'tsx',
+  'tsc',
+  'vite',
+  'esbuild',
+  'eslint',
+  'prettier',
+  'tailwindcss',
+  'vitest',
+  'python3',
+  'pip3',
+  'git',
+  'gcc',
+  'g++',
+  'javac',
+  'java',
+];
+
+function longestCommonPrefix(items: string[]): string {
+  if (items.length === 0) return '';
+  let prefix = items[0];
+  for (let i = 1; i < items.length; i++) {
+    while (!items[i].startsWith(prefix)) {
+      prefix = prefix.slice(0, -1);
+      if (!prefix) return '';
+    }
+  }
+  return prefix;
+}
 
 export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   mode,
@@ -57,6 +118,11 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   isBlackSurface,
   isRunning,
   activeRunSessionId,
+  cwd,
+  commandHistory,
+  autocompletePaths,
+  quickCommands,
+  onRunCommand,
   showStdinInput,
   onToggleStdinInput,
   runStdin,
@@ -71,13 +137,17 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   liveInputRef,
 }) => {
   const [copiedJustNow, setCopiedJustNow] = useState(false);
+  const [commandInput, setCommandInput] = useState('');
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const draftBeforeHistoryRef = useRef('');
+  const commandInputRef = useRef<HTMLInputElement | null>(null);
 
   const [popupRect, setPopupRect] = useState(() => {
     if (typeof window === 'undefined') {
-      return { x: 420, y: 260, w: 560, h: 380 };
+      return { x: 420, y: 260, w: 620, h: 400 };
     }
-    const w = Math.min(580, Math.max(POPUP_MIN_W, window.innerWidth - 32));
-    const h = Math.min(400, Math.max(POPUP_MIN_H, window.innerHeight - 120));
+    const w = Math.min(640, Math.max(POPUP_MIN_W, window.innerWidth - 32));
+    const h = Math.min(420, Math.max(POPUP_MIN_H, window.innerHeight - 120));
     const x = Math.max(16, window.innerWidth - w - 24);
     const y = Math.max(64, window.innerHeight - h - 24);
     return { x, y, w, h };
@@ -153,6 +223,16 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     };
   }, [mode]);
 
+  // Focus command prompt when opening or transitioning back to idle
+  useEffect(() => {
+    if (!isRunning) {
+      const timer = window.setTimeout(() => {
+        commandInputRef.current?.focus();
+      }, 30);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isRunning, mode]);
+
   const handleCopyOutput = async () => {
     if (logs.length === 0) return;
     try {
@@ -166,6 +246,88 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     }
   };
 
+  const handleSubmitCommand = () => {
+    const trimmed = commandInput.trim();
+    if (!trimmed || isRunning) return;
+    setCommandInput('');
+    setHistoryIndex(-1);
+    draftBeforeHistoryRef.current = '';
+    onRunCommand(trimmed);
+  };
+
+  const handleCommandKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.ctrlKey && !e.metaKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'l') {
+        e.preventDefault();
+        onClear();
+        return;
+      }
+      if (k === 'c') {
+        e.preventDefault();
+        setCommandInput('');
+        setHistoryIndex(-1);
+        return;
+      }
+    }
+
+    if (e.key === 'ArrowUp') {
+      if (commandHistory.length === 0) return;
+      e.preventDefault();
+      const nextIdx = historyIndex === -1 ? commandHistory.length - 1 : Math.max(0, historyIndex - 1);
+      if (historyIndex === -1) {
+        draftBeforeHistoryRef.current = commandInput;
+      }
+      setHistoryIndex(nextIdx);
+      setCommandInput(commandHistory[nextIdx] ?? '');
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      if (historyIndex === -1) return;
+      e.preventDefault();
+      if (historyIndex >= commandHistory.length - 1) {
+        setHistoryIndex(-1);
+        setCommandInput(draftBeforeHistoryRef.current);
+      } else {
+        const nextIdx = historyIndex + 1;
+        setHistoryIndex(nextIdx);
+        setCommandInput(commandHistory[nextIdx] ?? '');
+      }
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const raw = commandInput;
+      const lastSpace = raw.lastIndexOf(' ');
+      const prefixPart = lastSpace === -1 ? '' : raw.slice(0, lastSpace + 1);
+      const token = (lastSpace === -1 ? raw : raw.slice(lastSpace + 1)).trimStart();
+      const isFirstWord = !prefixPart.trim();
+
+      const cwdPrefix = cwd === '~' || !cwd ? '' : `${cwd.replace(/^~\/?/, '')}/`;
+      const relPaths = autocompletePaths.map((p) => {
+        if (cwdPrefix && p.startsWith(cwdPrefix)) {
+          return p.slice(cwdPrefix.length);
+        }
+        return p;
+      });
+      const pool = isFirstWord
+        ? Array.from(new Set([...COMMON_SHELL_COMMANDS, ...relPaths]))
+        : Array.from(new Set([...relPaths, ...autocompletePaths]));
+
+      const matches = pool.filter((item) => item.startsWith(token) && item !== token);
+      if (matches.length === 1) {
+        setCommandInput(`${prefixPart}${matches[0]}`);
+      } else if (matches.length > 1) {
+        const common = longestCommonPrefix(matches);
+        if (common && common.length > token.length) {
+          setCommandInput(`${prefixPart}${common}`);
+        }
+      }
+    }
+  };
+
   const containerClass =
     mode === 'popup'
       ? `fixed z-[65] rounded-xl border ${
@@ -174,12 +336,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             : 'border-white/[0.12] bg-[#09090b]'
         } shadow-[0_24px_64px_-16px_rgba(0,0,0,0.88)] text-zinc-100 flex flex-col overflow-hidden animate-ui-pop`
       : mode === 'right'
-        ? `w-full lg:w-[380px] xl:w-[440px] shrink-0 border-t lg:border-t-0 lg:border-l ${
+        ? `w-full lg:w-[400px] xl:w-[460px] shrink-0 border-t lg:border-t-0 lg:border-l ${
             isBlackSurface
               ? 'border-zinc-200 dark:border-white/[0.08] bg-black'
               : 'border-zinc-200 dark:border-zinc-800 bg-[#09090b]'
           } text-zinc-100 flex flex-col min-h-[260px] lg:min-h-0`
-        : `h-56 border-t ${
+        : `h-60 border-t ${
             isBlackSurface
               ? 'border-zinc-200 dark:border-white/[0.08] bg-black'
               : 'border-zinc-200 dark:border-zinc-800 bg-[#09090b]'
@@ -227,11 +389,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
           <span className="text-[11px] font-medium tracking-tight text-zinc-100 whitespace-nowrap">
             Terminal
           </span>
-          {logs.length > 0 && (
-            <span className="text-[11px] font-mono text-zinc-500 tabular-nums whitespace-nowrap">
-              · {logs.length}
-            </span>
-          )}
+          <span
+            title={`Working directory: ${cwd || '~'}`}
+            className="text-[11px] font-mono text-zinc-400 truncate max-w-[160px]"
+          >
+            {cwd || '~'}
+          </span>
           {isRunning && (
             <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 ml-0.5 whitespace-nowrap">
               <Loader2 className="w-3 h-3 animate-spin text-zinc-300 shrink-0" />
@@ -244,7 +407,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
           <button
             type="button"
             onClick={onToggleStdinInput}
-            title="Pre-fill standard input (stdin) for cin, scanf, or input()"
+            title="Pre-fill standard input (stdin) for interactive programs"
             className={`h-6 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
               showStdinInput || runStdin
                 ? 'bg-white/[0.12] text-white'
@@ -347,6 +510,28 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         </div>
       </div>
 
+      {/* Slim Project Scripts Strip (only shown when relevant scripts exist) */}
+      {quickCommands.length > 0 && (
+        <div className="h-7 px-3.5 border-b border-white/[0.06] bg-white/[0.015] flex items-center gap-1.5 overflow-x-auto shrink-0">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 mr-0.5 whitespace-nowrap shrink-0">
+            Run
+          </span>
+          {quickCommands.map((item) => (
+            <button
+              key={item.command}
+              type="button"
+              disabled={isRunning}
+              onClick={() => onRunCommand(item.command)}
+              title={item.command}
+              className="h-5 px-2 rounded border border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.08] disabled:opacity-40 disabled:pointer-events-none text-[10.5px] font-mono text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Optional Pre-run Stdin Drawer */}
       {showStdinInput && (
         <div className="px-3.5 py-2 border-b border-white/[0.08] bg-white/[0.02] flex items-start gap-2.5 shrink-0">
@@ -373,16 +558,30 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       {/* Output Log Stream */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-3.5 py-3 font-mono text-[12px] leading-[1.6] space-y-1 selection:bg-white/20 selection:text-white"
+        onClick={() => {
+          const sel = window.getSelection()?.toString();
+          if (sel) return;
+          if (isRunning && activeRunSessionId) {
+            liveInputRef.current?.focus();
+          } else if (!isRunning) {
+            commandInputRef.current?.focus();
+          }
+        }}
+        className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12px] leading-[1.6] space-y-0.5 selection:bg-white/20 selection:text-white cursor-text"
       >
         {logs.length === 0 ? (
           <div className="text-[11.5px] font-sans text-zinc-500 py-0.5">
-            Run any <span className="font-mono text-zinc-400">.js</span>,{' '}
-            <span className="font-mono text-zinc-400">.ts</span>,{' '}
-            <span className="font-mono text-zinc-400">.py</span>,{' '}
-            <span className="font-mono text-zinc-400">.c</span>,{' '}
-            <span className="font-mono text-zinc-400">.cpp</span>, or{' '}
-            <span className="font-mono text-zinc-400">.java</span> file to view output and enter live input.
+            Run web dev commands (
+            <span className="font-mono text-zinc-400">npm</span>,{' '}
+            <span className="font-mono text-zinc-400">npx</span>,{' '}
+            <span className="font-mono text-zinc-400">tsc</span>,{' '}
+            <span className="font-mono text-zinc-400">vite</span>,{' '}
+            <span className="font-mono text-zinc-400">esbuild</span>,{' '}
+            <span className="font-mono text-zinc-400">node</span>,{' '}
+            <span className="font-mono text-zinc-400">tsx</span>,{' '}
+            <span className="font-mono text-zinc-400">python3</span>,{' '}
+            <span className="font-mono text-zinc-400">ls</span>) or type{' '}
+            <span className="font-mono text-zinc-300">help</span>.
           </div>
         ) : (
           logs.map((entry) => {
@@ -394,7 +593,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                   : entry.level === 'info'
                     ? '·'
                     : entry.level === 'input'
-                      ? '›'
+                      ? '$'
                       : '';
             return (
               <div
@@ -435,12 +634,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         )}
       </div>
 
-      {/* Live Stdin Prompt Footer (while process is running) */}
-      {isRunning && activeRunSessionId && (
+      {/* Interactive Command / Live Stdin Prompt Footer */}
+      {isRunning ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            onSendLiveInput();
+            if (activeRunSessionId) onSendLiveInput();
           }}
           className={`h-10 px-3.5 border-t border-white/[0.08] bg-white/[0.025] flex items-center gap-2.5 shrink-0 ${
             mode === 'popup' ? 'pr-6' : ''
@@ -453,33 +652,45 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             ref={liveInputRef}
             type="text"
             value={liveStdinInput}
-            disabled={liveStdinSentEof}
+            disabled={!activeRunSessionId || liveStdinSentEof}
             onChange={(e) => onChangeLiveStdinInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+                e.preventDefault();
+                onStopRunning();
+              }
+            }}
             placeholder={
-              liveStdinSentEof
-                ? 'EOF sent — waiting for program to exit...'
-                : 'Enter input for running program...'
+              !activeRunSessionId
+                ? 'Starting command...'
+                : liveStdinSentEof
+                  ? 'EOF sent — waiting for command to finish...'
+                  : 'Enter live input or press Stop / Ctrl+C...'
             }
             aria-label="Live program standard input"
             className="flex-1 min-w-0 bg-transparent text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
           />
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="submit"
-              disabled={liveStdinSentEof}
-              className="h-6 px-2.5 text-[11px] font-medium text-zinc-950 bg-white hover:bg-zinc-200 disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Send
-            </button>
-            <button
-              type="button"
-              disabled={liveStdinSentEof}
-              onClick={onSendLiveEof}
-              title="Send End-of-File (Ctrl+D) to end input loops"
-              className="h-6 px-2 text-[11px] font-mono text-zinc-300 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              EOF
-            </button>
+            {activeRunSessionId && (
+              <>
+                <button
+                  type="submit"
+                  disabled={liveStdinSentEof}
+                  className="h-6 px-2.5 text-[11px] font-medium text-zinc-950 bg-white hover:bg-zinc-200 disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Send
+                </button>
+                <button
+                  type="button"
+                  disabled={liveStdinSentEof}
+                  onClick={onSendLiveEof}
+                  title="Send End-of-File (Ctrl+D)"
+                  className="h-6 px-2 text-[11px] font-mono text-zinc-300 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  EOF
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onStopRunning}
@@ -488,6 +699,45 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               Stop
             </button>
           </div>
+        </form>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSubmitCommand();
+          }}
+          className={`h-10 px-3.5 border-t border-white/[0.08] bg-white/[0.025] flex items-center gap-2 shrink-0 ${
+            mode === 'popup' ? 'pr-6' : ''
+          }`}
+        >
+          <span className="text-[11px] font-mono text-zinc-400 select-none shrink-0 max-w-[120px] truncate">
+            {cwd || '~'}
+          </span>
+          <span className="text-xs font-mono font-semibold text-white select-none shrink-0">
+            $
+          </span>
+          <input
+            ref={commandInputRef}
+            type="text"
+            value={commandInput}
+            onChange={(e) => setCommandInput(e.target.value)}
+            onKeyDown={handleCommandKeyDown}
+            placeholder="npm install, npm run build, tsc --noEmit, node app.js..."
+            aria-label="Terminal command input"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            className="flex-1 min-w-0 bg-transparent text-xs font-mono text-white placeholder:text-zinc-600 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!commandInput.trim()}
+            title="Run command (Enter)"
+            className="h-6 px-2.5 text-[11px] font-medium text-zinc-950 bg-white hover:bg-zinc-200 disabled:opacity-30 disabled:pointer-events-none rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>Run</span>
+            <CornerDownLeft className="w-3 h-3 shrink-0" />
+          </button>
         </form>
       )}
 

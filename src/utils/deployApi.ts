@@ -14,6 +14,95 @@ const JSON_HEADERS = {
   'X-Requested-With': 'Draftline',
 };
 
+const INLINE_DEPLOY_DATAURL_THRESHOLD = 6_000_000;
+const DEPLOY_CHUNK_BYTES = 4 * 1024 * 1024;
+
+async function deployDataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx !== -1 && dataUrl.slice(0, commaIdx).includes(';base64')) {
+    const res = await fetch(dataUrl);
+    return res.blob();
+  }
+  return new Blob([dataUrl], { type: 'application/octet-stream' });
+}
+
+async function prepareChunkedDeployPayload(files?: WorkspaceFile[]): Promise<{
+  files?: Array<WorkspaceFile & { stagedBinary?: boolean }>;
+  stagedAssetToken?: string;
+}> {
+  if (!files || files.length === 0) return { files };
+
+  const largeBinaries = files.filter(
+    (f) => f.isBinary && f.dataUrl && f.dataUrl.length > INLINE_DEPLOY_DATAURL_THRESHOLD,
+  );
+  if (largeBinaries.length === 0) {
+    return { files };
+  }
+
+  const stageRes = await fetch('/api/deploy/stage-init', {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ count: largeBinaries.length }),
+  });
+  const stageJson = (await stageRes.json().catch(() => ({}))) as {
+    stagingToken?: string;
+    error?: string;
+  };
+  if (!stageRes.ok || !stageJson.stagingToken) {
+    throw new Error(stageJson.error || 'Unable to initialize chunked asset upload for deployment.');
+  }
+
+  const token = stageJson.stagingToken;
+  const stagedSet = new Set<string>();
+
+  for (const file of largeBinaries) {
+    if (!file.dataUrl) continue;
+    const blob = await deployDataUrlToBlob(file.dataUrl);
+    const totalChunks = Math.max(1, Math.ceil(blob.size / DEPLOY_CHUNK_BYTES));
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * DEPLOY_CHUNK_BYTES;
+      const end = Math.min(blob.size, start + DEPLOY_CHUNK_BYTES);
+      const sliceBuf = await blob.slice(start, end).arrayBuffer();
+      const qs = new URLSearchParams({
+        token,
+        path: file.path,
+        chunkIndex: String(chunkIndex),
+        totalChunks: String(totalChunks),
+      });
+      const chunkRes = await fetch(`/api/deploy/upload-chunk?${qs.toString()}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Requested-With': 'Draftline',
+        },
+        body: sliceBuf,
+      });
+      if (!chunkRes.ok) {
+        const chunkErr = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(chunkErr.error || `Failed uploading large asset "${file.path}" for deploy.`);
+      }
+    }
+    stagedSet.add(file.path);
+  }
+
+  return {
+    stagedAssetToken: token,
+    files: files.map((f) =>
+      stagedSet.has(f.path)
+        ? {
+            path: f.path,
+            content: '',
+            isBinary: true,
+            mimeType: f.mimeType,
+            stagedBinary: true,
+          }
+        : f,
+    ),
+  };
+}
+
 export async function fetchDeployStatus(): Promise<DeployStatusResponse> {
   const res = await fetch('/api/deploy/status', { credentials: 'include' });
   if (!res.ok) {
@@ -79,11 +168,16 @@ export async function deployToNetlify(payload: {
   files?: WorkspaceFile[];
   customDomain?: string;
 }): Promise<DeployResult> {
+  const prepared = await prepareChunkedDeployPayload(payload.files);
   const res = await fetch('/api/deploy/netlify/deploy', {
     method: 'POST',
     credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      files: prepared.files,
+      stagedAssetToken: prepared.stagedAssetToken,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -123,11 +217,16 @@ export async function deployToVercel(payload: {
   files?: WorkspaceFile[];
   customDomain?: string;
 }): Promise<DeployResult> {
+  const prepared = await prepareChunkedDeployPayload(payload.files);
   const res = await fetch('/api/deploy/vercel/deploy', {
     method: 'POST',
     credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      files: prepared.files,
+      stagedAssetToken: prepared.stagedAssetToken,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -167,11 +266,16 @@ export async function deployToCloudflare(payload: {
   files?: WorkspaceFile[];
   customDomain?: string;
 }): Promise<DeployResult> {
+  const prepared = await prepareChunkedDeployPayload(payload.files);
   const res = await fetch('/api/deploy/cloudflare/deploy', {
     method: 'POST',
     credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      files: prepared.files,
+      stagedAssetToken: prepared.stagedAssetToken,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -211,11 +315,16 @@ export async function deployToFirebase(payload: {
   files?: WorkspaceFile[];
   customDomain?: string;
 }): Promise<DeployResult> {
+  const prepared = await prepareChunkedDeployPayload(payload.files);
   const res = await fetch('/api/deploy/firebase/deploy', {
     method: 'POST',
     credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      files: prepared.files,
+      stagedAssetToken: prepared.stagedAssetToken,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -254,11 +363,16 @@ export async function deployToHostinger(payload: {
   files?: WorkspaceFile[];
   customDomain?: string;
 }): Promise<DeployResult> {
+  const prepared = await prepareChunkedDeployPayload(payload.files);
   const res = await fetch('/api/deploy/hostinger/deploy', {
     method: 'POST',
     credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      files: prepared.files,
+      stagedAssetToken: prepared.stagedAssetToken,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {

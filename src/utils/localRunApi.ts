@@ -7,6 +7,7 @@ export interface LocalServeResponse {
   previewUrl: string;
   fileCount: number;
   entryHtmlPath: string;
+  missingBinaryPaths?: string[];
   buildError?: string;
 }
 
@@ -467,11 +468,51 @@ runpy.run_path(__dl_entry_path, run_name='__main__')
   }
 }
 
+const INLINE_BINARY_DATAURL_THRESHOLD = 6_000_000;
+const CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+function computeDataUrlSignature(dataUrl: string): string {
+  return `${dataUrl.length}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-48)}`;
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx !== -1 && dataUrl.slice(0, commaIdx).includes(';base64')) {
+    const res = await fetch(dataUrl);
+    return res.blob();
+  }
+  return new Blob([dataUrl], { type: 'application/octet-stream' });
+}
+
 export async function serveWorkspaceLocally(params: {
   files: WorkspaceFile[];
   entryPath?: string | null;
   token?: string | null;
 }): Promise<LocalServeResponse> {
+  const deferredFilesByKey = new Map<string, { file: WorkspaceFile; signature: string }>();
+
+  const payloadFiles = params.files.map((f) => {
+    const isLargeBinary =
+      Boolean(f.isBinary) && Boolean(f.dataUrl) && (f.dataUrl?.length || 0) > INLINE_BINARY_DATAURL_THRESHOLD;
+    if (isLargeBinary && f.dataUrl) {
+      const sig = computeDataUrlSignature(f.dataUrl);
+      deferredFilesByKey.set(f.path.toLowerCase(), { file: f, signature: sig });
+      return {
+        path: f.path,
+        content: '',
+        isBinary: true,
+        deferredBinary: true,
+        assetSignature: sig,
+      };
+    }
+    return {
+      path: f.path,
+      content: f.isBinary ? '' : f.content,
+      isBinary: Boolean(f.isBinary),
+      dataUrl: f.dataUrl,
+    };
+  });
+
   let res: Response;
   try {
     res = await fetch('/api/local-run/serve', {
@@ -483,12 +524,7 @@ export async function serveWorkspaceLocally(params: {
       body: JSON.stringify({
         token: params.token || undefined,
         entryPath: params.entryPath || undefined,
-        files: params.files.map((f) => ({
-          path: f.path,
-          content: f.isBinary ? '' : f.content,
-          isBinary: Boolean(f.isBinary),
-          dataUrl: f.dataUrl,
-        })),
+        files: payloadFiles,
       }),
     });
   } catch {
@@ -506,6 +542,39 @@ export async function serveWorkspaceLocally(params: {
   if (!res.ok || !data.token || !data.previewUrl) {
     throw new Error(data.error || 'Failed to start local Node.js file server.');
   }
+
+  const missingPaths = Array.isArray(data.missingBinaryPaths) ? data.missingBinaryPaths : [];
+  for (const relPath of missingPaths) {
+    const entry = deferredFilesByKey.get(relPath.toLowerCase());
+    if (!entry?.file.dataUrl) continue;
+    const blob = await dataUrlToBlob(entry.file.dataUrl);
+    const totalChunks = Math.max(1, Math.ceil(blob.size / CHUNK_UPLOAD_BYTES));
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CHUNK_UPLOAD_BYTES;
+      const end = Math.min(blob.size, start + CHUNK_UPLOAD_BYTES);
+      const sliceBuf = await blob.slice(start, end).arrayBuffer();
+      const qs = new URLSearchParams({
+        token: data.token,
+        path: entry.file.path,
+        signature: entry.signature,
+        chunkIndex: String(chunkIndex),
+        totalChunks: String(totalChunks),
+      });
+      const chunkRes = await fetch(`/api/local-run/upload-chunk?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Requested-With': 'Draftline',
+        },
+        body: sliceBuf,
+      });
+      if (!chunkRes.ok) {
+        const chunkErr = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(chunkErr.error || `Failed to upload binary asset "${entry.file.path}".`);
+      }
+    }
+  }
+
   return data as LocalServeResponse;
 }
 
@@ -695,3 +764,627 @@ export async function stopInteractiveRunSession(sessionId: string): Promise<void
 }
 
 export const executeWorkspaceNodeFile = executeWorkspaceFile;
+
+export interface TerminalSyncPayload {
+  updatedFiles: Array<{ path: string; content: string; isBinary: false }>;
+  deletedPaths: string[];
+  folders: string[];
+}
+
+export type TerminalCommandStreamEvent =
+  | {
+      type: 'session';
+      sessionId: string;
+      workspaceId: string;
+      cwd: string;
+    }
+  | {
+      type: 'cwd';
+      cwd: string;
+    }
+  | {
+      type: 'clear';
+    }
+  | ({
+      type: 'sync';
+    } & TerminalSyncPayload)
+  | {
+      type: 'stdout' | 'stderr' | 'warn' | 'error';
+      text: string;
+    }
+  | {
+      type: 'exit';
+      ok: boolean;
+      exitCode: number | null;
+      durationMs: number;
+    };
+
+interface ClientParsedStep {
+  args: string[];
+  redirectOut?: { path: string; append: boolean };
+  connectorAfter?: '&&' | '||' | ';';
+}
+
+function parseClientShellLine(input: string): { steps: ClientParsedStep[]; error?: string } {
+  const tokens: Array<{ type: 'word' | 'op'; value: string }> = [];
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(input[i])) i++;
+    if (i >= len) break;
+
+    if (input.startsWith('&&', i) || input.startsWith('||', i) || input.startsWith('>>', i)) {
+      tokens.push({ type: 'op', value: input.slice(i, i + 2) });
+      i += 2;
+      continue;
+    }
+    if (input[i] === ';' || input[i] === '>') {
+      tokens.push({ type: 'op', value: input[i] });
+      i += 1;
+      continue;
+    }
+    if (input[i] === '|' || input[i] === '`' || input.startsWith('$(', i)) {
+      return {
+        steps: [],
+        error: 'Shell pipes and subshells are not supported; chain commands with && or ; instead.',
+      };
+    }
+
+    let word = '';
+    while (i < len) {
+      const ch = input[i];
+      if (/\s/.test(ch)) break;
+      if (
+        input.startsWith('&&', i) ||
+        input.startsWith('||', i) ||
+        input.startsWith('>>', i) ||
+        ch === ';' ||
+        ch === '>'
+      ) {
+        break;
+      }
+      if (ch === '|' || ch === '`' || input.startsWith('$(', i)) {
+        return {
+          steps: [],
+          error: 'Shell pipes and subshells are not supported; chain commands with && or ; instead.',
+        };
+      }
+      if (ch === "'") {
+        i++;
+        while (i < len && input[i] !== "'") word += input[i++];
+        if (i >= len) return { steps: [], error: 'Unterminated single quote.' };
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        i++;
+        while (i < len && input[i] !== '"') {
+          if (input[i] === '\\' && i + 1 < len) i++;
+          word += input[i++];
+        }
+        if (i >= len) return { steps: [], error: 'Unterminated double quote.' };
+        i++;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < len) {
+        i++;
+        word += input[i++];
+        continue;
+      }
+      word += ch;
+      i++;
+    }
+    if (word.length > 0) {
+      tokens.push({ type: 'word', value: word });
+    }
+  }
+
+  const steps: ClientParsedStep[] = [];
+  let currentArgs: string[] = [];
+  let redirectOut: { path: string; append: boolean } | undefined;
+
+  for (let t = 0; t < tokens.length; t++) {
+    const tok = tokens[t];
+    if (tok.type === 'word') {
+      currentArgs.push(tok.value);
+      continue;
+    }
+    if (tok.value === '>' || tok.value === '>>') {
+      const nextTok = tokens[t + 1];
+      if (!nextTok || nextTok.type !== 'word') {
+        return { steps: [], error: `Expected filename after "${tok.value}".` };
+      }
+      redirectOut = { path: nextTok.value, append: tok.value === '>>' };
+      t++;
+      continue;
+    }
+    if (tok.value === '&&' || tok.value === '||' || tok.value === ';') {
+      if (currentArgs.length === 0) {
+        return { steps: [], error: `Unexpected "${tok.value}".` };
+      }
+      steps.push({ args: currentArgs, redirectOut, connectorAfter: tok.value });
+      currentArgs = [];
+      redirectOut = undefined;
+    }
+  }
+
+  if (currentArgs.length > 0) {
+    steps.push({ args: currentArgs, redirectOut });
+  }
+
+  return { steps };
+}
+
+function resolveVirtualShellPath(cwdRel: string, target: string): string | null {
+  const trimmed = target.trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  let parts: string[];
+  if (trimmed === '~' || trimmed === '/') {
+    return '';
+  } else if (trimmed.startsWith('~/')) {
+    parts = trimmed.slice(2).split('/');
+  } else if (trimmed.startsWith('/')) {
+    parts = trimmed.slice(1).split('/');
+  } else {
+    parts = [...(cwdRel ? cwdRel.split('/') : []), ...trimmed.split('/')];
+  }
+  const stack: string[] = [];
+  for (const seg of parts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.join('/');
+}
+
+async function runBrowserShellFallback(params: {
+  workspaceId?: string | null;
+  files: WorkspaceFile[];
+  folders?: string[];
+  command: string;
+  cwd?: string;
+  signal?: AbortSignal;
+  onEvent: (event: TerminalCommandStreamEvent) => void;
+}): Promise<void> {
+  const startMs = Date.now();
+  const sessionId = `browser-term-${Math.random().toString(36).slice(2, 10)}`;
+  const workspaceId = params.workspaceId || `browser-ws-${Math.random().toString(36).slice(2, 10)}`;
+  let cwdRel = (params.cwd || '~').replace(/^~\/?/, '').replace(/^\/+|\/+$/g, '');
+
+  const formatCwd = (rel: string) => (rel ? `~/${rel}` : '~');
+
+  params.onEvent({
+    type: 'session',
+    sessionId,
+    workspaceId,
+    cwd: formatCwd(cwdRel),
+  });
+
+  const parsed = parseClientShellLine(params.command.trim());
+  if (parsed.error) {
+    params.onEvent({ type: 'stderr', text: `${parsed.error}\n` });
+    params.onEvent({ type: 'exit', ok: false, exitCode: 2, durationMs: Date.now() - startMs });
+    return;
+  }
+
+  const fileMap = new Map<string, string>();
+  const beforeMap = new Map<string, string>();
+  const folderSet = new Set<string>(params.folders || []);
+
+  for (const f of params.files) {
+    if (f.isBinary) continue;
+    const clean = sanitizeVirtualPath(f.path);
+    if (!clean) continue;
+    fileMap.set(clean, f.content);
+    beforeMap.set(clean, f.content);
+    const segs = clean.split('/').slice(0, -1);
+    let acc = '';
+    for (const s of segs) {
+      acc = acc ? `${acc}/${s}` : s;
+      folderSet.add(acc);
+    }
+  }
+
+  const folderExists = (rel: string) => {
+    if (!rel) return true;
+    if (folderSet.has(rel)) return true;
+    const prefix = `${rel}/`;
+    for (const k of fileMap.keys()) {
+      if (k.startsWith(prefix)) return true;
+    }
+    return false;
+  };
+
+  let lastExitCode = 0;
+
+  for (let i = 0; i < parsed.steps.length; i++) {
+    if (params.signal?.aborted) break;
+    const step = parsed.steps[i];
+    if (i > 0) {
+      const prevConn = parsed.steps[i - 1].connectorAfter;
+      if (prevConn === '&&' && lastExitCode !== 0) continue;
+      if (prevConn === '||' && lastExitCode === 0) continue;
+    }
+
+    const [rawCmd, ...args] = step.args;
+    const cmd = rawCmd.split('/').pop() || rawCmd;
+    let redirBuf = '';
+    const emit = (stream: 'stdout' | 'stderr', text: string) => {
+      if (stream === 'stdout' && step.redirectOut) {
+        redirBuf += text;
+        return;
+      }
+      params.onEvent({ type: stream, text });
+    };
+    const commitRedir = () => {
+      if (!step.redirectOut) return true;
+      const target = resolveVirtualShellPath(cwdRel, step.redirectOut.path);
+      if (!target) {
+        params.onEvent({
+          type: 'stderr',
+          text: `Permission denied: "${step.redirectOut.path}" is outside workspace.\n`,
+        });
+        return false;
+      }
+      const prev = step.redirectOut.append ? fileMap.get(target) ?? '' : '';
+      fileMap.set(target, prev + redirBuf);
+      return true;
+    };
+
+    if (cmd === 'clear') {
+      params.onEvent({ type: 'clear' });
+      lastExitCode = 0;
+      continue;
+    }
+    if (cmd === 'help') {
+      emit(
+        'stdout',
+        [
+          'Terminal Commands (Browser Mode):',
+          '  Files:   ls [-la], cd <dir>, pwd, cat <file>, head/tail <file>, mkdir, touch, rm [-r], mv, cp, echo',
+          '  Run:     node <file>, tsx <file>, python3 <file>',
+          '  Note:    npm / vite / tsc / gcc require the full Node.js backend server.',
+          '',
+        ].join('\n'),
+      );
+      lastExitCode = commitRedir() ? 0 : 1;
+      continue;
+    }
+    if (cmd === 'pwd') {
+      emit('stdout', `${formatCwd(cwdRel)}\n`);
+      lastExitCode = commitRedir() ? 0 : 1;
+      continue;
+    }
+    if (cmd === 'echo') {
+      emit('stdout', `${args.join(' ')}\n`);
+      lastExitCode = commitRedir() ? 0 : 1;
+      continue;
+    }
+    if (cmd === 'cd') {
+      const target = args[0] || '~';
+      const resolved = resolveVirtualShellPath(cwdRel, target);
+      if (resolved === null || !folderExists(resolved)) {
+        emit('stderr', `cd: no such directory: ${target}\n`);
+        lastExitCode = 1;
+        continue;
+      }
+      cwdRel = resolved;
+      lastExitCode = 0;
+      continue;
+    }
+    if (cmd === 'ls' || cmd === 'll' || cmd === 'dir') {
+      const pathArg = args.find((a) => !a.startsWith('-')) || '.';
+      const resolved = resolveVirtualShellPath(cwdRel, pathArg);
+      if (resolved === null || (!folderExists(resolved) && !fileMap.has(resolved))) {
+        emit('stderr', `ls: cannot access '${pathArg}': No such file or directory\n`);
+        lastExitCode = 1;
+        continue;
+      }
+      if (fileMap.has(resolved)) {
+        emit('stdout', `${resolved.split('/').pop()}\n`);
+        lastExitCode = commitRedir() ? 0 : 1;
+        continue;
+      }
+      const prefix = resolved ? `${resolved}/` : '';
+      const childDirs = new Set<string>();
+      const childFiles: string[] = [];
+      for (const f of folderSet) {
+        if (!f.startsWith(prefix)) continue;
+        const rest = f.slice(prefix.length);
+        if (rest) childDirs.add(rest.split('/')[0]);
+      }
+      for (const k of fileMap.keys()) {
+        if (!k.startsWith(prefix)) continue;
+        const rest = k.slice(prefix.length);
+        if (!rest.includes('/')) childFiles.push(rest);
+        else childDirs.add(rest.split('/')[0]);
+      }
+      const entries = [
+        ...Array.from(childDirs).sort().map((d) => `${d}/`),
+        ...childFiles.sort(),
+      ];
+      emit('stdout', entries.length ? `${entries.join('  ')}\n` : '');
+      lastExitCode = commitRedir() ? 0 : 1;
+      continue;
+    }
+    if (cmd === 'cat' || cmd === 'head' || cmd === 'tail') {
+      const targetArg = args.find((a) => !a.startsWith('-'));
+      const resolved = targetArg ? resolveVirtualShellPath(cwdRel, targetArg) : null;
+      if (!resolved || !fileMap.has(resolved)) {
+        emit('stderr', `${cmd}: ${targetArg || ''}: No such file\n`);
+        lastExitCode = 1;
+        continue;
+      }
+      const text = fileMap.get(resolved) ?? '';
+      if (cmd === 'cat') {
+        emit('stdout', text.endsWith('\n') ? text : `${text}\n`);
+      } else {
+        const lines = text.split(/\r?\n/);
+        const nArg = args.find((a) => /^-\d+$/.test(a));
+        const count = nArg ? Math.max(1, Math.min(200, Number(nArg.slice(1)))) : 15;
+        const sliced = cmd === 'head' ? lines.slice(0, count) : lines.slice(-count);
+        emit('stdout', `${sliced.join('\n')}\n`);
+      }
+      lastExitCode = commitRedir() ? 0 : 1;
+      continue;
+    }
+    if (cmd === 'mkdir') {
+      const targets = args.filter((a) => !a.startsWith('-'));
+      if (targets.length === 0) {
+        emit('stderr', 'mkdir: missing operand\n');
+        lastExitCode = 1;
+        continue;
+      }
+      for (const t of targets) {
+        const resolved = resolveVirtualShellPath(cwdRel, t);
+        if (!resolved) {
+          emit('stderr', `mkdir: invalid path "${t}"\n`);
+          lastExitCode = 1;
+          break;
+        }
+        const parts = resolved.split('/');
+        let acc = '';
+        for (const p of parts) {
+          acc = acc ? `${acc}/${p}` : p;
+          folderSet.add(acc);
+        }
+      }
+      lastExitCode = 0;
+      continue;
+    }
+    if (cmd === 'touch') {
+      const targets = args.filter((a) => !a.startsWith('-'));
+      if (targets.length === 0) {
+        emit('stderr', 'touch: missing file operand\n');
+        lastExitCode = 1;
+        continue;
+      }
+      for (const t of targets) {
+        const resolved = resolveVirtualShellPath(cwdRel, t);
+        if (!resolved) {
+          emit('stderr', `touch: invalid path "${t}"\n`);
+          lastExitCode = 1;
+          break;
+        }
+        if (!fileMap.has(resolved)) fileMap.set(resolved, '');
+      }
+      lastExitCode = 0;
+      continue;
+    }
+    if (cmd === 'rm') {
+      const recursive = args.some((a) => a.startsWith('-') && (a.includes('r') || a.includes('R')));
+      const force = args.some((a) => a.startsWith('-') && a.includes('f'));
+      const targets = args.filter((a) => !a.startsWith('-'));
+      let failed = false;
+      for (const t of targets) {
+        const resolved = resolveVirtualShellPath(cwdRel, t);
+        if (!resolved) {
+          emit('stderr', `rm: cannot remove "${t}"\n`);
+          failed = true;
+          break;
+        }
+        if (fileMap.has(resolved)) {
+          fileMap.delete(resolved);
+          continue;
+        }
+        if (folderExists(resolved)) {
+          if (!recursive) {
+            emit('stderr', `rm: cannot remove '${t}': Is a directory (use -r)\n`);
+            failed = true;
+            break;
+          }
+          const prefix = `${resolved}/`;
+          for (const k of Array.from(fileMap.keys())) {
+            if (k.startsWith(prefix)) fileMap.delete(k);
+          }
+          folderSet.delete(resolved);
+          for (const f of Array.from(folderSet)) {
+            if (f.startsWith(prefix)) folderSet.delete(f);
+          }
+          continue;
+        }
+        if (!force) {
+          emit('stderr', `rm: cannot remove '${t}': No such file or directory\n`);
+          failed = true;
+          break;
+        }
+      }
+      lastExitCode = failed ? 1 : 0;
+      continue;
+    }
+    if (cmd === 'node' || cmd === 'tsx' || cmd === 'python3' || cmd === 'python') {
+      const scriptArg = args.find((a) => !a.startsWith('-'));
+      const resolved = scriptArg ? resolveVirtualShellPath(cwdRel, scriptArg) : null;
+      if (!resolved || !fileMap.has(resolved)) {
+        emit('stderr', `${cmd}: file not found: ${scriptArg || '(none)'}\n`);
+        lastExitCode = 1;
+        continue;
+      }
+      const snapshotFiles: WorkspaceFile[] = Array.from(fileMap.entries()).map(([p, content]) => ({
+        path: p,
+        content,
+        isBinary: false,
+      }));
+      let exitCodeFromRun = 0;
+      await runBrowserFallbackSession({
+        files: snapshotFiles,
+        entryPath: resolved,
+        signal: params.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'stdout' || ev.type === 'stderr' || ev.type === 'warn' || ev.type === 'error') {
+            params.onEvent(ev);
+          } else if (ev.type === 'exit') {
+            exitCodeFromRun = ev.exitCode ?? (ev.ok ? 0 : 1);
+          }
+        },
+      });
+      lastExitCode = exitCodeFromRun;
+      continue;
+    }
+
+    emit(
+      'stderr',
+      `${cmd}: requires the Node.js backend server (server.ts) to run external CLI tools.\n`,
+    );
+    lastExitCode = 127;
+  }
+
+  const updatedFiles: Array<{ path: string; content: string; isBinary: false }> = [];
+  const deletedPaths: string[] = [];
+  for (const [p, c] of fileMap.entries()) {
+    if (beforeMap.get(p) !== c) {
+      updatedFiles.push({ path: p, content: c, isBinary: false });
+    }
+  }
+  for (const p of beforeMap.keys()) {
+    if (!fileMap.has(p)) deletedPaths.push(p);
+  }
+
+  params.onEvent({ type: 'cwd', cwd: formatCwd(cwdRel) });
+  params.onEvent({
+    type: 'sync',
+    updatedFiles,
+    deletedPaths,
+    folders: Array.from(folderSet).sort(),
+  });
+  params.onEvent({
+    type: 'exit',
+    ok: lastExitCode === 0,
+    exitCode: lastExitCode,
+    durationMs: Date.now() - startMs,
+  });
+}
+
+export async function runTerminalCommandSession(params: {
+  workspaceId?: string | null;
+  files: WorkspaceFile[];
+  folders?: string[];
+  command: string;
+  cwd?: string;
+  signal?: AbortSignal;
+  onEvent: (event: TerminalCommandStreamEvent) => void;
+}): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch('/api/local-run/terminal/exec', {
+      method: 'POST',
+      signal: params.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'Draftline',
+      },
+      body: JSON.stringify({
+        workspaceId: params.workspaceId || undefined,
+        command: params.command,
+        folders: params.folders || [],
+        files: params.files.map((f) => ({
+          path: f.path,
+          content: f.isBinary ? '' : f.content,
+          isBinary: Boolean(f.isBinary),
+          dataUrl: f.isBinary ? f.dataUrl : undefined,
+        })),
+      }),
+    });
+  } catch (networkErr) {
+    if (params.signal?.aborted) throw networkErr;
+    await runBrowserShellFallback(params);
+    return;
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (
+    res.status === 404 ||
+    res.status === 405 ||
+    (res.ok && !contentType.includes('ndjson'))
+  ) {
+    await runBrowserShellFallback(params);
+    return;
+  }
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed to execute terminal command.');
+  }
+
+  if (!res.body) {
+    throw new Error('Streaming output is unavailable in this browser.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (line) {
+          try {
+            params.onEvent(JSON.parse(line) as TerminalCommandStreamEvent);
+          } catch {
+            // ignore malformed line
+          }
+        }
+        newlineIdx = buffer.indexOf('\n');
+      }
+    }
+
+    const tail = buffer.trim();
+    if (tail) {
+      try {
+        params.onEvent(JSON.parse(tail) as TerminalCommandStreamEvent);
+      } catch {
+        // ignore trailing partial data
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function resetTerminalWorkspaceSession(workspaceId: string): Promise<void> {
+  if (!workspaceId || workspaceId.startsWith('browser-')) return;
+  await fetch('/api/local-run/terminal/reset', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Draftline',
+    },
+    body: JSON.stringify({ workspaceId }),
+  }).catch(() => {});
+}
+

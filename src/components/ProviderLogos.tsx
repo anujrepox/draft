@@ -341,6 +341,33 @@ export const LanguageFileIcon: React.FC<{ language: string; className?: string }
   ) {
     return <ImageAssetFileIcon className={className} />;
   }
+  if (
+    ext === 'glb' ||
+    ext === 'gltf' ||
+    ext === 'obj' ||
+    ext === 'mtl' ||
+    ext === 'stl' ||
+    ext === 'fbx' ||
+    ext === 'dae' ||
+    ext === 'usdz'
+  ) {
+    return (
+      <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+        <path
+          d="M12 3L4.5 7.2v9.6L12 21l7.5-4.2V7.2L12 3z"
+          stroke="#06B6D4"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M4.5 7.2L12 11.4l7.5-4.2M12 11.4V21"
+          stroke="#06B6D4"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   if (ext === 'toml' || ext === 'yaml' || ext === 'yml' || ext === 'htaccess' || ext === 'env') {
     return <GenericCodeFileIcon color="#8B5CF6" className={className} />;
   }

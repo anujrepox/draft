@@ -136,7 +136,13 @@ export async function importFromGitHubRepo(repo: string): Promise<{
   cssCode: string;
   jsCode: string;
   detectedFiles: string[];
-  files?: Array<{ path: string; content: string }>;
+  files?: Array<{
+    path: string;
+    content: string;
+    isBinary?: boolean;
+    mimeType?: string;
+    dataUrl?: string;
+  }>;
 }> {
   return fetchGitHubApi(
     '/api/github/import',

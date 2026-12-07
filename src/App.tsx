@@ -9,7 +9,6 @@ import {
   Layers,
   LogOut,
   BookmarkPlus,
-  LayoutGrid,
   Home,
   Folder,
   Settings,
@@ -95,6 +94,7 @@ import {
 } from './components/LibraryDrawer';
 import { WorkspacePage } from './components/WorkspacePage';
 import { GitHubLogo } from './components/ProviderLogos';
+import { HomeSections } from './components/HomeSections';
 
 type PriceFilter = 'all' | 'free' | 'paid';
 type SortOption = 'featured' | 'views' | 'downloads' | 'recent';
@@ -1481,17 +1481,17 @@ function StudioApp() {
       }}
       className={`${
         activePage === 'home'
-          ? 'relative h-dvh overflow-hidden flex flex-col'
+          ? 'relative min-h-screen flex flex-col'
           : 'min-h-screen flex flex-col'
       } bg-[#F8FAFC] ${
         activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
       } text-slate-950 dark:text-slate-100 transition-colors duration-150`}
     >
-      {/* Homepage Full-Bleed Theme Background */}
+      {/* Homepage Top-Viewport Full-Bleed Theme Background */}
       {activePage === 'home' && (
         <div
           aria-hidden="true"
-          className="pointer-events-none select-none absolute inset-0 overflow-hidden z-0"
+          className="pointer-events-none select-none absolute top-0 inset-x-0 h-[100dvh] overflow-hidden z-0"
         >
           <div className="dark:hidden absolute inset-0 bg-[radial-gradient(ellipse_75%_55%_at_85%_100%,rgba(56,189,248,0.14)_0%,rgba(37,99,235,0.05)_45%,transparent_75%)]" />
           <div className="hidden dark:block absolute inset-0 bg-black">
@@ -1502,7 +1502,7 @@ function StudioApp() {
               className="w-full h-full object-cover object-[70%_85%]"
             />
             <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/35 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/60" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black" />
           </div>
         </div>
       )}
@@ -1510,77 +1510,73 @@ function StudioApp() {
       {/* Strict 3-Zone Top Bar (hidden only on standalone Open Workspace IDE view) */}
       {activePage !== 'workspace' && (
         <header
-          className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/85 ${
+          className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/80 ${
             activePage === 'home'
-              ? 'dark:bg-black/45'
+              ? 'dark:bg-black/25'
               : darkSurface === 'black'
                 ? 'dark:bg-black/80'
-                : 'dark:bg-[#020307]/85'
-          } backdrop-blur-xl border-b border-slate-200/80 dark:border-white/[0.08]`}
+                : 'dark:bg-[#09090B]/80'
+          } backdrop-blur-md border-b border-zinc-200/75 dark:border-white/[0.08]`}
         >
-          <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between gap-6">
+          <div className="max-w-6xl mx-auto px-5 sm:px-6 h-14 flex items-center justify-between gap-4">
             {/* Zone 1: Clean Brand Lockup */}
-            <button
-              type="button"
-              onClick={() => navigateTo('home')}
-              className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LostAtomWordmark className="text-[21px]" />
-            </button>
+            <div className="flex items-center sm:flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1 focus:outline-none"
+              >
+                <LostAtomWordmark className="text-[19px]" />
+              </button>
+            </div>
 
-            {/* Zone 2: Concise single-line nav links with real active states */}
-            <nav className="hidden sm:flex items-center gap-7 md:gap-9 text-[13px] font-medium text-slate-600 dark:text-slate-300/90">
-              <button
-                type="button"
-                onClick={() => navigateTo('projects')}
-                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
-                  activePage === 'projects'
-                    ? 'text-blue-600 dark:text-white font-semibold'
-                    : 'hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                Projects
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('workspace')}
-                className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
-              >
-                Open Workspace
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('community')}
-                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
-                  activePage === 'community'
-                    ? 'text-blue-600 dark:text-white font-semibold'
-                    : 'hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                Community
-              </button>
-              <button
-                type="button"
-                onClick={() => openPublishPage(null)}
-                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1 ${
-                  activePage === 'publish'
-                    ? 'text-blue-600 dark:text-white font-semibold'
-                    : 'hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                Publish
-              </button>
+            {/* Zone 2: Centered Flush Text Nav Tabs */}
+            <nav
+              aria-label="Primary navigation"
+              className="hidden sm:flex items-center h-full gap-7 md:gap-8 text-[13px] font-medium shrink-0"
+            >
+              {(
+                [
+                  { id: 'workspace', label: 'Open Workspace', onClick: () => navigateTo('workspace') },
+                  { id: 'projects', label: 'Projects', onClick: () => navigateTo('projects') },
+                  { id: 'publish', label: 'Publish', onClick: () => openPublishPage(null) },
+                  { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
+                ] as const
+              ).map((tab) => {
+                const isHighlighted =
+                  activePage === 'home' ? tab.id === 'workspace' : activePage === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={tab.onClick}
+                    className={`relative h-full px-1 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isHighlighted
+                        ? 'text-zinc-950 dark:text-white'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {isHighlighted && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 -bottom-px h-[1.5px] bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#38BDF8]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </nav>
 
-            {/* Zone 3: Theme Switch + Single Account Pill */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Zone 3: Minimal Theme Icon + Specular Glass Login / Account Capsule */}
+            <div className="flex items-center justify-end sm:flex-1 gap-2 shrink-0">
               <button
                 type="button"
                 onClick={toggleTheme}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border border-slate-200 dark:border-white/15 rounded-full bg-white dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                className="w-8 h-8 inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white rounded-full hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
               >
-                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               </button>
 
               {user ? (
@@ -1593,24 +1589,24 @@ function StudioApp() {
                     title={`${user.displayName || user.email || 'Account'} · ${
                       isAdmin ? 'Studio Owner' : 'Creator Profile'
                     }`}
-                    className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.1] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-8 inline-flex items-center gap-2 pl-1.5 pr-3 text-xs font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-black/45 hover:bg-zinc-100 dark:hover:bg-white/[0.08] border border-zinc-200/90 dark:border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_14px_rgba(0,0,0,0.4)] rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {user.photoURL ? (
                       <img
                         src={user.photoURL}
                         alt={user.displayName || 'Profile avatar'}
                         referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded-md object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                        className="w-5 h-5 rounded-full object-cover border border-zinc-200 dark:border-white/20 shrink-0"
                       />
                     ) : (
-                      <span className="w-5 h-5 rounded-md bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
+                      <span className="w-5 h-5 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
                         {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                       </span>
                     )}
                     <span className="hidden sm:inline max-w-[112px] truncate">
                       {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Profile'}
                     </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
                   </button>
 
                   {profileMenuOpen && (
@@ -1624,10 +1620,10 @@ function StudioApp() {
                             src={user.photoURL}
                             alt={user.displayName || 'Profile avatar'}
                             referrerPolicy="no-referrer"
-                            className="w-9 h-9 rounded-lg object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                            className="w-9 h-9 rounded-full object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
                           />
                         ) : (
-                          <span className="w-9 h-9 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-semibold flex items-center justify-center shrink-0">
+                          <span className="w-9 h-9 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-semibold flex items-center justify-center shrink-0">
                             {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                           </span>
                         )}
@@ -1710,27 +1706,10 @@ function StudioApp() {
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.1] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-8 inline-flex items-center gap-1.5 px-4 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-black/45 hover:bg-zinc-100 dark:hover:bg-white/[0.08] border border-zinc-200/90 dark:border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_14px_rgba(0,0,0,0.45)] rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                    />
-                  </svg>
-                  <span>Sign in</span>
+                  <span>Login</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-300 shrink-0" />
                 </button>
               )}
             </div>
@@ -1739,42 +1718,37 @@ function StudioApp() {
           {/* Mobile Page Navigation */}
           <nav
             aria-label="Mobile page navigation"
-            className="sm:hidden border-t border-slate-200/80 dark:border-white/[0.07] px-4 py-2 flex items-center gap-5 overflow-x-auto text-xs font-medium text-slate-500 dark:text-slate-400"
+            className="sm:hidden border-t border-zinc-200/75 dark:border-white/[0.08] px-4 flex items-center gap-5 overflow-x-auto text-xs font-medium text-zinc-500 dark:text-zinc-400 h-10"
           >
-            <button
-              type="button"
-              onClick={() => navigateTo('projects')}
-              className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'projects' ? 'text-blue-600 dark:text-white font-semibold' : ''
-              }`}
-            >
-              Projects
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateTo('workspace')}
-              className="whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Open Workspace
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateTo('community')}
-              className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'community' ? 'text-blue-600 dark:text-white font-semibold' : ''
-              }`}
-            >
-              Community
-            </button>
-            <button
-              type="button"
-              onClick={() => openPublishPage(null)}
-              className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                activePage === 'publish' ? 'text-blue-600 dark:text-white font-semibold' : ''
-              }`}
-            >
-              Publish
-            </button>
+            {(
+              [
+                { id: 'workspace', label: 'Open Workspace', onClick: () => navigateTo('workspace') },
+                { id: 'projects', label: 'Projects', onClick: () => navigateTo('projects') },
+                { id: 'publish', label: 'Publish', onClick: () => openPublishPage(null) },
+                { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
+              ] as const
+            ).map((tab) => {
+              const isHighlighted =
+                activePage === 'home' ? tab.id === 'workspace' : activePage === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={tab.onClick}
+                  className={`relative h-full whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center ${
+                    isHighlighted ? 'text-zinc-950 dark:text-white' : ''
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {isHighlighted && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 right-0 bottom-0 h-[1.5px] bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#38BDF8]"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </nav>
         </header>
       )}
@@ -2042,19 +2016,20 @@ function StudioApp() {
               )}
             </section>
         ) : (
-          /* Glossy Pitch-Black Single-Screen Hero */
-          <section className="relative z-10 flex-1 min-h-0 overflow-hidden flex items-center py-6 sm:py-8">
+          <>
+          {/* Glossy Pitch-Black Single-Screen Hero */}
+          <section className="relative z-10 min-h-[calc(100dvh-3.5rem)] overflow-hidden flex items-center py-8 sm:py-12">
             <div className="relative w-full max-w-6xl mx-auto px-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
                 {/* Left Column: Clean Typography, Single Focused Value Prop & Refined Actions */}
                 <div className="lg:col-span-5 flex flex-col justify-center">
-                  <div className="w-full max-w-[396px]">
+                  <div className="w-full max-w-[420px]">
                     <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
                       <span className="block">Build. Edit.</span>
                       <span className="block">Deploy.</span>
                     </h1>
 
-                    <p className="text-[15px] sm:text-base text-slate-600 dark:text-zinc-400 leading-[1.6] tracking-[0.005em] mb-7">
+                    <p className="text-[15px] sm:text-base text-slate-600 dark:text-zinc-400 leading-[1.6] tracking-[0.005em] mb-7 max-w-[396px]">
                       Clean web templates, live code editing, and instant hosting in one workspace.
                     </p>
 
@@ -2070,38 +2045,18 @@ function StudioApp() {
                       <button
                         type="button"
                         onClick={() => navigateTo('projects')}
-                        className="inline-flex items-center justify-center gap-2 h-10 px-5 text-[13px] font-medium text-slate-900 dark:text-zinc-200 bg-white hover:bg-slate-50 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-300 dark:border-white/[0.14] backdrop-blur-md rounded-lg transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center justify-center h-10 px-5 text-[13px] font-medium text-slate-800 hover:text-slate-950 dark:text-zinc-200 dark:hover:text-white bg-white hover:bg-slate-50 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] border border-slate-200 hover:border-slate-300 dark:border-white/[0.14] dark:hover:border-white/[0.24] rounded-lg transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        <LayoutGrid className="w-3.5 h-3.5 text-blue-600 dark:text-zinc-300" />
-                        <span>Browse Templates</span>
+                        Browse Templates
                       </button>
                     </div>
 
-                    <div className="pt-5 border-t border-slate-200/80 dark:border-white/[0.1] flex flex-wrap items-start justify-between gap-x-5 gap-y-3">
-                      <div>
-                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
-                          Instant Deploy
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
-                          Live in seconds
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
-                          Clean Code
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
-                          Editable source
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-medium tracking-tight text-slate-900 dark:text-zinc-200 whitespace-nowrap">
-                          Global Hosting
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-zinc-500 mt-0.5 whitespace-nowrap">
-                          Edge network
-                        </div>
-                      </div>
+                    <div className="pt-5 border-t border-slate-200/80 dark:border-white/[0.09] flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-slate-500 dark:text-zinc-400">
+                      <span className="whitespace-nowrap">Multi-file editor</span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
+                      <span className="whitespace-nowrap">GitHub &amp; Cloudflare deploy</span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
+                      <span className="whitespace-nowrap">Full source export</span>
                     </div>
                   </div>
                 </div>
@@ -2235,6 +2190,19 @@ function StudioApp() {
               </div>
             </div>
           </section>
+          <HomeSections
+            darkSurface={darkSurface}
+            projectCount={allProjects.length}
+            wordmark={<LostAtomWordmark className="text-[17px]" />}
+            onNavigate={(page) => {
+              if (page === 'publish') {
+                openPublishPage(null);
+              } else {
+                navigateTo(page);
+              }
+            }}
+          />
+          </>
         )}
       </main>
 

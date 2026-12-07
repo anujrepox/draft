@@ -16,6 +16,19 @@ import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { build as esbuildBuild } from 'esbuild';
 import { bundleWorkspaceForPreview } from './serverPreviewBundler.ts';
+import {
+  collectWorkspaceSyncChanges,
+  executeTerminalCommandStep,
+  formatVirtualCwd,
+  getOrCreateTerminalWorkspace,
+  listWorkspaceFolders,
+  parseCommandLine,
+  resetTerminalWorkspace,
+  snapshotTextFiles,
+  syncIncomingFilesToWorkspace,
+  type WorkspaceSyncFileInput,
+} from './serverTerminal.ts';
+import { AuditHttpError, runWorkspaceAiAudit, runWorkspacePreScan } from './serverAudit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -253,6 +266,26 @@ function getContentTypeForFile(filePath: string): string {
   if (lower.endsWith('.woff2')) return 'font/woff2';
   if (lower.endsWith('.woff')) return 'font/woff';
   if (lower.endsWith('.ttf')) return 'font/ttf';
+  if (lower.endsWith('.otf')) return 'font/otf';
+  if (lower.endsWith('.eot')) return 'application/vnd.ms-fontobject';
+  if (lower.endsWith('.glb')) return 'model/gltf-binary';
+  if (lower.endsWith('.gltf')) return 'model/gltf+json; charset=utf-8';
+  if (lower.endsWith('.bin') || lower.endsWith('.fbx') || lower.endsWith('.hdr') || lower.endsWith('.exr') || lower.endsWith('.basis')) {
+    return 'application/octet-stream';
+  }
+  if (lower.endsWith('.stl')) return 'model/stl';
+  if (lower.endsWith('.usdz')) return 'model/vnd.usdz+zip';
+  if (lower.endsWith('.ktx2')) return 'image/ktx2';
+  if (lower.endsWith('.wasm')) return 'application/wasm';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
   if (lower.endsWith('.xml')) return 'application/xml; charset=utf-8';
   return 'text/plain; charset=utf-8';
 }
@@ -394,6 +427,9 @@ interface IncomingDeployFile {
   content: string;
   isBinary?: boolean;
   dataUrl?: string;
+  deferredBinary?: boolean;
+  stagedBinary?: boolean;
+  assetSignature?: string;
 }
 
 interface DeployReadyFile {
@@ -517,6 +553,7 @@ async function buildStaticDeployFiles(params: {
   cssCode: string;
   jsCode: string;
   rawFiles?: unknown;
+  stagedAssets?: Map<string, Buffer>;
   customDomain?: unknown;
   includeHostingHeaders?: boolean;
   includeVercelConfig?: boolean;
@@ -532,7 +569,8 @@ async function buildStaticDeployFiles(params: {
         path: cleanPath,
         content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
         isBinary: Boolean(item.isBinary),
-        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 3000000) : undefined,
+        stagedBinary: Boolean(item.stagedBinary),
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 210000000) : undefined,
       });
     }
   }
@@ -588,7 +626,14 @@ async function buildStaticDeployFiles(params: {
       if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
         continue;
       }
-      if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
+      const stagedBuf = f.isBinary ? params.stagedAssets?.get(f.path.toLowerCase()) : undefined;
+      if (stagedBuf) {
+        outputFiles.push({
+          path: f.path,
+          buffer: stagedBuf,
+          contentType: getContentTypeForFile(f.path),
+        });
+      } else if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
         const base64Part = f.dataUrl.split(',')[1] || '';
         outputFiles.push({
           path: f.path,
@@ -605,7 +650,14 @@ async function buildStaticDeployFiles(params: {
     }
   } else if (incomingList.length > 0) {
     for (const f of incomingList) {
-      if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
+      const stagedBuf = f.isBinary ? params.stagedAssets?.get(f.path.toLowerCase()) : undefined;
+      if (stagedBuf) {
+        outputFiles.push({
+          path: f.path,
+          buffer: stagedBuf,
+          contentType: getContentTypeForFile(f.path),
+        });
+      } else if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
         const base64Part = f.dataUrl.split(',')[1] || '';
         outputFiles.push({
           path: f.path,
@@ -806,6 +858,7 @@ interface GitTreeItem {
   path: string;
   type: string;
   size?: number;
+  sha?: string;
 }
 
 async function extractWebsiteFilesFromRepo(
@@ -819,7 +872,13 @@ async function extractWebsiteFilesFromRepo(
   cssCode: string;
   jsCode: string;
   detectedFiles: string[];
-  files: Array<{ path: string; content: string }>;
+  files: Array<{
+    path: string;
+    content: string;
+    isBinary?: boolean;
+    mimeType?: string;
+    dataUrl?: string;
+  }>;
 }> {
   const repoRes = await githubFetch(`/repos/${owner}/${repo}`, accessToken);
   if (!repoRes.ok) {
@@ -841,14 +900,17 @@ async function extractWebsiteFilesFromRepo(
     throw new Error('Could not inspect repository file tree.');
   }
   const treeJson = (await treeRes.json()) as { tree?: GitTreeItem[] };
-  const blobs = (treeJson.tree || []).filter(
-    (item) =>
-      item.type === 'blob' &&
-      typeof item.size === 'number' &&
-      item.size <= 1000000 &&
-      !item.path.includes('node_modules/') &&
-      !item.path.startsWith('.'),
-  );
+  const binaryExtRegex = /\.(png|jpe?g|gif|webp|ico|avif|woff2?|ttf|otf|eot|glb|bin|stl|fbx|usdz|ktx2|hdr|exr|wasm|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
+  const textExtRegex = /\.(html?|css|scss|sass|less|m?js|cjs|jsx|tsx?|json|jsonc|gltf|obj|mtl|dae|svg|md|txt|xml|toml|ya?ml)$/i;
+
+  const blobs = (treeJson.tree || []).filter((item) => {
+    if (item.type !== 'blob' || typeof item.size !== 'number') return false;
+    if (item.path.includes('node_modules/') || item.path.startsWith('.')) return false;
+    if (binaryExtRegex.test(item.path)) {
+      return item.size <= 8_000_000;
+    }
+    return item.size <= 1_500_000;
+  });
 
   // Pick primary HTML, CSS, and JS files (prefer root or src/ or public/)
   const htmlFile =
@@ -868,8 +930,17 @@ async function extractWebsiteFilesFromRepo(
     throw new Error('No .html, .css, .js, or .tsx/.jsx website files found in that repository.');
   }
 
-  const readBlobText = async (filePath: string): Promise<string> => {
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+  const readBlobBase64 = async (item: GitTreeItem): Promise<string> => {
+    if (item.sha) {
+      const blobRes = await githubFetch(`/repos/${owner}/${repo}/git/blobs/${item.sha}`, accessToken);
+      if (blobRes.ok) {
+        const blobData = (await blobRes.json()) as { content?: string; encoding?: string };
+        if (blobData.content && blobData.encoding === 'base64') {
+          return blobData.content.replace(/\s+/g, '');
+        }
+      }
+    }
+    const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
     const contentRes = await githubFetch(
       `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${branch}`,
       accessToken,
@@ -877,14 +948,19 @@ async function extractWebsiteFilesFromRepo(
     if (!contentRes.ok) return '';
     const data = (await contentRes.json()) as { content?: string; encoding?: string };
     if (data.content && data.encoding === 'base64') {
-      return Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+      return data.content.replace(/\s+/g, '');
     }
     return '';
   };
 
-  const textExtRegex = /\.(html?|css|scss|sass|less|m?js|cjs|jsx|tsx?|json|svg|md|txt|xml|toml|ya?ml)$/i;
   const candidateBlobs = blobs
-    .filter((b) => textExtRegex.test(b.path) || b.path.endsWith('.htaccess') || b.path.endsWith('_headers'))
+    .filter(
+      (b) =>
+        textExtRegex.test(b.path) ||
+        binaryExtRegex.test(b.path) ||
+        b.path.endsWith('.htaccess') ||
+        b.path.endsWith('_headers'),
+    )
     .sort((a, b) => {
       const score = (p: string): number => {
         const lower = p.toLowerCase();
@@ -907,12 +983,29 @@ async function extractWebsiteFilesFromRepo(
     }
   }
 
-  const fetchedFiles = await Promise.all(
-    candidateBlobs.slice(0, 150).map(async (item) => ({
-      path: item.path,
-      content: (await readBlobText(item.path)).slice(0, 1000000),
-    })),
-  );
+  const fetchedFiles = (
+    await Promise.all(
+      candidateBlobs.slice(0, 150).map(async (item) => {
+        const base64Raw = await readBlobBase64(item);
+        if (binaryExtRegex.test(item.path)) {
+          if (!base64Raw) return null;
+          const mimeType = getContentTypeForFile(item.path).split(';')[0] || 'application/octet-stream';
+          return {
+            path: item.path,
+            content: '',
+            isBinary: true,
+            mimeType,
+            dataUrl: `data:${mimeType};base64,${base64Raw}`,
+          };
+        }
+        return {
+          path: item.path,
+          content: base64Raw ? Buffer.from(base64Raw, 'base64').toString('utf8').slice(0, 1000000) : '',
+          isBinary: false,
+        };
+      }),
+    )
+  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   const htmlRaw = (htmlFile ? fetchedFiles.find((f) => f.path === htmlFile.path)?.content : '') || '';
   const cssRaw = (cssFile ? fetchedFiles.find((f) => f.path === cssFile.path)?.content : '') || '';
@@ -943,6 +1036,7 @@ async function startServer() {
   app.use('/api/local-run', express.json({ limit: '50mb' }));
   app.use('/api/github', express.json({ limit: '50mb' }));
   app.use('/api/deploy', express.json({ limit: '50mb' }));
+  app.use('/api/workspace', express.json({ limit: '50mb' }));
   app.use(express.json({ limit: '5mb' }));
 
   // 0. Server-side in-memory TSX/TS/JSX/CSS preview bundler
@@ -986,12 +1080,14 @@ async function startServer() {
   // 0b. Local Node.js HTTP File Server & Script Runner
   interface LocalPreviewSession {
     files: Map<string, { buffer: Buffer; contentType: string }>;
+    assetSignatures: Map<string, string>;
+    pendingChunks: Map<string, Buffer[]>;
     entryHtmlPath: string;
     updatedAt: number;
   }
   const localPreviewSessions = new Map<string, LocalPreviewSession>();
   const LOCAL_PREVIEW_TTL_MS = 2 * 60 * 60 * 1000;
-  const MAX_LOCAL_PREVIEW_SESSIONS = 40;
+  const MAX_LOCAL_PREVIEW_SESSIONS = 24;
 
   function pruneLocalPreviewSessions(): void {
     const now = Date.now();
@@ -1032,7 +1128,10 @@ async function startServer() {
         path: cleanPath,
         content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
         isBinary: Boolean(item.isBinary),
-        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 3000000) : undefined,
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 210000000) : undefined,
+        deferredBinary: Boolean(item.deferredBinary),
+        assetSignature:
+          typeof item.assetSignature === 'string' ? item.assetSignature.slice(0, 200) : undefined,
       });
     }
 
@@ -1047,12 +1146,37 @@ async function startServer() {
         : null;
     const requestedEntry =
       typeof req.body?.entryPath === 'string' ? sanitizeDeployRelativePath(req.body.entryPath) : '';
+    const existingSession = requestedToken ? localPreviewSessions.get(requestedToken) : undefined;
 
     try {
       const fileMap = new Map<string, { buffer: Buffer; contentType: string }>();
+      const nextSignatures = new Map<string, string>();
+      const missingBinaryPaths: string[] = [];
       let entryHtmlPath = 'index.html';
 
       let buildError: string | undefined;
+
+      const handleBinaryEntry = (f: IncomingDeployFile) => {
+        const key = f.path.toLowerCase();
+        if (f.deferredBinary) {
+          const cachedAsset = existingSession?.files.get(key);
+          const cachedSig = existingSession?.assetSignatures.get(key);
+          if (cachedAsset && f.assetSignature && cachedSig === f.assetSignature) {
+            fileMap.set(key, cachedAsset);
+            nextSignatures.set(key, cachedSig);
+          } else {
+            missingBinaryPaths.push(f.path);
+          }
+          return;
+        }
+        if (f.dataUrl && f.dataUrl.includes(',')) {
+          const base64Part = f.dataUrl.split(',')[1] || '';
+          fileMap.set(key, {
+            buffer: Buffer.from(base64Part, 'base64'),
+            contentType: getContentTypeForFile(f.path),
+          });
+        }
+      };
 
       if (needsServerDeployBundle(incomingList)) {
         const bundleRes = await bundleWorkspaceForPreview(incomingList, requestedEntry || null);
@@ -1124,13 +1248,9 @@ async function startServer() {
             if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
               continue;
             }
-            if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
-              const base64Part = f.dataUrl.split(',')[1] || '';
-              fileMap.set(f.path.toLowerCase(), {
-                buffer: Buffer.from(base64Part, 'base64'),
-                contentType: getContentTypeForFile(f.path),
-              });
-            } else if (!f.isBinary) {
+            if (f.isBinary) {
+              handleBinaryEntry(f);
+            } else {
               fileMap.set(f.path.toLowerCase(), {
                 buffer: Buffer.from(f.content, 'utf8'),
                 contentType: getContentTypeForFile(f.path),
@@ -1146,13 +1266,9 @@ async function startServer() {
         }
       } else {
         for (const f of incomingList) {
-          if (f.isBinary && f.dataUrl && f.dataUrl.includes(',')) {
-            const base64Part = f.dataUrl.split(',')[1] || '';
-            fileMap.set(f.path.toLowerCase(), {
-              buffer: Buffer.from(base64Part, 'base64'),
-              contentType: getContentTypeForFile(f.path),
-            });
-          } else if (!f.isBinary) {
+          if (f.isBinary) {
+            handleBinaryEntry(f);
+          } else {
             fileMap.set(f.path.toLowerCase(), {
               buffer: Buffer.from(f.content, 'utf8'),
               contentType: getContentTypeForFile(f.path),
@@ -1187,6 +1303,8 @@ async function startServer() {
       const token = requestedToken || crypto.randomBytes(12).toString('hex');
       localPreviewSessions.set(token, {
         files: fileMap,
+        assetSignatures: nextSignatures,
+        pendingChunks: new Map(),
         entryHtmlPath,
         updatedAt: Date.now(),
       });
@@ -1197,8 +1315,9 @@ async function startServer() {
           entryHtmlPath && entryHtmlPath !== 'index.html'
             ? `/local-preview/${token}/${entryHtmlPath}`
             : `/local-preview/${token}/`,
-        fileCount: fileMap.size,
+        fileCount: fileMap.size + missingBinaryPaths.length,
         entryHtmlPath,
+        missingBinaryPaths,
         ...(buildError ? { buildError } : {}),
       });
     } catch (err) {
@@ -1207,6 +1326,78 @@ async function startServer() {
       });
     }
   });
+
+  app.post(
+    '/api/local-run/upload-chunk',
+    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+    (req, res) => {
+      if (!validateMutationOrigin(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+      const token = typeof req.query.token === 'string' ? req.query.token : '';
+      const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const signature = typeof req.query.signature === 'string' ? req.query.signature.slice(0, 200) : '';
+      const chunkIndex = Number(req.query.chunkIndex);
+      const totalChunks = Number(req.query.totalChunks);
+
+      if (!/^[a-f0-9]{24}$/.test(token)) {
+        res.status(400).json({ error: 'Invalid preview session token.' });
+        return;
+      }
+      const session = localPreviewSessions.get(token);
+      if (!session) {
+        res.status(404).json({ error: 'Local preview session expired.' });
+        return;
+      }
+      const cleanPath = sanitizeDeployRelativePath(rawPath);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) {
+        res.status(400).json({ error: 'Invalid asset path.' });
+        return;
+      }
+      if (
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 80 ||
+        chunkIndex < 0 ||
+        chunkIndex >= totalChunks
+      ) {
+        res.status(400).json({ error: 'Invalid chunk indices.' });
+        return;
+      }
+      const chunkBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const key = cleanPath.toLowerCase();
+      session.updatedAt = Date.now();
+
+      if (chunkIndex === 0) {
+        session.pendingChunks.set(key, [chunkBuf]);
+      } else {
+        const list = session.pendingChunks.get(key) || [];
+        list[chunkIndex] = chunkBuf;
+        session.pendingChunks.set(key, list);
+      }
+
+      if (chunkIndex === totalChunks - 1) {
+        const list = session.pendingChunks.get(key) || [chunkBuf];
+        session.pendingChunks.delete(key);
+        const merged = Buffer.concat(list.map((b) => b || Buffer.alloc(0)));
+        if (merged.byteLength > 155_000_000) {
+          res.status(413).json({ error: 'Asset exceeds 150 MB binary limit.' });
+          return;
+        }
+        session.files.set(key, {
+          buffer: merged,
+          contentType: getContentTypeForFile(cleanPath),
+        });
+        if (signature) {
+          session.assetSignatures.set(key, signature);
+        }
+      }
+
+      res.json({ ok: true, chunkIndex, totalChunks });
+    },
+  );
 
   const serveLocalPreviewAsset = (req: express.Request, res: express.Response) => {
     const token = typeof req.params.token === 'string' ? req.params.token : '';
@@ -3196,6 +3387,305 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/local-run/terminal/exec', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const rawCommand = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    const rawFiles = Array.isArray(req.body?.files) ? (req.body.files as WorkspaceSyncFileInput[]) : [];
+    const rawFolders = Array.isArray(req.body?.folders)
+      ? req.body.folders.filter((f: unknown): f is string => typeof f === 'string')
+      : [];
+    const requestedWorkspaceId =
+      typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : undefined;
+
+    if (!rawCommand || rawCommand.length > 4000) {
+      res.status(400).json({ error: 'A valid terminal command is required.' });
+      return;
+    }
+
+    if (activeRunSessions.size >= MAX_ACTIVE_RUN_SESSIONS) {
+      const oldestKey = activeRunSessions.keys().next().value;
+      if (oldestKey) {
+        activeRunSessions.get(oldestKey)?.stopProcess('Session limit reached.');
+      }
+    }
+
+    const ws = getOrCreateTerminalWorkspace(requestedWorkspaceId);
+    const sessionId = crypto.randomBytes(16).toString('hex');
+    const startMs = Date.now();
+
+    res.status(200);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        // ignore broken client pipe
+      }
+    };
+
+    let cleanedUp = false;
+    const TERM_IDLE_TIMEOUT_MS = 90_000;
+    const TERM_MAX_DURATION_MS = 180_000;
+    const TERM_MAX_OUTPUT_BYTES = 256 * 1024;
+
+    const session: ActiveRunSession = {
+      id: sessionId,
+      tempDir: ws.rootDir,
+      child: null,
+      closed: false,
+      stdinClosed: false,
+      idleTimer: null,
+      maxTimer: null,
+      killTimer: null,
+      resetIdleTimer: () => {
+        if (session.closed) return;
+        if (session.idleTimer) clearTimeout(session.idleTimer);
+        session.idleTimer = setTimeout(() => {
+          session.stopProcess('Command timed out due to inactivity (90s).');
+        }, TERM_IDLE_TIMEOUT_MS);
+      },
+      stopProcess: (reason?: string) => {
+        if (session.closed) return;
+        session.closed = true;
+        if (reason) {
+          writeEvent({ type: 'warn', text: reason });
+        }
+        const proc = session.child;
+        if (proc && !proc.killed) {
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          session.killTimer = setTimeout(() => {
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }, 350);
+        } else {
+          session.cleanup();
+        }
+      },
+      cleanup: () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (session.idleTimer) {
+          clearTimeout(session.idleTimer);
+          session.idleTimer = null;
+        }
+        if (session.maxTimer) {
+          clearTimeout(session.maxTimer);
+          session.maxTimer = null;
+        }
+        if (session.killTimer) {
+          clearTimeout(session.killTimer);
+          session.killTimer = null;
+        }
+        activeRunSessions.delete(sessionId);
+        // Preserve ws.rootDir across commands so node_modules and cwd persist
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+      },
+    };
+
+    activeRunSessions.set(sessionId, session);
+    session.maxTimer = setTimeout(() => {
+      session.stopProcess('Command reached maximum runtime limit (180s).');
+    }, TERM_MAX_DURATION_MS);
+    session.resetIdleTimer();
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        session.stopProcess();
+      }
+    });
+
+    try {
+      syncIncomingFilesToWorkspace(ws, rawFiles, rawFolders);
+      const beforeSnapshot = snapshotTextFiles(ws.rootDir);
+
+      writeEvent({
+        type: 'session',
+        sessionId,
+        workspaceId: ws.id,
+        cwd: formatVirtualCwd(ws.rootDir, ws.cwd),
+      });
+
+      const parsed = parseCommandLine(rawCommand);
+      if (parsed.error) {
+        writeEvent({ type: 'stderr', text: `${parsed.error}\n` });
+        writeEvent({
+          type: 'exit',
+          ok: false,
+          exitCode: 2,
+          durationMs: Date.now() - startMs,
+        });
+        session.cleanup();
+        return;
+      }
+
+      if (parsed.steps.length === 0) {
+        writeEvent({
+          type: 'exit',
+          ok: true,
+          exitCode: 0,
+          durationMs: Date.now() - startMs,
+        });
+        session.cleanup();
+        return;
+      }
+
+      const totalOutputBytesRef = { count: 0 };
+      let lastExitCode = 0;
+
+      for (let i = 0; i < parsed.steps.length; i++) {
+        if (session.closed) break;
+        const step = parsed.steps[i];
+        if (i > 0) {
+          const prevConnector = parsed.steps[i - 1].connectorAfter;
+          if (prevConnector === '&&' && lastExitCode !== 0) continue;
+          if (prevConnector === '||' && lastExitCode === 0) continue;
+        }
+
+        const result = await executeTerminalCommandStep({
+          step,
+          ws,
+          hostRootDir: __dirname,
+          session,
+          writeEvent,
+          totalOutputBytesRef,
+          maxOutputBytes: TERM_MAX_OUTPUT_BYTES,
+        });
+
+        if (result.clearScreen) {
+          writeEvent({ type: 'clear' });
+        }
+        lastExitCode = result.exitCode;
+      }
+
+      const afterFolders = listWorkspaceFolders(ws.rootDir);
+      const syncPayload = collectWorkspaceSyncChanges(ws, beforeSnapshot, afterFolders);
+
+      writeEvent({
+        type: 'cwd',
+        cwd: formatVirtualCwd(ws.rootDir, ws.cwd),
+      });
+      writeEvent({
+        type: 'sync',
+        updatedFiles: syncPayload.updatedFiles,
+        deletedPaths: syncPayload.deletedPaths,
+        folders: syncPayload.folders,
+      });
+      writeEvent({
+        type: 'exit',
+        ok: lastExitCode === 0 && !session.closed,
+        exitCode: session.closed ? 130 : lastExitCode,
+        durationMs: Date.now() - startMs,
+      });
+      session.cleanup();
+    } catch (err) {
+      writeEvent({
+        type: 'stderr',
+        text: `${err instanceof Error ? err.message : 'Unable to execute command.'}\n`,
+      });
+      writeEvent({
+        type: 'exit',
+        ok: false,
+        exitCode: 1,
+        durationMs: Date.now() - startMs,
+      });
+      session.cleanup();
+    }
+  });
+
+  app.post('/api/local-run/terminal/reset', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const workspaceId = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : '';
+    const reset = resetTerminalWorkspace(workspaceId);
+    res.json({ ok: true, reset });
+  });
+
+  app.post('/api/workspace/audit/prescan', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const projectTitle =
+      typeof req.body?.projectTitle === 'string' ? req.body.projectTitle.slice(0, 120) : 'Untitled Project';
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    if (!rawFiles || rawFiles.length === 0) {
+      res.status(400).json({ error: 'Workspace files are required to run a site test and audit.' });
+      return;
+    }
+
+    try {
+      const preScan = await runWorkspacePreScan({
+        projectTitle,
+        files: rawFiles,
+      });
+      res.json(preScan);
+    } catch (err) {
+      if (err instanceof AuditHttpError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to complete workspace pre-scan.',
+      });
+    }
+  });
+
+  app.post('/api/workspace/audit', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const projectTitle =
+      typeof req.body?.projectTitle === 'string' ? req.body.projectTitle.slice(0, 120) : 'Untitled Project';
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    if (!rawFiles || rawFiles.length === 0) {
+      res.status(400).json({ error: 'Workspace files are required to run a site test and audit.' });
+      return;
+    }
+
+    try {
+      const report = await runWorkspaceAiAudit({
+        projectTitle,
+        files: rawFiles,
+      });
+      res.json(report);
+    } catch (err) {
+      if (err instanceof AuditHttpError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to complete website audit.',
+      });
+    }
+  });
+
   // 1. GitHub connection status & callback info
   app.get('/api/github/status', (req, res) => {
     const session = getSessionFromReq(req);
@@ -4257,6 +4747,121 @@ async function startServer() {
   // Hosting Integrations: Netlify, Vercel, Cloudflare Pages, Firebase Hosting, Hostinger
   // ============================================================================
 
+  // Chunked Large-Asset Staging for Hosting Deploys (up to 150 MB per binary)
+  interface StagedDeploySession {
+    files: Map<string, Buffer>;
+    pendingChunks: Map<string, Buffer[]>;
+    updatedAt: number;
+  }
+  const stagedDeploySessions = new Map<string, StagedDeploySession>();
+  const STAGED_DEPLOY_TTL_MS = 20 * 60 * 1000;
+
+  function pruneStagedDeploySessions(): void {
+    const now = Date.now();
+    for (const [k, s] of stagedDeploySessions.entries()) {
+      if (now - s.updatedAt > STAGED_DEPLOY_TTL_MS) {
+        stagedDeploySessions.delete(k);
+      }
+    }
+    while (stagedDeploySessions.size > 16) {
+      const oldest = stagedDeploySessions.keys().next().value;
+      if (!oldest) break;
+      stagedDeploySessions.delete(oldest);
+    }
+  }
+
+  function resolveStagedDeployAssets(rawToken: unknown): Map<string, Buffer> | undefined {
+    if (typeof rawToken !== 'string' || !/^[a-f0-9]{24}$/.test(rawToken)) return undefined;
+    const session = stagedDeploySessions.get(rawToken);
+    if (!session) return undefined;
+    session.updatedAt = Date.now();
+    return session.files;
+  }
+
+  app.post('/api/deploy/stage-init', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    pruneStagedDeploySessions();
+    const stagingToken = crypto.randomBytes(12).toString('hex');
+    stagedDeploySessions.set(stagingToken, {
+      files: new Map(),
+      pendingChunks: new Map(),
+      updatedAt: Date.now(),
+    });
+    res.json({ stagingToken });
+  });
+
+  app.post(
+    '/api/deploy/upload-chunk',
+    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+    (req, res) => {
+      if (!validateMutationOrigin(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+      const token = typeof req.query.token === 'string' ? req.query.token : '';
+      const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const chunkIndex = Number(req.query.chunkIndex);
+      const totalChunks = Number(req.query.totalChunks);
+
+      if (!/^[a-f0-9]{24}$/.test(token)) {
+        res.status(400).json({ error: 'Invalid deploy staging token.' });
+        return;
+      }
+      const session = stagedDeploySessions.get(token);
+      if (!session) {
+        res.status(404).json({ error: 'Deploy staging session expired.' });
+        return;
+      }
+      const cleanPath = sanitizeDeployRelativePath(rawPath);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) {
+        res.status(400).json({ error: 'Invalid asset path.' });
+        return;
+      }
+      if (
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 80 ||
+        chunkIndex < 0 ||
+        chunkIndex >= totalChunks
+      ) {
+        res.status(400).json({ error: 'Invalid chunk indices.' });
+        return;
+      }
+      const chunkBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const key = cleanPath.toLowerCase();
+      session.updatedAt = Date.now();
+
+      if (chunkIndex === 0) {
+        session.pendingChunks.set(key, [chunkBuf]);
+      } else {
+        const list = session.pendingChunks.get(key) || [];
+        list[chunkIndex] = chunkBuf;
+        session.pendingChunks.set(key, list);
+      }
+
+      let complete = false;
+      let totalSize = chunkBuf.byteLength;
+      if (chunkIndex === totalChunks - 1) {
+        const list = session.pendingChunks.get(key) || [chunkBuf];
+        session.pendingChunks.delete(key);
+        const merged = Buffer.concat(list.map((b) => b || Buffer.alloc(0)));
+        if (merged.byteLength > 155_000_000) {
+          res.status(413).json({ error: 'Asset exceeds 150 MB binary limit.' });
+          return;
+        }
+        session.files.set(key, merged);
+        complete = true;
+        totalSize = merged.byteLength;
+      }
+
+      res.json({ ok: true, complete, size: totalSize });
+    },
+  );
+
   // Unified provider connection status
   app.get('/api/deploy/status', (req, res) => {
     const nf = getNamedSession<NetlifySessionPayload>(req, NETLIFY_COOKIE_NAME);
@@ -4560,6 +5165,7 @@ async function startServer() {
         cssCode,
         jsCode,
         rawFiles: req.body?.files,
+        stagedAssets: resolveStagedDeployAssets(req.body?.stagedAssetToken),
         customDomain: req.body?.customDomain,
         includeHostingHeaders: true,
       });
@@ -4828,6 +5434,7 @@ async function startServer() {
         cssCode,
         jsCode,
         rawFiles: req.body?.files,
+        stagedAssets: resolveStagedDeployAssets(req.body?.stagedAssetToken),
         customDomain: req.body?.customDomain,
         includeHostingHeaders: true,
       });
@@ -5160,6 +5767,7 @@ async function startServer() {
         cssCode,
         jsCode,
         rawFiles: req.body?.files,
+        stagedAssets: resolveStagedDeployAssets(req.body?.stagedAssetToken),
         customDomain: req.body?.customDomain,
         includeHostingHeaders: false,
       });
@@ -5371,6 +5979,7 @@ async function startServer() {
         cssCode,
         jsCode,
         rawFiles: req.body?.files,
+        stagedAssets: resolveStagedDeployAssets(req.body?.stagedAssetToken),
         customDomain: req.body?.customDomain,
         includeHostingHeaders: false,
         includeVercelConfig: true,
@@ -5568,6 +6177,7 @@ async function startServer() {
         cssCode,
         jsCode,
         rawFiles: req.body?.files,
+        stagedAssets: resolveStagedDeployAssets(req.body?.stagedAssetToken),
         customDomain: req.body?.customDomain,
         includeHostingHeaders: false,
         includeHtaccess: true,

@@ -711,7 +711,12 @@ if (RootComponent && mountNode && !mountNode.hasChildNodes()) {
         }
 
         const lower = file.path.toLowerCase();
-        if (file.isBinary || /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|mp4|webm)$/i.test(lower)) {
+        if (
+          file.isBinary ||
+          /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|m4a|aac|flac|glb|bin|stl|fbx|usdz|ktx2|basis|hdr|exr|wasm)$/i.test(
+            lower,
+          )
+        ) {
           const exported = file.dataUrl || '';
           return {
             contents: `export default ${JSON.stringify(exported)};`,
@@ -735,7 +740,7 @@ if (RootComponent && mountNode && !mountNode.hasChildNodes()) {
             loader: 'css',
           };
         }
-        if (lower.endsWith('.json') || lower.endsWith('.jsonc')) {
+        if (lower.endsWith('.json') || lower.endsWith('.jsonc') || lower.endsWith('.gltf')) {
           return { contents: file.content, loader: 'json' };
         }
         if (lower.endsWith('.tsx')) {
@@ -747,7 +752,13 @@ if (RootComponent && mountNode && !mountNode.hasChildNodes()) {
         if (lower.endsWith('.jsx')) {
           return { contents: file.content, loader: 'jsx' };
         }
-        if (lower.endsWith('.md') || lower.endsWith('.txt')) {
+        if (
+          lower.endsWith('.md') ||
+          lower.endsWith('.txt') ||
+          lower.endsWith('.obj') ||
+          lower.endsWith('.mtl') ||
+          lower.endsWith('.dae')
+        ) {
           return {
             contents: `export default ${JSON.stringify(file.content)};`,
             loader: 'js',
