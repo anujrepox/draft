@@ -3,14 +3,12 @@ import {
   ArrowRight,
   Check,
   ClipboardPaste,
-  Folder,
-  FolderOpen,
   FolderTree,
   X,
 } from 'lucide-react';
 import { WorkspaceFile } from '../types';
 import { parseProjectStructure } from '../utils/structureParser';
-import { LanguageFileIcon } from './ProviderLogos';
+import { FolderSolidIcon, LanguageFileIcon } from './ProviderLogos';
 
 interface BulkStructureModalProps {
   isOpen: boolean;
@@ -290,7 +288,7 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
             {/* Target Folder Bar */}
             <div className="px-4 py-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-900/30 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <FolderSolidIcon open className="w-3.5 h-3.5 shrink-0" />
                 <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400 shrink-0">
                   Create in
                 </span>
@@ -399,7 +397,7 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
                             />
                           )}
                           {row.kind === 'folder' ? (
-                            <Folder className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                            <FolderSolidIcon className="w-4 h-4 shrink-0" />
                           ) : (
                             <LanguageFileIcon
                               language={displayName}

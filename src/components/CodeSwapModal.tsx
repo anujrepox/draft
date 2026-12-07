@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
-  FileCode2,
   Plus,
   RotateCcw,
   Search,
@@ -21,6 +20,7 @@ import {
   findCodeBlockMatchesInText,
   resolveNonOverlappingCodeBlockItems,
 } from '../utils/findReplace';
+import { LanguageFileIcon } from './ProviderLogos';
 
 interface UndoEntry {
   path: string;
@@ -848,7 +848,7 @@ export const CodeSwapModal: React.FC<CodeSwapModalProps> = ({
                             #{item.pairIndex + 1}
                           </span>
                         )}
-                        <FileCode2 className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                        <LanguageFileIcon language={m.filePath} className="w-3.5 h-3.5 shrink-0" />
                         <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
                           {m.filePath}
                         </span>

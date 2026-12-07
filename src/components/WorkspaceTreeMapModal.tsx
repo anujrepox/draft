@@ -9,8 +9,6 @@ import {
   ChevronsUpDown,
   FilePlus,
   Film,
-  Folder,
-  FolderOpen,
   FolderPlus,
   Maximize2,
   Minimize2,
@@ -24,7 +22,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { WorkspaceFile } from '../types';
-import { LanguageFileIcon } from './ProviderLogos';
+import { FolderSolidIcon, LanguageFileIcon } from './ProviderLogos';
 
 export interface TreeMapDragItem {
   type: 'file' | 'dir';
@@ -147,11 +145,7 @@ function renderNodeIcon(
     return <Network className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-200 shrink-0" />;
   }
   if (type === 'dir') {
-    return isCollapsed ? (
-      <Folder className="w-3.5 h-3.5 text-amber-500/90 dark:text-amber-400/90 shrink-0" />
-    ) : (
-      <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 dark:text-amber-400/90 shrink-0" />
-    );
+    return <FolderSolidIcon open={!isCollapsed} className="w-4 h-4 shrink-0" />;
   }
   if (
     file?.isBinary &&

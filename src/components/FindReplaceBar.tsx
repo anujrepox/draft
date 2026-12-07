@@ -4,13 +4,13 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  FileCode2,
   Replace,
   ReplaceAll,
   Search,
   X,
 } from 'lucide-react';
 import { FindReplaceOptions, TextMatch } from '../utils/findReplace';
+import { LanguageFileIcon } from './ProviderLogos';
 
 export interface ProjectSearchFileResult {
   path: string;
@@ -460,7 +460,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
                       ) : (
                         <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
                       )}
-                      <FileCode2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      <LanguageFileIcon language={group.path} className="w-3.5 h-3.5 shrink-0" />
                       <span className="text-[11px] font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                         {group.path}
                       </span>

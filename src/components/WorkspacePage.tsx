@@ -3,8 +3,6 @@ import {
   Upload,
   FolderArchive,
   FolderUp,
-  Folder,
-  FolderOpen,
   FolderPlus,
   FolderTree,
   FilePlus,
@@ -210,7 +208,7 @@ import { ShortcutsModal } from './ShortcutsModal';
 import { TerminalDockMode, TerminalPanel, TerminalQuickCommand } from './TerminalPanel';
 import { TodoListPanel } from './TodoListPanel';
 import { SiteAuditModal } from './SiteAuditModal';
-import { GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
+import { FolderSolidIcon, GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
 import {
   FindReplaceOptions,
   TextMatch,
@@ -5662,7 +5660,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               onSubmit={handleConfirmRenameFolder}
               className="pl-1.5 pr-1 py-0.5 flex items-center gap-1"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
+              <FolderSolidIcon open className="w-4 h-4 shrink-0" />
               <input
                 type="text"
                 autoFocus
@@ -5730,11 +5728,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 ) : (
                   <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 )}
-                {isCollapsed ? (
-                  <Folder className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
-                ) : (
-                  <FolderOpen className="w-3.5 h-3.5 text-amber-500/90 shrink-0" />
-                )}
+                <FolderSolidIcon open={!isCollapsed} className="w-4 h-4 shrink-0" />
                 <span className="truncate font-medium">{node.name}</span>
                 {isCollapsed && folderFileCount > 0 && (
                   <span className="text-[10px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">

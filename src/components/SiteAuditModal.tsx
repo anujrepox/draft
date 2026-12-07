@@ -8,9 +8,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  FileCode2,
-  Folder,
-  FolderOpen,
   LayoutList,
   Loader2,
   RefreshCw,
@@ -18,6 +15,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { FolderSolidIcon, LanguageFileIcon } from './ProviderLogos';
 import { WorkspaceFile } from '../types';
 import {
   AuditCategory,
@@ -464,11 +462,7 @@ export const SiteAuditModal: React.FC<SiteAuditModalProps> = ({
                 ) : (
                   <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 )}
-                {isExpanded ? (
-                  <FolderOpen className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                ) : (
-                  <Folder className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                )}
+                <FolderSolidIcon open={isExpanded} className="w-4 h-4 shrink-0" />
                 <span className="truncate font-medium">{node.name}</span>
               </span>
               {node.issueCount > 0 && (
@@ -500,7 +494,7 @@ export const SiteAuditModal: React.FC<SiteAuditModalProps> = ({
           }`}
         >
           <span className="flex items-center gap-1.5 min-w-0">
-            <FileCode2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            <LanguageFileIcon language={node.name} className="w-4 h-4 shrink-0" />
             <span className="truncate">{node.name}</span>
           </span>
           {node.issueCount > 0 ? (

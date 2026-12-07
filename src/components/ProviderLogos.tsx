@@ -144,31 +144,61 @@ export const ReactFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) =>
   </svg>
 );
 
+export const FolderSolidIcon: React.FC<{ open?: boolean; className?: string }> = ({
+  open = false,
+  className = 'w-4 h-4',
+}) =>
+  open ? (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4.1c.66 0 1.29.26 1.76.73L12.6 6h5.9A2.5 2.5 0 0 1 21 8.5v2H5.8a2 2 0 0 0-1.94 1.52L2.5 17.5V6.5Z"
+        fill="#D97706"
+      />
+      <path
+        d="M5.4 8.5h13.2a1 1 0 0 1 1 1v1.2H5.8a2 2 0 0 0-1.4.57V9.5a1 1 0 0 1 1-1Z"
+        fill="#FEF3C7"
+      />
+      <path
+        d="M4.2 12.1a1.6 1.6 0 0 1 1.55-1.2h15.3c.98 0 1.7.92 1.46 1.87l-1.35 5.4A2.2 2.2 0 0 1 19.03 20H4.5A2 2 0 0 1 2.56 17.5l1.64-5.4Z"
+        fill="#F59E0B"
+      />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.4c.68 0 1.33.27 1.81.75L12.7 6.2H19A2.5 2.5 0 0 1 21.5 8.7v2H2.5V6.5Z"
+        fill="#D97706"
+      />
+      <rect x="2.5" y="7.5" width="19" height="12.5" rx="2.4" fill="#F59E0B" />
+    </svg>
+  );
+
 export const JsonFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <rect x="2.5" y="2.5" width="19" height="19" rx="3.2" fill="#D97706" />
     <path
-      d="M8.5 5C6.8 5 6 5.9 6 7.4v2.3c0 1.1-.5 1.8-1.5 2.1v.4c1 .3 1.5 1 1.5 2.1v2.3c0 1.5.8 2.4 2.5 2.4"
-      stroke="#F59E0B"
-      strokeWidth="2.1"
+      d="M9.4 7.2c-1.2 0-1.8.65-1.8 1.8v1.5c0 .75-.38 1.25-1.05 1.45v.1c.67.2 1.05.7 1.05 1.45V15c0 1.15.6 1.8 1.8 1.8"
+      stroke="#FFFFFF"
+      strokeWidth="1.9"
       strokeLinecap="round"
     />
     <path
-      d="M15.5 5c1.7 0 2.5.9 2.5 2.4v2.3c0 1.1.5 1.8 1.5 2.1v.4c-1 .3-1.5 1-1.5 2.1v2.3c0 1.5-.8 2.4-2.5 2.4"
-      stroke="#F59E0B"
-      strokeWidth="2.1"
+      d="M14.6 7.2c1.2 0 1.8.65 1.8 1.8v1.5c0 .75.38 1.25 1.05 1.45v.1c-.67.2-1.05.7-1.05 1.45V15c0 1.15-.6 1.8-1.8 1.8"
+      stroke="#FFFFFF"
+      strokeWidth="1.9"
       strokeLinecap="round"
     />
-    <circle cx="12" cy="12" r="1.4" fill="#F59E0B" />
+    <circle cx="12" cy="12" r="1.25" fill="#FFFFFF" />
   </svg>
 );
 
 export const MarkdownFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-    <rect x="2.5" y="5" width="19" height="14" rx="2.5" stroke="#0284C7" strokeWidth="1.8" />
+    <rect x="2" y="4.5" width="20" height="15" rx="3" fill="#0284C7" />
     <path
-      d="M5.5 15V9l2.6 3.2L10.7 9v6M15.8 9v6m0 0-2-2m2 2 2-2"
-      stroke="#0284C7"
-      strokeWidth="1.8"
+      d="M5.5 15V9l2.6 3.2L10.7 9v6M16.2 8.8v6.2m0 0-2.1-2.1m2.1 2.1 2.1-2.1"
+      stroke="#FFFFFF"
+      strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
@@ -177,14 +207,11 @@ export const MarkdownFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' })
 
 export const ImageAssetFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-    <rect x="3" y="4" width="18" height="16" rx="2.5" stroke="#10B981" strokeWidth="1.8" />
-    <circle cx="8.5" cy="9.5" r="1.6" fill="#10B981" />
+    <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="#10B981" />
+    <circle cx="8.3" cy="9.2" r="1.8" fill="#FFFFFF" />
     <path
-      d="M4.5 17.5 9.8 12l3.4 3.4 2.3-2.3 4 4.4"
-      stroke="#10B981"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      d="M4.8 17.8 9.9 12.2l3.1 3.2 2.4-2.5 3.8 4.9H4.8Z"
+      fill="#FFFFFF"
     />
   </svg>
 );
@@ -259,18 +286,21 @@ export const PythonFileIcon: React.FC<LogoProps> = ({ className = 'w-4 h-4' }) =
 );
 
 export const GenericCodeFileIcon: React.FC<{ color?: string; className?: string }> = ({
-  color = '#71717A',
+  color = '#64748B',
   className = 'w-4 h-4',
 }) => (
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
     <path
-      d="M6 3h8l4 4v14H6V3Z"
-      stroke={color}
-      strokeWidth="1.8"
-      strokeLinejoin="round"
+      d="M5 3.5A1.5 1.5 0 0 1 6.5 2H14l5 5v13.5A1.5 1.5 0 0 1 17.5 22h-11A1.5 1.5 0 0 1 5 20.5v-17Z"
+      fill={color}
     />
-    <path d="M14 3v4h4" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
-    <path d="M9 12h6M9 15.5h4" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+    <path d="M14 2v3.5A1.5 1.5 0 0 0 15.5 7H19L14 2Z" fill="#FFFFFF" fillOpacity="0.45" />
+    <path
+      d="M8.5 12h7M8.5 15.5h4.5"
+      stroke="#FFFFFF"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+    />
   </svg>
 );
 
@@ -353,23 +383,14 @@ export const LanguageFileIcon: React.FC<{ language: string; className?: string }
   ) {
     return (
       <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-        <path
-          d="M12 3L4.5 7.2v9.6L12 21l7.5-4.2V7.2L12 3z"
-          stroke="#06B6D4"
-          strokeWidth="1.8"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M4.5 7.2L12 11.4l7.5-4.2M12 11.4V21"
-          stroke="#06B6D4"
-          strokeWidth="1.6"
-          strokeLinejoin="round"
-        />
+        <path d="M12 2.5 4 7l8 4.5L20 7l-8-4.5Z" fill="#22D3EE" />
+        <path d="M4 7v10l8 4.5v-10L4 7Z" fill="#0891B2" />
+        <path d="M20 7v10l-8 4.5v-10L20 7Z" fill="#0E7490" />
       </svg>
     );
   }
   if (ext === 'toml' || ext === 'yaml' || ext === 'yml' || ext === 'htaccess' || ext === 'env') {
-    return <GenericCodeFileIcon color="#8B5CF6" className={className} />;
+    return <GenericCodeFileIcon color="#7C3AED" className={className} />;
   }
   return <GenericCodeFileIcon className={className} />;
 };
