@@ -372,6 +372,21 @@ const PYTHON_COMPLETIONS: CodeCompletionItem[] = [
   s('bool', 'type'),
   s('if __name__ == "__main__":', 'snippet', 'if __name__ == "__main__":\n    $0'),
   s('append', 'function', 'append($0)'),
+  s('import cv2', 'snippet', 'import cv2\nimport numpy as np\n$0', 'OpenCV & NumPy'),
+  s('cv2.VideoCapture', 'function', 'cv2.VideoCapture(${0:0})', 'Open camera or video feed'),
+  s('cv2.imshow', 'function', "cv2.imshow('${1:Frame}', ${0:frame})", 'Display vision frame'),
+  s('cv2.waitKey', 'function', 'cv2.waitKey(${0:1})', 'Yield frame & read key'),
+  s('cv2.destroyAllWindows', 'function', 'cv2.destroyAllWindows()', 'Close vision windows'),
+  s('cv2.detect_objects', 'function', 'cv2.detect_objects(${0:frame}, threshold=0.45)', 'AI COCO object detector'),
+  s('cv2.draw_detections', 'function', 'cv2.draw_detections(${0:frame}, detections)', 'Draw detection boxes & labels'),
+  s('cv2.cvtColor', 'function', 'cv2.cvtColor(${0:frame}, cv2.COLOR_BGR2HSV)', 'Convert color space'),
+  s('cv2.GaussianBlur', 'function', 'cv2.GaussianBlur(${0:frame}, (11, 11), 0)', 'Gaussian blur'),
+  s('cv2.inRange', 'function', 'cv2.inRange(${0:hsv}, lower, upper)', 'HSV mask threshold'),
+  s('cv2.findContours', 'function', 'cv2.findContours(${0:mask}, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)'),
+  s('cv2.circle', 'function', 'cv2.circle(${0:frame}, (x, y), radius, (0, 255, 255), 2)'),
+  s('cv2.rectangle', 'function', 'cv2.rectangle(${0:frame}, (x1, y1), (x2, y2), (0, 255, 0), 2)'),
+  s('cv2.line', 'function', 'cv2.line(${0:frame}, pt1, pt2, (0, 0, 255), 2)'),
+  s('cv2.putText', 'function', "cv2.putText(${0:frame}, text, (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 255), 2)"),
 ];
 
 const HTML_COMPLETIONS: CodeCompletionItem[] = [

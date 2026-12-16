@@ -1,11 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  Check,
-  ClipboardPaste,
-  FolderTree,
-  X,
-} from 'lucide-react';
+import { Check, ClipboardPaste, X } from 'lucide-react';
 import { WorkspaceFile } from '../types';
 import { parseProjectStructure } from '../utils/structureParser';
 import { FolderSolidIcon, LanguageFileIcon } from './ProviderLogos';
@@ -173,36 +167,36 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
   };
 
   const ctaLabel = (() => {
-    if (previewStats.rows.length > 0 && totalToCreate === 0) return 'Nothing New to Create';
-    if (totalToCreate === 0) return 'Create Structure';
+    if (previewStats.rows.length > 0 && totalToCreate === 0) return 'Nothing to create';
+    if (totalToCreate === 0) return 'Create';
     const parts: string[] = [];
     if (previewStats.newFolders.length > 0) {
       parts.push(
         `${previewStats.newFolders.length} ${
-          previewStats.newFolders.length === 1 ? 'Folder' : 'Folders'
+          previewStats.newFolders.length === 1 ? 'folder' : 'folders'
         }`,
       );
     }
     if (previewStats.newFiles.length > 0) {
       parts.push(
         `${previewStats.newFiles.length} ${
-          previewStats.newFiles.length === 1 ? 'File' : 'Files'
+          previewStats.newFiles.length === 1 ? 'file' : 'files'
         }`,
       );
     }
-    return `Create ${parts.join(' & ')}`;
+    return `Create ${parts.join(', ')}`;
   })();
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-zinc-950/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/60 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Bulk Create Folders and Files"
     >
       <div
-        className="animate-ui-pop w-full max-w-4xl max-h-[88vh] bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="animate-ui-pop w-full max-w-4xl max-h-[86vh] bg-white dark:bg-[#0B0B0D] border border-zinc-200 dark:border-white/[0.1] rounded-xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && totalToCreate > 0 && !isReadOnly) {
@@ -211,49 +205,44 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
           }
         }}
       >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-3 bg-white dark:bg-zinc-950">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-900 flex items-center justify-center shrink-0">
-              <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="font-display text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 truncate">
-                Bulk Create Structure
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                Paste folders and file paths to create them all at once.
-              </p>
-            </div>
+        {/* Clean Header */}
+        <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
+              Bulk Create
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+              Paste file paths or a folder tree to generate everything at once.
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Bulk Create"
-            className="p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors cursor-pointer shrink-0"
+            aria-label="Close"
+            className="w-7 h-7 inline-flex items-center justify-center text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-md transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Main Split Body */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200/80 dark:divide-zinc-800/80 overflow-hidden">
-          {/* Left: Input Surface */}
-          <div className="flex flex-col min-h-0 bg-white dark:bg-zinc-950 focus-within:bg-blue-50/[0.08] dark:focus-within:bg-blue-950/[0.08] transition-colors">
-            <div className="h-10 px-4 border-b border-zinc-200/70 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-zinc-50/70 dark:bg-zinc-900/40 shrink-0">
+        {/* Split Editor & Tree Preview */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200 dark:divide-white/[0.08] overflow-hidden">
+          {/* Left: Paths Input */}
+          <div className="flex flex-col min-h-0 bg-white dark:bg-[#0B0B0D]">
+            <div className="h-9 px-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
               <label
                 htmlFor="bulk-structure-input"
-                className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                className="text-xs font-medium text-zinc-600 dark:text-zinc-300"
               >
-                Paste Paths or Tree
+                Paths
               </label>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => void handlePaste()}
-                  className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-md transition-colors cursor-pointer"
+                  className="h-6 inline-flex items-center gap-1.5 px-2 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                 >
-                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <ClipboardPaste className="w-3 h-3" />
                   <span>Paste</span>
                 </button>
                 {rawInput && (
@@ -263,7 +252,7 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
                       setRawInput('');
                       setExcludedKeys({});
                     }}
-                    className="h-7 px-2 text-xs font-medium text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-md transition-colors cursor-pointer"
+                    className="h-6 px-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
                   >
                     Clear
                   </button>
@@ -282,24 +271,23 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
               disabled={isReadOnly}
               spellCheck={false}
               placeholder={`index.html\nstyles/main.css\nscripts/app.js\nassets/images/`}
-              className="flex-1 min-h-[250px] w-full px-4 py-3.5 text-[12.5px] leading-[1.65] font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none resize-none"
+              className="flex-1 min-h-[260px] w-full px-4 py-3.5 text-[12.5px] leading-[1.7] font-mono bg-transparent text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400/80 dark:placeholder:text-zinc-600 focus:outline-none resize-none"
             />
 
-            {/* Target Folder Bar */}
-            <div className="px-4 py-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-900/30 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+            {/* Target Folder */}
+            <div className="px-4 py-2.5 border-t border-zinc-200/80 dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <FolderSolidIcon open className="w-3.5 h-3.5 shrink-0" />
-                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400 shrink-0">
-                  Create in
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
+                  Target
                 </span>
                 <input
                   type="text"
                   list="bulk-existing-folders"
                   value={baseFolder}
                   onChange={(e) => setBaseFolder(e.target.value)}
-                  placeholder="Project root (/)"
+                  placeholder="/ (project root)"
                   aria-label="Target parent folder"
-                  className="flex-1 min-w-[130px] h-7.5 px-2.5 text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="flex-1 min-w-[130px] h-7 px-2.5 text-xs font-mono bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.1] rounded-md text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/30"
                 />
                 {availableWorkspaceFolders.length > 0 && (
                   <datalist id="bulk-existing-folders">
@@ -311,28 +299,28 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
               </div>
 
               {parsed.singleRootCandidate && (
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0">
+                <label className="inline-flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0">
                   <input
                     type="checkbox"
                     checked={stripSingleRoot}
                     onChange={(e) => setStripSingleRoot(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-white cursor-pointer"
                   />
                   <span>
-                    Skip <code className="font-mono text-zinc-900 dark:text-zinc-100">{parsed.singleRootCandidate}/</code>
+                    Strip <code className="font-mono text-zinc-900 dark:text-zinc-100">{parsed.singleRootCandidate}/</code>
                   </span>
                 </label>
               )}
             </div>
           </div>
 
-          {/* Right: Live Preview */}
-          <div className="flex flex-col min-h-0 bg-zinc-50/45 dark:bg-zinc-900/20">
-            <div className="h-10 px-4 border-b border-zinc-200/70 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-zinc-50/70 dark:bg-zinc-900/40 shrink-0">
-              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Live Preview
+          {/* Right: Structure Preview */}
+          <div className="flex flex-col min-h-0 bg-zinc-50/60 dark:bg-white/[0.015]">
+            <div className="h-9 px-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
+              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Preview
               </span>
-              {previewStats.rows.length > 0 ? (
+              {previewStats.rows.length > 0 && (
                 <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
                   {previewStats.newFolders.length}{' '}
                   {previewStats.newFolders.length === 1 ? 'folder' : 'folders'} ·{' '}
@@ -342,81 +330,84 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
                     ? ` · ${previewStats.existingCount} skipped`
                     : ''}
                 </span>
-              ) : (
-                <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                  Empty folders &amp; files
-                </span>
               )}
             </div>
 
-            <div className="flex-1 min-h-[250px] max-h-[380px] overflow-y-auto p-3.5">
+            <div className="flex-1 min-h-[260px] max-h-[380px] overflow-y-auto p-3">
               {previewStats.rows.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12 space-y-2">
-                  <FolderTree className="w-5 h-5 text-zinc-300 dark:text-zinc-700" />
+                <div className="h-full flex items-center justify-center text-center px-6">
                   <p className="text-xs text-zinc-400 dark:text-zinc-500">
-                    Paste paths on the left to preview folders and files here.
+                    Your parsed folder and file tree will appear here.
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {previewStats.existingCount === previewStats.rows.length && (
-                    <div className="px-3 py-2 rounded-lg bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/70 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                      All {previewStats.rows.length} items already exist in this workspace (skipped so your existing files aren&apos;t overwritten). Enter a new path in <span className="font-medium">Create in</span>{parsed.singleRootCandidate && !stripSingleRoot ? <> or check <span className="font-medium">Skip {parsed.singleRootCandidate}/</span></> : ''} to create them elsewhere.
+                    <div className="px-3 py-2 rounded-md bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                      All {previewStats.rows.length} entries already exist. Set a different folder in{' '}
+                      <span className="font-medium">Target</span>
+                      {parsed.singleRootCandidate && !stripSingleRoot ? (
+                        <>
+                          {' '}
+                          or enable <span className="font-medium">Strip {parsed.singleRootCandidate}/</span>
+                        </>
+                      ) : null}
+                      .
                     </div>
                   )}
                   <div className="space-y-0.5">
-                  {previewStats.rows.map((row) => {
-                    const displayName = row.path.split('/').pop() || row.path;
-                    const isChecked = !row.exists && !excludedKeys[row.key];
-                    return (
-                      <label
-                        key={row.key}
-                        style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-                        className={`flex items-center justify-between gap-2 py-1 pr-2 rounded-lg text-xs select-none transition-colors ${
-                          row.exists
-                            ? 'opacity-45 cursor-default'
-                            : isChecked
-                              ? 'hover:bg-zinc-200/50 dark:hover:bg-zinc-800/50 cursor-pointer'
-                              : 'opacity-45 hover:bg-zinc-200/40 dark:hover:bg-zinc-800/40 cursor-pointer'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {row.exists ? (
-                            <Check className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                          ) : (
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() =>
-                                setExcludedKeys((prev) => ({
-                                  ...prev,
-                                  [row.key]: !prev[row.key],
-                                }))
-                              }
-                              className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                            />
+                    {previewStats.rows.map((row) => {
+                      const displayName = row.path.split('/').pop() || row.path;
+                      const isChecked = !row.exists && !excludedKeys[row.key];
+                      return (
+                        <label
+                          key={row.key}
+                          style={{ paddingLeft: `${8 + row.depth * 14}px` }}
+                          className={`flex items-center justify-between gap-2 h-7 pr-2 rounded-md text-xs select-none transition-colors ${
+                            row.exists
+                              ? 'opacity-45 cursor-default'
+                              : isChecked
+                                ? 'hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] cursor-pointer'
+                                : 'opacity-45 hover:bg-zinc-200/40 dark:hover:bg-white/[0.04] cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {row.exists ? (
+                              <Check className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            ) : (
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() =>
+                                  setExcludedKeys((prev) => ({
+                                    ...prev,
+                                    [row.key]: !prev[row.key],
+                                  }))
+                                }
+                                className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-white cursor-pointer shrink-0"
+                              />
+                            )}
+                            {row.kind === 'folder' ? (
+                              <FolderSolidIcon className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <LanguageFileIcon
+                                language={displayName}
+                                className="w-3.5 h-3.5 shrink-0"
+                              />
+                            )}
+                            <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
+                              {displayName}
+                              {row.kind === 'folder' ? '/' : ''}
+                            </span>
+                          </div>
+                          {row.exists && (
+                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                              exists
+                            </span>
                           )}
-                          {row.kind === 'folder' ? (
-                            <FolderSolidIcon className="w-4 h-4 shrink-0" />
-                          ) : (
-                            <LanguageFileIcon
-                              language={displayName}
-                              className="w-3.5 h-3.5 shrink-0"
-                            />
-                          )}
-                          <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
-                            {displayName}
-                            {row.kind === 'folder' ? '/' : ''}
-                          </span>
-                        </div>
-                        {row.exists && (
-                          <span className="text-[10px] font-medium text-zinc-400 shrink-0">
-                            already exists
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -425,15 +416,15 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-            End empty folders with <code className="font-mono text-zinc-600 dark:text-zinc-300">/</code>
+        <div className="px-5 py-3 border-t border-zinc-200 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+            End folder paths with <code className="font-mono text-zinc-700 dark:text-zinc-200">/</code>
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="h-8 px-3.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+              className="h-8 px-3 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-md transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -441,10 +432,9 @@ export const BulkStructureModal: React.FC<BulkStructureModalProps> = ({
               type="button"
               disabled={isReadOnly || totalToCreate === 0}
               onClick={handleSubmit}
-              className="h-8 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-40 rounded-lg shadow-xs transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              className="h-8 px-4 text-xs font-medium text-white dark:text-zinc-950 bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 disabled:opacity-35 disabled:pointer-events-none rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span>{ctaLabel}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              {ctaLabel}
             </button>
           </div>
         </div>

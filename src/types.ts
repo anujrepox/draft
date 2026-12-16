@@ -102,6 +102,75 @@ export interface GitHubSyncResult {
   pagesUrl?: string;
 }
 
+export interface GitHubBranchItem {
+  name: string;
+  sha: string;
+  shortSha: string;
+  protected: boolean;
+}
+
+export interface GitHubBranchesResponse {
+  repoFullName: string;
+  defaultBranch: string;
+  branches: GitHubBranchItem[];
+}
+
+export interface GitHubPullResult {
+  repoFullName: string;
+  branch: string;
+  commitSha: string;
+  shortSha: string;
+  commitMessage: string;
+  commitDate: string;
+  files: WorkspaceFile[];
+}
+
+export type GitHubDiffStatus = 'added' | 'modified' | 'remote_only' | 'unchanged';
+
+export interface GitHubDiffEntry {
+  path: string;
+  status: GitHubDiffStatus;
+  isBinary: boolean;
+  localContent: string;
+  remoteContent: string;
+}
+
+export interface GitHubDiffResult {
+  repoFullName: string;
+  branch: string;
+  baseSha: string;
+  shortSha: string;
+  existsOnRemote: boolean;
+  entries: GitHubDiffEntry[];
+}
+
+export interface NpmSearchResultItem {
+  name: string;
+  version: string;
+  description: string;
+  date: string;
+  publisherName: string;
+  npmUrl: string;
+  homepage: string;
+  popularity: number;
+}
+
+export interface NpmPackageSizeInfo {
+  ok: boolean;
+  name: string;
+  version: string;
+  description: string;
+  size: number | null;
+  gzip: number | null;
+  unpackedSize: number | null;
+  downloads?: number | null;
+  dependencyCount: number;
+  hasJSModule: boolean;
+  hasTypes: boolean;
+  license: string;
+  source: 'bundlephobia' | 'registry';
+}
+
 export interface ProjectVersionRecord {
   id: string;
   projectId: string;
@@ -257,6 +326,19 @@ export interface WorkspaceCollabRef {
   role: WorkspaceMemberRole;
   ownerName: string;
   updatedAtMs: number;
+}
+
+export interface WorkspaceChatMessage {
+  id: string;
+  workspaceId: string;
+  senderUid: string;
+  senderName: string;
+  senderColor: string;
+  body: string;
+  filePath: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  isEdited?: boolean;
 }
 
 export interface LiveDiffLineInfo {

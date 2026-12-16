@@ -1,18 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Sun,
-  Moon,
   Search,
   ArrowRight,
   Code2,
   ChevronDown,
   Layers,
   LogOut,
-  BookmarkPlus,
-  Home,
-  Folder,
-  Settings,
-  Menu,
   Palette,
   Check,
   X,
@@ -20,6 +13,7 @@ import {
   ExternalLink,
   ClipboardPaste,
   TextSelect,
+  Terminal,
 } from 'lucide-react';
 import {
   User,
@@ -82,31 +76,42 @@ import {
 } from './utils/githubApi';
 import { fetchDeployStatus } from './utils/deployApi';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ProjectCard } from './components/ProjectCard';
-import { WorkbenchModal } from './components/WorkbenchModal';
-import { PublishPage } from './components/PublishPage';
-import { PurchaseModal } from './components/PurchaseModal';
-import { CommunitySection } from './components/CommunitySection';
 import {
   LibraryDrawer,
   SavedWorkHistoryItem,
   readSavedWorkHistory,
 } from './components/LibraryDrawer';
-import { WorkspacePage } from './components/WorkspacePage';
-import { GitHubLogo } from './components/ProviderLogos';
+import { GitHubLogo, ThemeContrastIcon } from './components/ProviderLogos';
 import { HomeSections } from './components/HomeSections';
+import { CosmicAtomHeroBackdrop } from './components/CosmicAtomHeroBackdrop';
 
-type PriceFilter = 'all' | 'free' | 'paid';
-type SortOption = 'featured' | 'views' | 'downloads' | 'recent';
+const WorkbenchModal = React.lazy(() =>
+  import('./components/WorkbenchModal').then((m) => ({ default: m.WorkbenchModal })),
+);
+const LinuxPage = React.lazy(() =>
+  import('./components/LinuxPage').then((m) => ({ default: m.LinuxPage })),
+);
+const PurchaseModal = React.lazy(() =>
+  import('./components/PurchaseModal').then((m) => ({ default: m.PurchaseModal })),
+);
+const CommunitySection = React.lazy(() =>
+  import('./components/CommunitySection').then((m) => ({ default: m.CommunitySection })),
+);
+const WorkspacePage = React.lazy(() =>
+  import('./components/WorkspacePage').then((m) => ({ default: m.WorkspacePage })),
+);
 
-const CATEGORIES: ('All' | ProjectCategory)[] = [
-  'All',
-  'Landing Page',
-  'Portfolio',
-  'Dashboard',
-  'Storefront',
-  'Editorial',
-];
+function LostAtomLogoMark({ className = 'w-7 h-7' }: { className?: string }) {
+  return (
+    <img
+      src="/assets/aistudio/logo_transparent_6108e36d.png"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={`shrink-0 object-contain invert dark:invert-0 select-none pointer-events-none ${className}`}
+    />
+  );
+}
 
 function LostAtomWordmark({
   className = 'text-xl',
@@ -117,11 +122,10 @@ function LostAtomWordmark({
   forceDarkText?: boolean;
   forceLightText?: boolean;
 }) {
-  const gradId = React.useId();
   return (
     <span
-      aria-label="LostAtom"
-      className={`inline-flex items-baseline font-robotic font-extrabold tracking-[0.02em] leading-none select-none ${className}`}
+      aria-label="Lost Atom"
+      className={`inline-flex items-baseline gap-[0.34em] font-robotic font-semibold tracking-[0.03em] leading-none select-none ${className}`}
     >
       <span
         aria-hidden="true"
@@ -135,29 +139,11 @@ function LostAtomWordmark({
       >
         Lost
       </span>
-      <svg
-        className="h-[0.88em] w-auto self-baseline mx-[0.02em] shrink-0 translate-y-[0.03em]"
-        viewBox="0 0 24 22"
-        fill="none"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id={gradId} x1="1" y1="1" x2="22" y2="21" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#38BDF8" />
-            <stop offset="55%" stopColor="#2563EB" />
-            <stop offset="100%" stopColor="#1D4ED8" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M0.6 21.2L11.6 0.4H12.8L23.4 21.2H18.4L12.2 8.2L5.6 21.2H0.6Z"
-          fill={`url(#${gradId})`}
-        />
-      </svg>
       <span
         aria-hidden="true"
-        className="bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#1D4ED8] bg-clip-text text-transparent"
+        className="bg-gradient-to-r from-[#1D4ED8] via-[#2563EB] to-[#3B82F6] dark:from-[#3B82F6] dark:via-[#60A5FA] dark:to-[#38BDF8] bg-clip-text text-transparent"
       >
-        tom
+        Atom
       </span>
     </span>
   );
@@ -189,7 +175,6 @@ function StudioApp() {
   const [authReady, setAuthReady] = useState(false);
 
   const [cloudProjects, setCloudProjects] = useState<ProjectItem[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(true);
   const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
   const [localPurchases, setLocalPurchases] = useState<PurchaseRecord[]>(() => {
     try {
@@ -214,20 +199,14 @@ function StudioApp() {
     }
   });
 
-  // Filters & Sorting
-  const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'All' | ProjectCategory>('All');
-  const [priceFilter, setPriceFilter] = useState<PriceFilter>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('featured');
-
   // Page Routing & Modals / Drawers
-  const [activePage, setActivePage] = useState<'home' | 'projects' | 'workspace' | 'community' | 'publish'>(() => {
+  const [activePage, setActivePage] = useState<'home' | 'workspace' | 'community' | 'linux' | 'about'>(() => {
     if (typeof window !== 'undefined') {
       const h = window.location.hash;
-      if (h.startsWith('#/projects')) return 'projects';
       if (h.startsWith('#/community') || h.startsWith('#/custom-work')) return 'community';
       if (h.startsWith('#/workspace')) return 'workspace';
-      if (h.startsWith('#/publish')) return 'publish';
+      if (h.startsWith('#/linux')) return 'linux';
+      if (h.startsWith('#/about')) return 'about';
     }
     return 'home';
   });
@@ -244,16 +223,13 @@ function StudioApp() {
   const [workbenchEditStart, setWorkbenchEditStart] = useState(false);
   const [projectVersions, setProjectVersions] = useState<ProjectVersionRecord[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
-  const [publishDraft, setPublishDraft] = useState<{
-    title: string;
-    htmlCode: string;
-    cssCode: string;
-    jsCode: string;
-  } | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const [workspaceInitialProject, setWorkspaceInitialProject] = useState<ProjectItem | null>(null);
+  const [workspaceInitialFeature, setWorkspaceInitialFeature] = useState<
+    'split' | 'treemap' | 'terminal' | 'collab' | null
+  >(null);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -285,7 +261,7 @@ function StudioApp() {
   };
 
   const navigateTo = (
-    page: 'home' | 'projects' | 'workspace' | 'community' | 'publish',
+    page: 'home' | 'workspace' | 'community' | 'linux' | 'about',
     sectionId?: string,
   ) => {
     setActivePage(page);
@@ -293,14 +269,14 @@ function StudioApp() {
     setLibraryOpen(false);
     setProfileMenuOpen(false);
     const targetHash =
-      page === 'projects'
-        ? '#/projects'
-        : page === 'community'
-          ? '#/community'
-          : page === 'workspace'
-            ? '#/workspace'
-            : page === 'publish'
-              ? '#/publish'
+      page === 'community'
+        ? '#/community'
+        : page === 'workspace'
+          ? '#/workspace'
+          : page === 'linux'
+            ? '#/linux'
+            : page === 'about'
+              ? '#/about'
               : '#/';
     if (page !== 'workspace') {
       setCollabRouteParams({ workspaceId: null, inviteCode: null });
@@ -315,18 +291,6 @@ function StudioApp() {
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
-
-  const openPublishPage = (
-    draft: {
-      title: string;
-      htmlCode: string;
-      cssCode: string;
-      jsCode: string;
-    } | null = null,
-  ) => {
-    setPublishDraft(draft);
-    navigateTo('publish');
   };
 
   const recordProjectMetric = async (
@@ -523,15 +487,15 @@ function StudioApp() {
 
     const handleHashChange = () => {
       const h = window.location.hash;
-      if (h.startsWith('#/projects')) {
-        setActivePage('projects');
-      } else if (h.startsWith('#/community') || h.startsWith('#/custom-work')) {
+      if (h.startsWith('#/community') || h.startsWith('#/custom-work')) {
         setActivePage('community');
       } else if (h.startsWith('#/workspace')) {
         setActivePage('workspace');
         setCollabRouteParams(parseCollabHashParams(h));
-      } else if (h.startsWith('#/publish')) {
-        setActivePage('publish');
+      } else if (h.startsWith('#/linux')) {
+        setActivePage('linux');
+      } else if (h.startsWith('#/about')) {
+        setActivePage('about');
       } else {
         setActivePage('home');
       }
@@ -548,7 +512,7 @@ function StudioApp() {
 
   // Public catalog listener
   useEffect(() => {
-    const q = query(collection(db, 'projects'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'projects'), orderBy('createdAt', 'desc'), limit(100));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
@@ -577,10 +541,8 @@ function StudioApp() {
           };
         });
         setCloudProjects(items);
-        setProjectsLoading(false);
       },
       (error) => {
-        setProjectsLoading(false);
         handleFirestoreError(error, OperationType.LIST, 'projects');
       },
     );
@@ -602,6 +564,7 @@ function StudioApp() {
     const purchasesQuery = query(
       collection(db, 'purchases'),
       where('buyerId', '==', user.uid),
+      limit(100),
     );
     const unsubPurchases = onSnapshot(
       purchasesQuery,
@@ -627,10 +590,11 @@ function StudioApp() {
     );
 
     const inquiriesQuery = isAdmin
-      ? query(collection(db, 'inquiries'), orderBy('createdAt', 'desc'))
+      ? query(collection(db, 'inquiries'), orderBy('createdAt', 'desc'), limit(100))
       : query(
           collection(db, 'inquiries'),
           where('senderId', '==', user.uid),
+          limit(100),
         );
 
     const unsubInquiries = onSnapshot(
@@ -715,6 +679,7 @@ function StudioApp() {
     const likesQuery = query(
       collection(db, 'users', user.uid, 'communityLikes'),
       where('userId', '==', user.uid),
+      limit(200),
     );
     const unsub = onSnapshot(
       likesQuery,
@@ -875,35 +840,6 @@ function StudioApp() {
     () => (profileMenuOpen || libraryOpen ? readSavedWorkHistory().length : 0),
     [profileMenuOpen, libraryOpen],
   );
-
-  const filteredProjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = allProjects.filter((p) => {
-      if (categoryFilter !== 'All' && p.category !== categoryFilter) return false;
-      if (priceFilter === 'free' && p.priceCents !== 0) return false;
-      if (priceFilter === 'paid' && p.priceCents === 0) return false;
-      if (
-        q &&
-        !p.title.toLowerCase().includes(q) &&
-        !p.summary.toLowerCase().includes(q) &&
-        !p.stackLabel.toLowerCase().includes(q) &&
-        !p.category.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-    if (sortBy === 'views') {
-      return [...list].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0));
-    }
-    if (sortBy === 'downloads') {
-      return [...list].sort((a, b) => (b.downloadsCount || 0) - (a.downloadsCount || 0));
-    }
-    if (sortBy === 'recent') {
-      return [...list].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-    }
-    return list;
-  }, [allProjects, categoryFilter, priceFilter, searchQuery, sortBy]);
 
   // Auth handlers
   const handleSignIn = async () => {
@@ -1223,34 +1159,6 @@ function StudioApp() {
     }
   };
 
-  // Download or initiate purchase
-  const handleCardDownloadOrBuy = (project: ProjectItem) => {
-    const owned = ownedProjectIds.has(project.id);
-    if (project.priceCents === 0 || owned) {
-      const existingLicense = combinedPurchases.find((p) => p.projectId === project.id);
-      downloadProjectZip({
-        title: project.title,
-        slug: project.slug,
-        authorName: project.authorName,
-        licenseType: project.licenseType,
-        licenseKey: existingLicense?.licenseKey,
-        htmlCode: project.htmlCode,
-        cssCode: project.cssCode,
-        jsCode: project.jsCode,
-      });
-      void recordProjectMetric(project, 'downloads');
-      showToast(`Downloading ${project.slug}.zip`);
-    } else {
-      setPurchaseTarget({
-        project,
-        html: project.htmlCode,
-        css: project.cssCode,
-        js: project.jsCode,
-        isModified: false,
-      });
-    }
-  };
-
   // Confirm license purchase
   const handleConfirmPurchase = async (project: ProjectItem): Promise<string> => {
     if (!user) throw new Error('Please sign in first.');
@@ -1453,7 +1361,7 @@ function StudioApp() {
   return (
     <div
       onContextMenu={(e) => {
-        if (activePage === 'workspace') return;
+        if (activePage === 'workspace' || activePage === 'linux') return;
         const target = e.target as HTMLElement | null;
         if (target?.closest('select, [contenteditable="true"], a')) return;
         const editable = target?.closest('input, textarea') as
@@ -1481,103 +1389,116 @@ function StudioApp() {
       }}
       className={`${
         activePage === 'home'
-          ? 'relative min-h-screen flex flex-col'
+          ? 'relative min-h-screen md:h-[100dvh] md:overflow-hidden flex flex-col'
           : 'min-h-screen flex flex-col'
       } bg-[#F8FAFC] ${
         activePage === 'home' || darkSurface === 'black' ? 'dark:bg-black' : 'dark:bg-[#020307]'
       } text-slate-950 dark:text-slate-100 transition-colors duration-150`}
     >
-      {/* Homepage Top-Viewport Full-Bleed Theme Background */}
+      {/* Homepage Top-Viewport Full-Bleed Cosmic Atom Background */}
       {activePage === 'home' && (
         <div
           aria-hidden="true"
           className="pointer-events-none select-none absolute top-0 inset-x-0 h-[100dvh] overflow-hidden z-0"
         >
-          <div className="dark:hidden absolute inset-0 bg-[radial-gradient(ellipse_75%_55%_at_85%_100%,rgba(56,189,248,0.14)_0%,rgba(37,99,235,0.05)_45%,transparent_75%)]" />
-          <div className="hidden dark:block absolute inset-0 bg-black">
-            <img
-              src="/assets/aistudio/image_fa8da989.png"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-[70%_85%]"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/35 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black" />
-          </div>
+          <CosmicAtomHeroBackdrop darkSurface={darkSurface} />
         </div>
       )}
 
-      {/* Strict 3-Zone Top Bar (hidden only on standalone Open Workspace IDE view) */}
-      {activePage !== 'workspace' && (
+      {/* Strict 3-Zone Top Bar (hidden on standalone Workspace and Linux views) */}
+      {activePage !== 'workspace' && activePage !== 'linux' && (
         <header
           className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/80 ${
             activePage === 'home'
-              ? 'dark:bg-black/25'
+              ? 'dark:bg-black/45'
               : darkSurface === 'black'
-                ? 'dark:bg-black/80'
-                : 'dark:bg-[#09090B]/80'
+                ? 'dark:bg-black/85'
+                : 'dark:bg-[#09090B]/85'
           } backdrop-blur-md border-b border-zinc-200/75 dark:border-white/[0.08]`}
         >
-          <div className="max-w-6xl mx-auto px-5 sm:px-6 h-14 flex items-center justify-between gap-4">
-            {/* Zone 1: Clean Brand Lockup */}
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-6">
+            {/* Zone 1: Brand Logo Mark + Vertical Divider + Lost Atom */}
             <div className="flex items-center sm:flex-1 min-w-0">
               <button
                 type="button"
                 onClick={() => navigateTo('home')}
-                className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1 focus:outline-none"
+                className="group inline-flex items-center gap-3.5 whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1 focus:outline-none"
               >
-                <LostAtomWordmark className="text-[19px]" />
+                <LostAtomLogoMark className="w-[28px] h-[28px] transition-transform duration-200 group-hover:scale-[1.04]" />
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-px bg-zinc-300 dark:bg-white/[0.16]"
+                />
+                <LostAtomWordmark className="text-[16px]" />
               </button>
             </div>
 
-            {/* Zone 2: Centered Flush Text Nav Tabs */}
+            {/* Zone 2: Boxed Single-Line Navigation Tabs */}
             <nav
               aria-label="Primary navigation"
-              className="hidden sm:flex items-center h-full gap-7 md:gap-8 text-[13px] font-medium shrink-0"
+              className="hidden md:flex items-center gap-2 shrink-0"
             >
               {(
                 [
-                  { id: 'workspace', label: 'Open Workspace', onClick: () => navigateTo('workspace') },
-                  { id: 'projects', label: 'Projects', onClick: () => navigateTo('projects') },
-                  { id: 'publish', label: 'Publish', onClick: () => openPublishPage(null) },
+                  { id: 'workspace', label: 'Workspace', onClick: () => navigateTo('workspace') },
                   { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
+                  { id: 'linux', label: 'Linux', onClick: () => navigateTo('linux') },
+                  { id: 'about', label: 'About', onClick: () => navigateTo('about') },
                 ] as const
               ).map((tab) => {
-                const isHighlighted =
-                  activePage === 'home' ? tab.id === 'workspace' : activePage === tab.id;
+                const isHighlighted = activePage === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={tab.onClick}
-                    className={`relative h-full px-1 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`h-8 px-3.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center justify-center transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                       isHighlighted
-                        ? 'text-zinc-950 dark:text-white'
-                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white/[0.14] dark:text-white dark:border-white/[0.28] shadow-xs'
+                        : 'bg-white/75 dark:bg-white/[0.03] border-zinc-200/90 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] hover:border-zinc-300 dark:hover:border-white/[0.22]'
                     }`}
                   >
                     <span>{tab.label}</span>
-                    {isHighlighted && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 right-0 -bottom-px h-[1.5px] bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#38BDF8]"
-                      />
-                    )}
                   </button>
                 );
               })}
             </nav>
 
-            {/* Zone 3: Minimal Theme Icon + Specular Glass Login / Account Capsule */}
-            <div className="flex items-center justify-end sm:flex-1 gap-2 shrink-0">
+            {/* Zone 3: Search + Theme Toggle + Divider + Login Action */}
+            <div className="flex items-center justify-end sm:flex-1 gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigateTo('community');
+                  window.setTimeout(() => {
+                    document.getElementById('community-search-input')?.focus();
+                  }, 80);
+                }}
+                title="Search community posts"
+                aria-label="Search community posts"
+                className="w-8 h-8 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-lg hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+
               <button
                 type="button"
                 onClick={toggleTheme}
+                title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="w-8 h-8 inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white rounded-full hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+                className="w-8 h-8 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-lg hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
-                {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                <ThemeContrastIcon
+                  className={`w-4 h-4 transition-transform duration-200 ${
+                    theme === 'dark' ? 'rotate-180' : 'rotate-0'
+                  }`}
+                />
               </button>
+
+              <span
+                aria-hidden="true"
+                className="hidden sm:block h-4 w-px bg-zinc-300 dark:bg-white/[0.16] mx-0.5"
+              />
 
               {user ? (
                 <div ref={profileMenuRef} className="relative">
@@ -1589,7 +1510,7 @@ function StudioApp() {
                     title={`${user.displayName || user.email || 'Account'} · ${
                       isAdmin ? 'Studio Owner' : 'Creator Profile'
                     }`}
-                    className="h-8 inline-flex items-center gap-2 pl-1.5 pr-3 text-xs font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-black/45 hover:bg-zinc-100 dark:hover:bg-white/[0.08] border border-zinc-200/90 dark:border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_14px_rgba(0,0,0,0.4)] rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-8 inline-flex items-center gap-2 pl-1.5 pr-3 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-zinc-200/90 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {user.photoURL ? (
                       <img
@@ -1612,40 +1533,46 @@ function StudioApp() {
                   {profileMenuOpen && (
                     <div
                       role="menu"
-                      className="absolute right-0 mt-2 w-68 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl py-2 z-50"
+                      className="animate-ui-pop absolute right-0 mt-2 w-[264px] bg-white/95 dark:bg-[#0C0C0F]/95 backdrop-blur-xl border border-zinc-200/90 dark:border-white/[0.1] rounded-xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.55)] p-1.5 z-50"
                     >
-                      <div className="px-4 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-3">
+                      <div className="px-2.5 py-2.5 flex items-center gap-3">
                         {user.photoURL ? (
                           <img
                             src={user.photoURL}
                             alt={user.displayName || 'Profile avatar'}
                             referrerPolicy="no-referrer"
-                            className="w-9 h-9 rounded-full object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+                            className="w-8 h-8 rounded-full object-cover ring-1 ring-black/10 dark:ring-white/[0.14] shrink-0"
                           />
                         ) : (
-                          <span className="w-9 h-9 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-semibold flex items-center justify-center shrink-0">
+                          <span className="w-8 h-8 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-semibold flex items-center justify-center shrink-0">
                             {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                           </span>
                         )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-                            {user.displayName || 'Google Account'}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-semibold tracking-[-0.01em] text-zinc-950 dark:text-white truncate leading-tight">
+                              {user.displayName || 'Account'}
+                            </span>
+                            <span className="text-[10.5px] font-medium text-zinc-400 dark:text-zinc-500 shrink-0">
+                              {isAdmin ? 'Owner' : 'Creator'}
+                            </span>
                           </div>
                           {user.email && (
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 leading-tight">
                               {user.email}
                             </div>
                           )}
-                          <div className="text-[11px] text-blue-700 dark:text-blue-400 font-medium mt-0.5 truncate">
-                            {isAdmin ? 'Studio Owner' : 'Creator Account'}
-                            {githubStatus?.connected && githubStatus.user
-                              ? ` · @${githubStatus.user.login}`
-                              : ''}
-                          </div>
+                          {githubStatus?.connected && githubStatus.user && (
+                            <div className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 truncate mt-1">
+                              GitHub · @{githubStatus.user.login}
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      <div className="py-1">
+                      <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+
+                      <div className="space-y-0.5">
                         <button
                           type="button"
                           role="menuitem"
@@ -1653,13 +1580,16 @@ function StudioApp() {
                             setProfileMenuOpen(false);
                             setLibraryOpen(true);
                           }}
-                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                          className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
                           <span className="flex items-center gap-2.5">
-                            <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                            <Layers
+                              className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors shrink-0"
+                              strokeWidth={1.75}
+                            />
                             <span>My History</span>
                           </span>
-                          <span className="text-[11px] font-mono tabular-nums text-zinc-400">
+                          <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
                             {savedWorkCount + myUploadedProjects.length + myContributions.length}
                           </span>
                         </button>
@@ -1668,37 +1598,43 @@ function StudioApp() {
                           type="button"
                           role="menuitem"
                           onClick={() => navigateTo('workspace')}
-                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                          className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors cursor-pointer"
                         >
-                          <Code2 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <Code2
+                            className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors shrink-0"
+                            strokeWidth={1.75}
+                          />
                           <span>Open Workspace</span>
                         </button>
 
                         <button
                           type="button"
                           role="menuitem"
-                          onClick={() => openPublishPage(null)}
-                          className="w-full px-4 py-2 text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                          onClick={() => navigateTo('linux')}
+                          className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors cursor-pointer"
                         >
-                          <BookmarkPlus className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                          <span>Publish Project</span>
+                          <Terminal
+                            className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors shrink-0"
+                            strokeWidth={1.75}
+                          />
+                          <span>Online Linux</span>
                         </button>
                       </div>
 
-                      <div className="mt-1 pt-1 border-t border-zinc-200/80 dark:border-zinc-800">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={async () => {
-                            setProfileMenuOpen(false);
-                            await handleSignOut();
-                          }}
-                          className="w-full px-4 py-2 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5 cursor-pointer"
-                        >
-                          <LogOut className="w-3.5 h-3.5 shrink-0" />
-                          <span>Sign out</span>
-                        </button>
-                      </div>
+                      <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={async () => {
+                          setProfileMenuOpen(false);
+                          await handleSignOut();
+                        }}
+                        className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-600 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50/80 dark:hover:bg-red-500/[0.1] flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>Sign out</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1706,46 +1642,41 @@ function StudioApp() {
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="h-8 inline-flex items-center gap-1.5 px-4 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-black/45 hover:bg-zinc-100 dark:hover:bg-white/[0.08] border border-zinc-200/90 dark:border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_14px_rgba(0,0,0,0.45)] rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-8 inline-flex items-center gap-2 px-3.5 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/80 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-zinc-300 dark:border-white/[0.2] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>Login</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-300 shrink-0" />
+                  <ArrowRight className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Mobile Page Navigation */}
+          {/* Mobile Boxed Navigation */}
           <nav
             aria-label="Mobile page navigation"
-            className="sm:hidden border-t border-zinc-200/75 dark:border-white/[0.08] px-4 flex items-center gap-5 overflow-x-auto text-xs font-medium text-zinc-500 dark:text-zinc-400 h-10"
+            className="md:hidden border-t border-zinc-200/75 dark:border-white/[0.08] px-4 flex items-center gap-2 overflow-x-auto h-11"
           >
             {(
               [
-                { id: 'workspace', label: 'Open Workspace', onClick: () => navigateTo('workspace') },
-                { id: 'projects', label: 'Projects', onClick: () => navigateTo('projects') },
-                { id: 'publish', label: 'Publish', onClick: () => openPublishPage(null) },
+                { id: 'workspace', label: 'Workspace', onClick: () => navigateTo('workspace') },
                 { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
+                { id: 'linux', label: 'Linux', onClick: () => navigateTo('linux') },
+                { id: 'about', label: 'About', onClick: () => navigateTo('about') },
               ] as const
             ).map((tab) => {
-              const isHighlighted =
-                activePage === 'home' ? tab.id === 'workspace' : activePage === tab.id;
+              const isHighlighted = activePage === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={tab.onClick}
-                  className={`relative h-full whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center ${
-                    isHighlighted ? 'text-zinc-950 dark:text-white' : ''
+                  className={`h-7 px-3 rounded-md border text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center transition-colors ${
+                    isHighlighted
+                      ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white/[0.14] dark:text-white dark:border-white/[0.28]'
+                      : 'bg-white/75 dark:bg-white/[0.03] border-zinc-200/80 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-300'
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {isHighlighted && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 right-0 bottom-0 h-[1.5px] bg-gradient-to-r from-[#38BDF8] via-[#2563EB] to-[#38BDF8]"
-                    />
-                  )}
                 </button>
               );
             })}
@@ -1765,526 +1696,282 @@ function StudioApp() {
 
       <main className={activePage === 'home' ? 'flex-1 min-h-0 flex flex-col' : 'flex-1'}>
         {activePage === 'workspace' ? (
-          <WorkspacePage
-            templates={allProjects}
-            initialProject={workspaceInitialProject}
-            onConsumeInitialProject={() => setWorkspaceInitialProject(null)}
-            collabWorkspaceId={collabRouteParams.workspaceId}
-            collabInviteCode={collabRouteParams.inviteCode}
-            onUpdateCollabRoute={(wsId, inviteCode) => {
-              if (!wsId) {
-                setCollabRouteParams({ workspaceId: null, inviteCode: null });
-                if (window.location.hash !== '#/workspace') {
-                  window.history.replaceState(null, '', '#/workspace');
+          <Suspense fallback={null}>
+            <WorkspacePage
+              templates={allProjects}
+              initialProject={workspaceInitialProject}
+              onConsumeInitialProject={() => setWorkspaceInitialProject(null)}
+              initialFeature={workspaceInitialFeature}
+              onConsumeInitialFeature={() => setWorkspaceInitialFeature(null)}
+              collabWorkspaceId={collabRouteParams.workspaceId}
+              collabInviteCode={collabRouteParams.inviteCode}
+              onUpdateCollabRoute={(wsId, inviteCode) => {
+                if (!wsId) {
+                  setCollabRouteParams({ workspaceId: null, inviteCode: null });
+                  if (window.location.hash !== '#/workspace') {
+                    window.history.replaceState(null, '', '#/workspace');
+                  }
+                } else {
+                  const nextHash = inviteCode
+                    ? `#/workspace?collab=${encodeURIComponent(wsId)}&code=${encodeURIComponent(inviteCode)}`
+                    : `#/workspace?collab=${encodeURIComponent(wsId)}`;
+                  setCollabRouteParams({ workspaceId: wsId, inviteCode: inviteCode || null });
+                  if (window.location.hash !== nextHash) {
+                    window.history.replaceState(null, '', nextHash);
+                  }
                 }
-              } else {
-                const nextHash = inviteCode
-                  ? `#/workspace?collab=${encodeURIComponent(wsId)}&code=${encodeURIComponent(inviteCode)}`
-                  : `#/workspace?collab=${encodeURIComponent(wsId)}`;
-                setCollabRouteParams({ workspaceId: wsId, inviteCode: inviteCode || null });
-                if (window.location.hash !== nextHash) {
-                  window.history.replaceState(null, '', nextHash);
-                }
-              }
-            }}
-            user={user}
-            onSignIn={handleSignIn}
-            onSignOut={handleSignOut}
-            githubStatus={githubStatus}
-            githubRepos={githubRepos}
-            deployStatus={deployStatus}
-            onConnectGitHub={handleConnectGitHub}
-            onRefreshGitHubRepos={refreshGitHubConnection}
-            onRefreshDeployStatus={refreshDeployConnections}
-            onPublishToSite={handlePublishProject}
-            onSaveToCatalog={(draft) => openPublishPage(draft)}
-            onBackToProjects={() => navigateTo('home')}
-            onToggleLibrary={handleToggleLibraryDrawer}
-            darkSurface={darkSurface}
-            onChangeDarkSurface={handleChangeDarkSurface}
-            onNotify={showToast}
-          />
+              }}
+              user={user}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              githubStatus={githubStatus}
+              githubRepos={githubRepos}
+              deployStatus={deployStatus}
+              onConnectGitHub={handleConnectGitHub}
+              onRefreshGitHubRepos={refreshGitHubConnection}
+              onRefreshDeployStatus={refreshDeployConnections}
+              onPublishToSite={handlePublishProject}
+              onSaveToCatalog={() => navigateTo('workspace')}
+              onBackToProjects={() => navigateTo('home')}
+              onToggleLibrary={handleToggleLibraryDrawer}
+              darkSurface={darkSurface}
+              onChangeDarkSurface={handleChangeDarkSurface}
+              onNotify={showToast}
+            />
+          </Suspense>
         ) : activePage === 'community' ? (
-          <CommunitySection
-            posts={communityPosts}
-            postsLoading={communityLoading}
-            likedPostIds={likedPostIds}
-            projects={allProjects}
-            user={user}
-            isAdmin={isAdmin}
+          <Suspense fallback={null}>
+            <CommunitySection
+              posts={communityPosts}
+              postsLoading={communityLoading}
+              likedPostIds={likedPostIds}
+              projects={allProjects}
+              user={user}
+              isAdmin={isAdmin}
+              darkSurface={darkSurface}
+              selectedProjectForModify={modifyProjectTarget}
+              attachedCodeSnippet={attachedCodeSnippet}
+              onClearAttachedSnippet={() => setAttachedCodeSnippet('')}
+              onBackToHome={() => navigateTo('home')}
+              onOpenProject={(proj) => {
+                void recordProjectMetric(proj, 'views');
+                setWorkbenchEditStart(false);
+                setWorkbenchProject(proj);
+              }}
+              onSignIn={handleSignIn}
+              onCreatePost={handleCreateCommunityPost}
+              onToggleLike={handleToggleCommunityLike}
+              onDeletePost={handleDeleteCommunityPost}
+              onCreateReply={handleCreateCommunityReply}
+              onDeleteReply={handleDeleteCommunityReply}
+              onNotify={showToast}
+            />
+          </Suspense>
+        ) : activePage === 'linux' ? (
+          <Suspense fallback={null}>
+            <LinuxPage
+              darkSurface={darkSurface}
+              onBackToHome={() => navigateTo('home')}
+              onNotify={showToast}
+            />
+          </Suspense>
+        ) : activePage === 'about' ? (
+          <HomeSections
             darkSurface={darkSurface}
-            selectedProjectForModify={modifyProjectTarget}
-            attachedCodeSnippet={attachedCodeSnippet}
-            onClearAttachedSnippet={() => setAttachedCodeSnippet('')}
-            onBackToHome={() => navigateTo('home')}
-            onOpenProject={(proj) => {
-              void recordProjectMetric(proj, 'views');
-              setWorkbenchEditStart(false);
-              setWorkbenchProject(proj);
-            }}
-            onSignIn={handleSignIn}
-            onCreatePost={handleCreateCommunityPost}
-            onToggleLike={handleToggleCommunityLike}
-            onDeletePost={handleDeleteCommunityPost}
-            onCreateReply={handleCreateCommunityReply}
-            onDeleteReply={handleDeleteCommunityReply}
-            onNotify={showToast}
+            wordmark={
+              <span className="inline-flex items-center gap-2.5">
+                <LostAtomLogoMark className="w-[24px] h-[24px]" />
+                <LostAtomWordmark className="text-[15px]" />
+              </span>
+            }
+            onNavigate={(page) => navigateTo(page)}
           />
-        ) : activePage === 'publish' ? (
-          <PublishPage
-            initialDraft={publishDraft}
-            user={user}
-            darkSurface={darkSurface}
-            githubStatus={githubStatus}
-            githubRepos={githubRepos}
-            onBackToProjects={() => {
-              setPublishDraft(null);
-              navigateTo('home');
-            }}
-            onSignIn={handleSignIn}
-            onConnectGitHub={handleConnectGitHub}
-            onPublish={async (payload) => {
-              await handlePublishProject(payload);
-              setPublishDraft(null);
-              navigateTo('projects');
-            }}
-          />
-        ) : activePage === 'projects' ? (
-          <section
-            id="catalog"
-            className="max-w-6xl mx-auto px-6 py-12"
-          >
-              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-6">
-                <div>
-                  <div className="flex items-baseline gap-2.5">
-                    <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                      Project Catalog
-                    </h2>
-                    <span className="font-mono text-xs tabular-nums text-zinc-400 dark:text-zinc-500">
-                      {filteredProjects.length}
-                    </span>
-                  </div>
-                  <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-                    Inspect any build, open it in Workspace, or download the source bundle.
-                  </p>
-                </div>
+        ) : (
+          /* Cosmic Atom Single-Viewport Homepage (Zero Scroll) */
+          <section className="relative z-10 flex-1 min-h-0 overflow-hidden flex flex-col justify-between pt-8 pb-6 sm:pt-10 sm:pb-8 lg:pt-12 lg:pb-10">
+            <div className="my-auto w-full max-w-7xl mx-auto px-5 sm:px-8">
+              <div className="max-w-[580px]">
+                <p className="font-mono text-[11px] sm:text-[11.5px] tracking-[0.22em] text-slate-500 dark:text-zinc-400 mb-4 sm:mb-5">
+                  Build &nbsp;·&nbsp; Collaborate &nbsp;·&nbsp; Grow
+                </p>
 
-                {/* Search, Price Filter & Sort */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search templates or stack..."
-                      aria-label="Search website projects"
-                      className="pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-blue-600 w-52 sm:w-56"
-                    />
-                  </div>
+                <h1 className="font-robotic text-[clamp(2.75rem,5.4vw,4.75rem)] font-bold tracking-[0.02em] leading-[1.04] text-balance">
+                  <span className="text-slate-950 dark:text-white">Lost</span>{' '}
+                  <span className="bg-gradient-to-r from-[#2563EB] via-[#1D63ED] to-[#3B82F6] bg-clip-text text-transparent">
+                    Atom
+                  </span>
+                </h1>
 
-                  <div className="flex items-center p-0.5 bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg">
-                    {(['all', 'free', 'paid'] as const).map((pf) => (
-                      <button
-                        key={pf}
-                        type="button"
-                        onClick={() => setPriceFilter(pf)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer whitespace-nowrap ${
-                          priceFilter === pf
-                            ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
-                        }`}
-                      >
-                        {pf}
-                      </button>
-                    ))}
-                  </div>
+                <p className="text-[15.5px] sm:text-[17px] text-slate-600 dark:text-zinc-400 leading-[1.65] mt-4 sm:mt-5 mb-6 sm:mb-8 max-w-[440px]">
+                  A clean developer platform to edit live web code, collaborate in real time, and ship together.
+                </p>
 
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    aria-label="Sort projects"
-                    className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-200 focus:outline-none focus:border-blue-600 cursor-pointer"
-                  >
-                    <option value="featured">Sort: Featured</option>
-                    <option value="views">Most Viewed</option>
-                    <option value="downloads">Most Downloaded</option>
-                    <option value="recent">Recently Updated</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Clean Architectural Category Tab Bar */}
-              <div className="flex items-center gap-6 overflow-x-auto border-b border-zinc-200/80 dark:border-zinc-800/80 mb-8">
-                {CATEGORIES.map((cat) => {
-                  const active = categoryFilter === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`pb-3 text-xs font-medium border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'border-blue-700 dark:border-blue-500 text-zinc-950 dark:text-zinc-50 font-semibold'
-                          : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {projectsLoading && allProjects.length === 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {[1, 2, 3].map((n) => (
-                    <div
-                      key={n}
-                      className="h-80 rounded-xl bg-zinc-200/60 dark:bg-zinc-900 animate-pulse border border-zinc-200 dark:border-zinc-800"
-                    />
-                  ))}
-                </div>
-              ) : allProjects.length === 0 ? (
-                <div className="py-16 px-6 text-center bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl">
-                  <h3 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-1.5">
-                    No published projects yet
-                  </h3>
-                  <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-md mx-auto mb-5">
-                    Start building in the workspace or publish your own website project to the catalog.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('workspace')}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Code2 className="w-3.5 h-3.5" />
-                      <span>Open Workspace</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openPublishPage(null)}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                      <span>Publish Project</span>
-                    </button>
-                  </div>
-                </div>
-              ) : filteredProjects.length === 0 ? (
-                <div className="py-16 text-center bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl">
-                  <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-3">
-                    No projects match your current filters.
-                  </p>
+                <div className="flex flex-wrap items-center gap-4">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setCategoryFilter('All');
-                      setPriceFilter('all');
-                      setSortBy('featured');
-                    }}
-                    className="px-4 py-2 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    onClick={() => navigateTo('workspace')}
+                    className="inline-flex items-center justify-center gap-2.5 h-11 px-6 text-[13px] font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:text-black dark:bg-white dark:hover:bg-zinc-200 rounded-lg shadow-[0_12px_32px_rgba(0,0,0,0.22)] dark:shadow-[0_12px_36px_rgba(255,255,255,0.08)] transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Reset filters
+                    <span>Explore Workspace</span>
+                    <ArrowRight className="w-4 h-4" />
                   </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {filteredProjects.map((project) => (
-                    <ProjectCard
-                      key={project.id}
-                      project={project}
-                      isOwned={ownedProjectIds.has(project.id)}
-                      canDelete={Boolean(
-                        user &&
-                          user.emailVerified &&
-                          project.isSyncedToCloud &&
-                          (isAdmin || project.ownerId === user.uid),
-                      )}
-                      onDelete={(proj) => handleDeleteProject(proj.id)}
-                      onInspect={(proj, startInEditor) => {
-                        void recordProjectMetric(proj, 'views');
-                        setWorkbenchEditStart(Boolean(startInEditor));
-                        setWorkbenchProject(proj);
-                      }}
-                      onOpenInWorkspace={handleOpenInWorkspace}
-                      onDownloadOrBuy={handleCardDownloadOrBuy}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-        ) : (
-          <>
-          {/* Glossy Pitch-Black Single-Screen Hero */}
-          <section className="relative z-10 min-h-[calc(100dvh-3.5rem)] overflow-hidden flex items-center py-8 sm:py-12">
-            <div className="relative w-full max-w-6xl mx-auto px-6">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-                {/* Left Column: Clean Typography, Single Focused Value Prop & Refined Actions */}
-                <div className="lg:col-span-5 flex flex-col justify-center">
-                  <div className="w-full max-w-[420px]">
-                    <h1 className="font-robotic text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-[0.02em] leading-[1.12] text-slate-950 dark:text-white mb-4">
-                      <span className="block">Build. Edit.</span>
-                      <span className="block">Deploy.</span>
-                    </h1>
-
-                    <p className="text-[15px] sm:text-base text-slate-600 dark:text-zinc-400 leading-[1.6] tracking-[0.005em] mb-7 max-w-[396px]">
-                      Clean web templates, live code editing, and instant hosting in one workspace.
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-3 mb-7">
-                      <button
-                        type="button"
-                        onClick={() => navigateTo('workspace')}
-                        className="inline-flex items-center justify-center gap-2 h-10 px-5 text-[13px] font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg border border-blue-400/25 shadow-xs transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <span>Open Workspace</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigateTo('projects')}
-                        className="inline-flex items-center justify-center h-10 px-5 text-[13px] font-medium text-slate-800 hover:text-slate-950 dark:text-zinc-200 dark:hover:text-white bg-white hover:bg-slate-50 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] border border-slate-200 hover:border-slate-300 dark:border-white/[0.14] dark:hover:border-white/[0.24] rounded-lg transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Browse Templates
-                      </button>
-                    </div>
-
-                    <div className="pt-5 border-t border-slate-200/80 dark:border-white/[0.09] flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-slate-500 dark:text-zinc-400">
-                      <span className="whitespace-nowrap">Multi-file editor</span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
-                      <span className="whitespace-nowrap">GitHub &amp; Cloudflare deploy</span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
-                      <span className="whitespace-nowrap">Full source export</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Column: Compact Glossy Pitch-Black Dual Showcase */}
-                <div className="hidden sm:block lg:col-span-7 relative">
-                  <div className="relative mx-auto max-w-[600px] pb-12 lg:pb-14">
-                    {/* Back Frame: Glossy Pitch-Black Code Editor */}
-                    <div className="relative w-full lg:w-[86%] rounded-xl overflow-hidden border border-slate-300/80 dark:border-white/[0.14] bg-[#050507] dark:bg-black shadow-[0_28px_70px_-18px_rgba(0,0,0,0.9)]">
-                      {/* Glossy Diagonal Specular Sheen */}
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.06] via-transparent to-transparent"
-                      />
-
-                      <div className="relative h-8 px-3.5 border-b border-white/[0.08] bg-[#08080b] flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
-                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
-                          <span className="w-2.5 h-2.5 rounded-full bg-white/15" />
-                        </div>
-                        <span className="text-[11px] font-mono text-zinc-400">index.html</span>
-                        <span className="w-8" aria-hidden="true" />
-                      </div>
-
-                      <div className="relative flex min-h-[225px] lg:min-h-[245px]">
-                        <div
-                          aria-hidden="true"
-                          className="w-10 shrink-0 border-r border-white/[0.06] bg-[#030305] py-3.5 flex flex-col items-center gap-4 text-zinc-600"
-                        >
-                          <Home className="w-3.5 h-3.5 text-zinc-300" />
-                          <Folder className="w-3.5 h-3.5" />
-                          <Search className="w-3.5 h-3.5" />
-                          <Settings className="w-3.5 h-3.5" />
-                        </div>
-
-                        <div className="flex-1 px-4 py-4 font-mono text-xs leading-6 select-none overflow-hidden">
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">1</span>
-                            <span className="text-zinc-500">&lt;!DOCTYPE html&gt;</span>
-                          </div>
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">2</span>
-                            <span>
-                              <span className="text-sky-400">&lt;html </span>
-                              <span className="text-emerald-400">lang</span>
-                              <span className="text-zinc-400">=</span>
-                              <span className="text-amber-300">&quot;en&quot;</span>
-                              <span className="text-sky-400">&gt;</span>
-                            </span>
-                          </div>
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">3</span>
-                            <span className="text-sky-400">&lt;head&gt;</span>
-                          </div>
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">4</span>
-                            <span className="pl-4">
-                              <span className="text-sky-400">&lt;title&gt;</span>
-                              <span className="text-zinc-100">LostAtom</span>
-                              <span className="text-sky-400">&lt;/title&gt;</span>
-                            </span>
-                          </div>
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">5</span>
-                            <span className="text-sky-400">&lt;/head&gt;</span>
-                          </div>
-                          <div className="flex gap-4">
-                            <span className="text-zinc-600 w-3 text-right tabular-nums">6</span>
-                            <span className="text-sky-400">&lt;body&gt;</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Front Frame: Glossy Obsidian Live Preview Window */}
-                    <div className="relative mt-[-84px] lg:mt-0 lg:absolute lg:right-0 lg:bottom-0 ml-auto w-[72%] lg:w-[62%] rounded-xl overflow-hidden border border-white/[0.18] bg-black shadow-[0_28px_68px_-12px_rgba(0,0,0,0.98)]">
-                      <div className="h-7 px-3 bg-[#08080b] border-b border-white/[0.08] flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-white/20" />
-                          <span className="w-2 h-2 rounded-full bg-white/20" />
-                          <span className="w-2 h-2 rounded-full bg-white/20" />
-                        </div>
-                        <LostAtomWordmark className="text-[11px]" forceLightText />
-                        <button
-                          type="button"
-                          onClick={() => navigateTo('projects')}
-                          aria-label="Explore projects from preview"
-                          className="p-0.5 text-zinc-400 hover:text-white transition-colors cursor-pointer"
-                        >
-                          <Menu className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      <div className="relative aspect-[16/9] bg-black overflow-hidden flex flex-col justify-center px-5">
-                        <img
-                          src="/src/assets/images/hero_alpine_night_1795939642107.jpg"
-                          alt="LostAtom dark mountain website preview"
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 w-full h-full object-cover object-center grayscale brightness-[0.72] contrast-[1.22]"
-                        />
-                        <div
-                          className="absolute inset-0 bg-gradient-to-r from-black/95 via-black/70 to-black/25"
-                          aria-hidden="true"
-                        />
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.07] via-transparent to-transparent"
-                        />
-
-                        <div className="relative z-10 flex flex-col items-start text-left">
-                          <p className="font-display text-base sm:text-lg font-bold tracking-tight text-white leading-tight">
-                            Dream Bigger.
-                          </p>
-                          <p className="font-display text-base sm:text-lg font-semibold tracking-tight text-zinc-400 leading-tight mb-3">
-                            Build Better.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => navigateTo('workspace')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[11px] font-medium text-white bg-white/[0.1] border border-white/[0.2] hover:bg-white/[0.18] transition-colors backdrop-blur-md cursor-pointer"
-                          >
-                            <span>Get Started</span>
-                            <ArrowRight className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('community')}
+                    className="inline-flex items-center justify-center h-11 px-6 text-[13px] font-medium text-slate-800 hover:text-slate-950 dark:text-zinc-200 dark:hover:text-white bg-white/75 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-slate-300 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Join Community
+                  </button>
                 </div>
               </div>
             </div>
+
+            {/* Top 4 Workspace Feature Boxes */}
+            <div className="w-full max-w-7xl mx-auto px-5 sm:px-8 pt-6 sm:pt-8">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(
+                  [
+                    {
+                      title: 'Live Split Preview',
+                      description: 'Instant React, Vite & multi-file web preview',
+                      onClick: () => {
+                        setWorkspaceInitialFeature('split');
+                        navigateTo('workspace');
+                      },
+                    },
+                    {
+                      title: 'Visual Tree Map',
+                      description: 'Interactive folder graph & auto-link sync',
+                      onClick: () => {
+                        setWorkspaceInitialFeature('treemap');
+                        navigateTo('workspace');
+                      },
+                    },
+                    {
+                      title: 'Online Linux (WSL)',
+                      description: 'Standalone Linux kernel & bash shell in browser',
+                      onClick: () => navigateTo('linux'),
+                    },
+                    {
+                      title: 'Live Collaboration',
+                      description: 'Shared rooms, invite codes & GitHub ship',
+                      onClick: () => {
+                        setWorkspaceInitialFeature('collab');
+                        navigateTo('workspace');
+                      },
+                    },
+                  ] as const
+                ).map((box) => (
+                  <button
+                    key={box.title}
+                    type="button"
+                    onClick={box.onClick}
+                    className="group text-left rounded-xl border border-slate-200/90 dark:border-white/[0.12] bg-white/80 dark:bg-[#05080f]/80 hover:bg-white dark:hover:bg-[#0a101d]/90 hover:border-blue-600/50 dark:hover:border-white/[0.28] hover:-translate-y-0.5 backdrop-blur-md px-4 py-3.5 transition-all duration-150 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13.5px] font-semibold text-slate-950 dark:text-white">
+                        {box.title}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 group-hover:text-blue-600 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </div>
+                    <p className="text-[12px] text-slate-600 dark:text-zinc-400 mt-1 line-clamp-1">
+                      {box.description}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
           </section>
-          <HomeSections
-            darkSurface={darkSurface}
-            projectCount={allProjects.length}
-            wordmark={<LostAtomWordmark className="text-[17px]" />}
-            onNavigate={(page) => {
-              if (page === 'publish') {
-                openPublishPage(null);
-              } else {
-                navigateTo(page);
-              }
-            }}
-          />
-          </>
         )}
       </main>
 
       {/* Interactive Live Code Workbench */}
-      <WorkbenchModal
-        project={workbenchProject}
-        initialEditMode={workbenchEditStart}
-        isOwned={workbenchProject ? ownedProjectIds.has(workbenchProject.id) : false}
-        canEditCloudProject={Boolean(
-          workbenchProject &&
-            user &&
-            ((workbenchProject.isSyncedToCloud &&
-              (isAdmin || workbenchProject.ownerId === user.uid)) ||
-              (!workbenchProject.isSyncedToCloud && isAdmin)),
-        )}
-        versions={projectVersions}
-        versionsLoading={versionsLoading}
-        githubStatus={githubStatus}
-        githubRepos={githubRepos}
-        onConnectGitHub={handleConnectGitHub}
-        onRefreshGitHubRepos={refreshGitHubConnection}
-        onGitHubSynced={(res) => showToast(`Synced to ${res.repoFullName} (${res.shortSha})`)}
-        onClose={() => setWorkbenchProject(null)}
-        onDownloadZip={(proj, html, css, js, isModified) => {
-          const existingLicense = combinedPurchases.find((p) => p.projectId === proj.id);
-          downloadProjectZip({
-            title: proj.title,
-            slug: proj.slug,
-            authorName: proj.authorName,
-            licenseType: proj.licenseType,
-            licenseKey: existingLicense?.licenseKey,
-            htmlCode: html,
-            cssCode: css,
-            jsCode: js,
-            isModified,
-          });
-          void recordProjectMetric(proj, 'downloads');
-          showToast(`Downloading ${proj.slug}${isModified ? '-modified' : ''}.zip`);
-        }}
-        onRequestBuy={(proj, html, css, js, isModified) => {
-          setPurchaseTarget({ project: proj, html, css, js, isModified });
-        }}
-        onRequestCustomModify={(proj, modifiedSnippet) => {
-          setModifyProjectTarget(proj);
-          setAttachedCodeSnippet(modifiedSnippet);
-          setWorkbenchProject(null);
-          navigateTo('community');
-        }}
-        onSaveCloudProject={handleSaveCloudProject}
-        onRollbackVersion={handleRollbackVersion}
-        onOpenInWorkspace={handleOpenInWorkspace}
-        onToggleLibrary={handleToggleLibraryDrawer}
-        deployStatus={deployStatus}
-        onRefreshDeployStatus={refreshDeployConnections}
-        onDeployed={(res) => showToast(`Deployed to ${res.liveUrl}`)}
-      />
+      {workbenchProject && (
+        <Suspense fallback={null}>
+          <WorkbenchModal
+            project={workbenchProject}
+            initialEditMode={workbenchEditStart}
+            isOwned={workbenchProject ? ownedProjectIds.has(workbenchProject.id) : false}
+            canEditCloudProject={Boolean(
+              workbenchProject &&
+                user &&
+                ((workbenchProject.isSyncedToCloud &&
+                  (isAdmin || workbenchProject.ownerId === user.uid)) ||
+                  (!workbenchProject.isSyncedToCloud && isAdmin)),
+            )}
+            versions={projectVersions}
+            versionsLoading={versionsLoading}
+            githubStatus={githubStatus}
+            githubRepos={githubRepos}
+            onConnectGitHub={handleConnectGitHub}
+            onRefreshGitHubRepos={refreshGitHubConnection}
+            onGitHubSynced={(res) => showToast(`Synced to ${res.repoFullName} (${res.shortSha})`)}
+            onClose={() => setWorkbenchProject(null)}
+            onDownloadZip={(proj, html, css, js, isModified) => {
+              const existingLicense = combinedPurchases.find((p) => p.projectId === proj.id);
+              downloadProjectZip({
+                title: proj.title,
+                slug: proj.slug,
+                authorName: proj.authorName,
+                licenseType: proj.licenseType,
+                licenseKey: existingLicense?.licenseKey,
+                htmlCode: html,
+                cssCode: css,
+                jsCode: js,
+                isModified,
+              });
+              void recordProjectMetric(proj, 'downloads');
+              showToast(`Downloading ${proj.slug}${isModified ? '-modified' : ''}.zip`);
+            }}
+            onRequestBuy={(proj, html, css, js, isModified) => {
+              setPurchaseTarget({ project: proj, html, css, js, isModified });
+            }}
+            onRequestCustomModify={(proj, modifiedSnippet) => {
+              setModifyProjectTarget(proj);
+              setAttachedCodeSnippet(modifiedSnippet);
+              setWorkbenchProject(null);
+              navigateTo('community');
+            }}
+            onSaveCloudProject={handleSaveCloudProject}
+            onRollbackVersion={handleRollbackVersion}
+            onOpenInWorkspace={handleOpenInWorkspace}
+            onToggleLibrary={handleToggleLibraryDrawer}
+            deployStatus={deployStatus}
+            onRefreshDeployStatus={refreshDeployConnections}
+            onDeployed={(res) => showToast(`Deployed to ${res.liveUrl}`)}
+          />
+        </Suspense>
+      )}
 
       {/* Checkout / License Acquisition Modal */}
-      <PurchaseModal
-        project={purchaseTarget?.project || null}
-        user={user}
-        isModified={Boolean(purchaseTarget?.isModified)}
-        onClose={() => setPurchaseTarget(null)}
-        onSignIn={handleSignIn}
-        onConfirmPurchase={handleConfirmPurchase}
-        onDownloadNow={(licenseKey) => {
-          if (!purchaseTarget) return;
-          downloadProjectZip({
-            title: purchaseTarget.project.title,
-            slug: purchaseTarget.project.slug,
-            authorName: purchaseTarget.project.authorName,
-            licenseType: purchaseTarget.project.licenseType,
-            licenseKey,
-            htmlCode: purchaseTarget.html,
-            cssCode: purchaseTarget.css,
-            jsCode: purchaseTarget.js,
-            isModified: purchaseTarget.isModified,
-          });
-          showToast(`Downloaded ${purchaseTarget.project.slug}.zip`);
-          void recordProjectMetric(purchaseTarget.project, 'downloads');
-        }}
-      />
+      {purchaseTarget?.project && (
+        <Suspense fallback={null}>
+          <PurchaseModal
+            project={purchaseTarget?.project || null}
+            user={user}
+            isModified={Boolean(purchaseTarget?.isModified)}
+            onClose={() => setPurchaseTarget(null)}
+            onSignIn={handleSignIn}
+            onConfirmPurchase={handleConfirmPurchase}
+            onDownloadNow={(licenseKey) => {
+              if (!purchaseTarget) return;
+              downloadProjectZip({
+                title: purchaseTarget.project.title,
+                slug: purchaseTarget.project.slug,
+                authorName: purchaseTarget.project.authorName,
+                licenseType: purchaseTarget.project.licenseType,
+                licenseKey,
+                htmlCode: purchaseTarget.html,
+                cssCode: purchaseTarget.css,
+                jsCode: purchaseTarget.js,
+                isModified: purchaseTarget.isModified,
+              });
+              showToast(`Downloaded ${purchaseTarget.project.slug}.zip`);
+              void recordProjectMetric(purchaseTarget.project, 'downloads');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Account History Drawer: Saved Work, Projects & Contributions */}
       <LibraryDrawer
@@ -2311,7 +1998,7 @@ function StudioApp() {
         onDeleteContribution={handleDeleteCommunityPost}
         onOpenWorkspace={() => navigateTo('workspace')}
         onOpenCommunity={() => navigateTo('community')}
-        onOpenPublish={() => openPublishPage(null)}
+        onOpenPublish={() => navigateTo('workspace')}
         onNotify={showToast}
       />
 

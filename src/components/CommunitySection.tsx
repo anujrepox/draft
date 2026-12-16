@@ -715,6 +715,7 @@ export const CommunitySection: React.FC<CommunitySectionProps> = ({
           <div className="relative flex-1 md:w-56">
             <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              id="community-search-input"
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}

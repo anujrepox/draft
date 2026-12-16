@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -17,6 +18,7 @@ import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   SharedWorkspaceDoc,
   WorkspaceAccessMode,
+  WorkspaceChatMessage,
   WorkspaceCollabRef,
   WorkspaceFile,
   WorkspaceJoinRequestRecord,
@@ -356,63 +358,91 @@ export async function joinSharedWorkspace(params: {
   const wsRef = doc(db, 'workspaces', workspaceId);
   const refDoc = doc(db, 'users', user.uid, 'collabRefs', workspaceId);
 
-  // 1. Check if caller already has a membership doc or owns the workspace
-  try {
-    const existingMemberSnap = await getDoc(memberRef);
-    if (existingMemberSnap.exists()) {
-      const mData = existingMemberSnap.data();
-      const wsSnap = await getDoc(wsRef);
-      if (!wsSnap.exists()) {
-        throw new Error('Workspace room no longer exists.');
-      }
-      const wsData = wsSnap.data();
-      const role = (mData.role as WorkspaceMemberRole) || 'editor';
-      await setDoc(refDoc, {
-        workspaceId,
-        title: clampStr(wsData.title || 'Shared Workspace', 100),
-        role,
-        ownerName: clampStr(wsData.ownerName || 'Owner', 80),
-        updatedAt: serverTimestamp(),
-      });
-      return {
-        workspaceId,
-        role,
-        title: wsData.title || 'Shared Workspace',
-      };
-    }
-  } catch (err) {
-    // If permission-denied on non-existent member shouldn't happen due to memberId == uid,
-    // surface unexpected errors properly.
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.toLowerCase().includes('no longer exists')) {
-      handleFirestoreError(err, OperationType.GET, `workspaces/${workspaceId}/members/${user.uid}`);
-    } else {
-      throw err;
-    }
+  // 1. Fetch membership doc, workspace metadata, and existing bookmark concurrently
+  let existingMemberSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+  let existingWsSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+  let existingRefSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+
+  const [memberRes, wsRes, refRes] = await Promise.allSettled([
+    getDoc(memberRef),
+    getDoc(wsRef),
+    getDoc(refDoc),
+  ]);
+
+  if (memberRes.status === 'fulfilled') {
+    existingMemberSnap = memberRes.value;
+  } else {
+    handleFirestoreError(
+      memberRes.reason,
+      OperationType.GET,
+      `workspaces/${workspaceId}/members/${user.uid}`,
+    );
+  }
+  if (wsRes.status === 'fulfilled') {
+    existingWsSnap = wsRes.value;
+  }
+  if (refRes.status === 'fulfilled') {
+    existingRefSnap = refRes.value;
   }
 
-  // 2. Check if user is owner without member doc
-  try {
-    const ownerWsSnap = await getDoc(wsRef);
-    if (ownerWsSnap.exists()) {
-      const wsData = ownerWsSnap.data();
-      if (wsData.ownerId === user.uid) {
-        await setDoc(refDoc, {
-          workspaceId,
-          title: clampStr(wsData.title || 'Shared Workspace', 100),
-          role: 'owner',
-          ownerName: clampStr(wsData.ownerName || displayName, 80),
-          updatedAt: serverTimestamp(),
-        });
-        return {
-          workspaceId,
-          role: 'owner',
-          title: wsData.title || 'Shared Workspace',
-        };
-      }
+  const syncBookmarkIfNeeded = async (
+    title: string,
+    role: WorkspaceMemberRole,
+    ownerName: string,
+  ) => {
+    const cleanTitle = clampStr(title || 'Shared Workspace', 100);
+    const cleanOwner = clampStr(ownerName || 'Owner', 80);
+    const prev = existingRefSnap?.exists() ? (existingRefSnap.data() as Record<string, unknown>) : null;
+    if (
+      prev &&
+      prev.title === cleanTitle &&
+      prev.role === role &&
+      prev.ownerName === cleanOwner
+    ) {
+      return;
     }
-  } catch {
-    // Expected when non-member tries to read workspace prior to joining
+    await setDoc(refDoc, {
+      workspaceId,
+      title: cleanTitle,
+      role,
+      ownerName: cleanOwner,
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  if (existingMemberSnap?.exists()) {
+    const mData = existingMemberSnap.data() as Record<string, unknown>;
+    const wsSnap = existingWsSnap ?? (await getDoc(wsRef));
+    if (!wsSnap.exists()) {
+      throw new Error('Workspace room no longer exists.');
+    }
+    const wsData = wsSnap.data() as Record<string, unknown>;
+    const role = ((mData.role as WorkspaceMemberRole) || 'editor') as WorkspaceMemberRole;
+    const title = String(wsData.title || 'Shared Workspace');
+    await syncBookmarkIfNeeded(title, role, String(wsData.ownerName || 'Owner'));
+    return {
+      workspaceId,
+      role,
+      title,
+    };
+  }
+
+  // 2. Check if user is owner without member doc (or inspect readable defaultAccess)
+  let hintedAccess: WorkspaceAccessMode | null = null;
+  if (existingWsSnap?.exists()) {
+    const wsData = existingWsSnap.data() as Record<string, unknown>;
+    if (wsData.ownerId === user.uid) {
+      const title = String(wsData.title || 'Shared Workspace');
+      await syncBookmarkIfNeeded(title, 'owner', String(wsData.ownerName || displayName));
+      return {
+        workspaceId,
+        role: 'owner',
+        title,
+      };
+    }
+    if (wsData.defaultAccess === 'link_viewer' || wsData.defaultAccess === 'link_editor') {
+      hintedAccess = wsData.defaultAccess as WorkspaceAccessMode;
+    }
   }
 
   const cleanCode = (inviteCode || '').trim();
@@ -420,7 +450,7 @@ export async function joinSharedWorkspace(params: {
     throw new Error('Enter a valid invite link or invite code to join this workspace.');
   }
 
-  // 3. Join as editor first (for link_editor rooms), falling back to viewer (for link_viewer rooms)
+  // 3. Join using hinted role when known, otherwise try editor then viewer
   const tryJoinAs = async (requestedRole: 'editor' | 'viewer'): Promise<boolean> => {
     try {
       const batch = writeBatch(db);
@@ -446,7 +476,9 @@ export async function joinSharedWorkspace(params: {
   };
 
   let joinedRole: WorkspaceMemberRole | null = null;
-  if (await tryJoinAs('editor')) {
+  if (hintedAccess === 'link_viewer') {
+    if (await tryJoinAs('viewer')) joinedRole = 'viewer';
+  } else if (await tryJoinAs('editor')) {
     joinedRole = 'editor';
   } else if (await tryJoinAs('viewer')) {
     joinedRole = 'viewer';
@@ -460,17 +492,11 @@ export async function joinSharedWorkspace(params: {
 
   // Now authenticated member can read workspace metadata and save collab bookmark
   try {
-    const wsSnap = await getDoc(wsRef);
-    const wsData = wsSnap.exists() ? wsSnap.data() : null;
-    const title = clampStr(wsData?.title || 'Shared Workspace', 100);
-    const ownerName = clampStr(wsData?.ownerName || 'Owner', 80);
-    await setDoc(refDoc, {
-      workspaceId,
-      title,
-      role: joinedRole,
-      ownerName,
-      updatedAt: serverTimestamp(),
-    });
+    const wsSnap = existingWsSnap?.exists() ? existingWsSnap : await getDoc(wsRef);
+    const wsData = wsSnap.exists() ? (wsSnap.data() as Record<string, unknown>) : null;
+    const title = String(wsData?.title || 'Shared Workspace');
+    const ownerName = String(wsData?.ownerName || 'Owner');
+    await syncBookmarkIfNeeded(title, joinedRole, ownerName);
     return { workspaceId, role: joinedRole, title };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `workspaces/${workspaceId}`);
@@ -1048,6 +1074,7 @@ export function subscribeToWorkspaceJoinRequests(params: {
     collection(db, 'workspaces', workspaceId, 'requests'),
     where('workspaceId', '==', workspaceId),
     where('ownerId', '==', ownerId),
+    limit(50),
   );
   return onSnapshot(
     q,
@@ -1152,7 +1179,11 @@ export function subscribeToUserCollabRefs(
   onUpdate: (refs: WorkspaceCollabRef[]) => void,
 ): () => void {
   const path = `users/${userId}/collabRefs`;
-  const q = query(collection(db, 'users', userId, 'collabRefs'), orderBy('updatedAt', 'desc'));
+  const q = query(
+    collection(db, 'users', userId, 'collabRefs'),
+    orderBy('updatedAt', 'desc'),
+    limit(50),
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -1248,6 +1279,7 @@ export function subscribeToSharedWorkspace(params: {
   const membersQuery = query(
     collection(db, 'workspaces', workspaceId, 'members'),
     where('workspaceId', '==', workspaceId),
+    limit(100),
   );
   const unsubMembers = onSnapshot(
     membersQuery,
@@ -1281,6 +1313,7 @@ export function subscribeToSharedWorkspace(params: {
   const filesQuery = query(
     collection(db, 'workspaces', workspaceId, 'files'),
     where('workspaceId', '==', workspaceId),
+    limit(300),
   );
   const unsubFiles = onSnapshot(
     filesQuery,
@@ -1314,6 +1347,7 @@ export function subscribeToSharedWorkspace(params: {
   const presenceQuery = query(
     collection(db, 'workspaces', workspaceId, 'presence'),
     where('workspaceId', '==', workspaceId),
+    limit(100),
   );
   const unsubPresence = onSnapshot(
     presenceQuery,
@@ -1348,3 +1382,149 @@ export function subscribeToSharedWorkspace(params: {
     unsubPresence();
   };
 }
+
+const pendingMessageTimestampMap = new Map<string, number>();
+
+export function generateCollabMessageId(): string {
+  // Inverted epoch ms guarantees newest messages sort first by Firestore default __name__ index
+  const invTs = Math.max(0, 9999999999999 - Date.now())
+    .toString()
+    .padStart(13, '0');
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `msg_${invTs}_${rand}`;
+}
+
+export function subscribeToWorkspaceMessages(params: {
+  workspaceId: string;
+  onUpdate: (messages: WorkspaceChatMessage[]) => void;
+}): () => void {
+  const { workspaceId, onUpdate } = params;
+  const path = `workspaces/${workspaceId}/messages`;
+  const messagesQuery = query(
+    collection(db, 'workspaces', workspaceId, 'messages'),
+    where('workspaceId', '==', workspaceId),
+    limit(200),
+  );
+
+  return onSnapshot(
+    messagesQuery,
+    (snapshot) => {
+      const list: WorkspaceChatMessage[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const serverCreatedMs = data.createdAt?.toMillis?.();
+        let createdAtMs: number;
+        if (typeof serverCreatedMs === 'number') {
+          createdAtMs = serverCreatedMs;
+          pendingMessageTimestampMap.delete(d.id);
+        } else {
+          const cached = pendingMessageTimestampMap.get(d.id);
+          if (cached !== undefined) {
+            createdAtMs = cached;
+          } else {
+            createdAtMs = Date.now();
+            pendingMessageTimestampMap.set(d.id, createdAtMs);
+          }
+        }
+        const serverUpdatedMs = data.updatedAt?.toMillis?.();
+        const updatedAtMs =
+          typeof serverUpdatedMs === 'number' ? serverUpdatedMs : createdAtMs;
+        const senderUid = typeof data.senderUid === 'string' ? data.senderUid : '';
+        return {
+          id: d.id,
+          workspaceId: typeof data.workspaceId === 'string' ? data.workspaceId : workspaceId,
+          senderUid,
+          senderName:
+            typeof data.senderName === 'string' && data.senderName
+              ? data.senderName
+              : 'Collaborator',
+          senderColor:
+            typeof data.senderColor === 'string' && data.senderColor
+              ? data.senderColor
+              : pickCollaboratorColor(senderUid || d.id),
+          body: typeof data.body === 'string' ? data.body : '',
+          filePath: typeof data.filePath === 'string' ? data.filePath : '',
+          createdAtMs,
+          updatedAtMs,
+          isEdited: updatedAtMs - createdAtMs > 1500,
+        };
+      });
+
+      list.sort((a, b) => a.createdAtMs - b.createdAtMs || b.id.localeCompare(a.id));
+      onUpdate(list);
+    },
+    (error) => {
+      const code = (error as { code?: string })?.code || '';
+      if (code !== 'permission-denied') {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export async function sendWorkspaceChatMessage(params: {
+  workspaceId: string;
+  user: User;
+  body: string;
+  filePath?: string | null;
+}): Promise<string> {
+  const { workspaceId, user, body, filePath } = params;
+  const cleanBody = clampStr(body.trim(), 1500);
+  if (!cleanBody) {
+    throw new Error('Message cannot be empty.');
+  }
+  const messageId = generateCollabMessageId();
+  const path = `workspaces/${workspaceId}/messages/${messageId}`;
+  pendingMessageTimestampMap.set(messageId, Date.now());
+
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'messages', messageId), {
+      workspaceId,
+      senderUid: user.uid,
+      senderName: sanitizeCollabDisplayName(user),
+      senderColor: pickCollaboratorColor(user.uid),
+      body: cleanBody,
+      filePath: clampStr((filePath || '').trim(), 240),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return messageId;
+  } catch (err) {
+    pendingMessageTimestampMap.delete(messageId);
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function editWorkspaceChatMessage(params: {
+  workspaceId: string;
+  messageId: string;
+  body: string;
+}): Promise<void> {
+  const { workspaceId, messageId, body } = params;
+  const cleanBody = clampStr(body.trim(), 1500);
+  if (!cleanBody) {
+    throw new Error('Message cannot be empty.');
+  }
+  const path = `workspaces/${workspaceId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'messages', messageId), {
+      body: cleanBody,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteWorkspaceChatMessage(params: {
+  workspaceId: string;
+  messageId: string;
+}): Promise<void> {
+  const { workspaceId, messageId } = params;
+  const path = `workspaces/${workspaceId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'messages', messageId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

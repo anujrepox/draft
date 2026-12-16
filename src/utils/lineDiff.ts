@@ -459,3 +459,148 @@ export function summarizeFileLiveDiff(state: FileLiveDiffState | undefined): Fil
     authors: Array.from(authorMap.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs),
   };
 }
+
+export type SideBySideCellKind = 'context' | 'added' | 'removed' | 'modified' | 'empty';
+
+export interface SideBySideDiffRow {
+  leftLine: number | null;
+  leftText: string;
+  leftKind: SideBySideCellKind;
+  rightLine: number | null;
+  rightText: string;
+  rightKind: SideBySideCellKind;
+}
+
+export interface SideBySideDiffResult {
+  rows: SideBySideDiffRow[];
+  addedCount: number;
+  removedCount: number;
+  unchangedCount: number;
+}
+
+export function computeSideBySideDiff(
+  remoteText: string,
+  localText: string,
+): SideBySideDiffResult {
+  const oldLines = splitLinesPreserve(remoteText);
+  const newLines = splitLinesPreserve(localText);
+
+  let prefixLen = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen++;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+
+  const oldMiddle = oldLines.slice(prefixLen, oldLines.length - suffixLen);
+  const newMiddle = newLines.slice(prefixLen, newLines.length - suffixLen);
+  const midOps = buildOpsWithLcs(oldMiddle, newMiddle);
+
+  const rows: SideBySideDiffRow[] = [];
+  let addedCount = 0;
+  let removedCount = 0;
+  let unchangedCount = 0;
+
+  for (let p = 0; p < prefixLen; p++) {
+    rows.push({
+      leftLine: p + 1,
+      leftText: oldLines[p],
+      leftKind: 'context',
+      rightLine: p + 1,
+      rightText: newLines[p],
+      rightKind: 'context',
+    });
+    unchangedCount++;
+  }
+
+  let k = 0;
+  while (k < midOps.length) {
+    const op = midOps[k];
+    if (op.kind === 'equal') {
+      rows.push({
+        leftLine: prefixLen + (op.oldIndex ?? 0) + 1,
+        leftText: op.text,
+        leftKind: 'context',
+        rightLine: prefixLen + (op.newIndex ?? 0) + 1,
+        rightText: op.text,
+        rightKind: 'context',
+      });
+      unchangedCount++;
+      k++;
+      continue;
+    }
+
+    const deletes: Array<{ line: number; text: string }> = [];
+    const inserts: Array<{ line: number; text: string }> = [];
+    while (k < midOps.length && midOps[k].kind !== 'equal') {
+      const curr = midOps[k];
+      if (curr.kind === 'delete' && curr.oldIndex !== null) {
+        deletes.push({ line: prefixLen + curr.oldIndex + 1, text: curr.text });
+      } else if (curr.kind === 'insert' && curr.newIndex !== null) {
+        inserts.push({ line: prefixLen + curr.newIndex + 1, text: curr.text });
+      }
+      k++;
+    }
+
+    const maxPair = Math.max(deletes.length, inserts.length);
+    for (let idx = 0; idx < maxPair; idx++) {
+      const d = deletes[idx];
+      const i = inserts[idx];
+      if (d && i) {
+        removedCount++;
+        addedCount++;
+        rows.push({
+          leftLine: d.line,
+          leftText: d.text,
+          leftKind: 'modified',
+          rightLine: i.line,
+          rightText: i.text,
+          rightKind: 'modified',
+        });
+      } else if (d) {
+        removedCount++;
+        rows.push({
+          leftLine: d.line,
+          leftText: d.text,
+          leftKind: 'removed',
+          rightLine: null,
+          rightText: '',
+          rightKind: 'empty',
+        });
+      } else if (i) {
+        addedCount++;
+        rows.push({
+          leftLine: null,
+          leftText: '',
+          leftKind: 'empty',
+          rightLine: i.line,
+          rightText: i.text,
+          rightKind: 'added',
+        });
+      }
+    }
+  }
+
+  for (let s = 0; s < suffixLen; s++) {
+    const absOld = oldLines.length - suffixLen + s;
+    const absNew = newLines.length - suffixLen + s;
+    rows.push({
+      leftLine: absOld + 1,
+      leftText: oldLines[absOld],
+      leftKind: 'context',
+      rightLine: absNew + 1,
+      rightText: newLines[absNew],
+      rightKind: 'context',
+    });
+    unchangedCount++;
+  }
+
+  return { rows, addedCount, removedCount, unchangedCount };
+}

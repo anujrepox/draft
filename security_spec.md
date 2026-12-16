@@ -11,6 +11,7 @@
 8. **Personal Saved Workspace Projects & Files**: `/users/{userId}/savedProjects/{projectId}` and `/users/{userId}/savedProjects/{projectId}/files/{fileId}` are strictly private to `userId == request.auth.uid` (verified user), enforce immutable `ownerId` / `projectId` / `createdAt`, validate `existsAfter`/`getAfter` parent ownership on file creation, and lock `allow list` queries to `userId == request.auth.uid && resource.data.ownerId == request.auth.uid`.
 9. **Project Metric Integrity**: `viewsCount` and `downloadsCount` on `/projects/{projectId}` must start at `0` on creation, remain bounded `[0, 100000000]`, and can only be incremented by `+1` individually by verified users without altering `updatedAt` or any content/pricing fields.
 10. **Personal & Collaborative To-Do List Isolation**: `/users/{userId}/todos/{todoId}` is strictly private to verified `userId == request.auth.uid`, enforcing `ownerId == request.auth.uid`, valid priority enum (`low`, `medium`, `high`), immutable `ownerId`/`createdAt`, and `resource.data.ownerId == request.auth.uid` on list queries. `/workspaces/{workspaceId}/todos/{todoId}` reuses the workspace Master Gate: `canReadWorkspace(workspaceId)` for reads and `canEditWorkspace(workspaceId)` for creates/updates/deletes so viewers remain read-only.
+11. **Workspace Team Chat Isolation & Authorship Integrity**: `/workspaces/{workspaceId}/messages/{messageId}` is strictly gated by `canReadWorkspace(workspaceId)` for reads/list/create/update/delete, validates `senderUid == request.auth.uid`, bounded `body` (1..1500 chars), bounded `filePath` (<=240 chars), server `request.time` timestamps, and restricts message edits solely to the original sender (`existing().senderUid == request.auth.uid`) while allowing delete by the sender or workspace owner/admin.
 
 ## 2. Dirty Dozen Adversarial Payloads
 1. **Identity Spoofing on Project Create**: `{ ownerId: "victim-uid", ... }` by another user -> DENIED.
@@ -31,5 +32,4 @@
 16. **Personal Saved Project Cross-User Access / Orphaned File**: User A reading, listing, or creating files under `/users/{userB}/savedProjects/{projectId}` or creating a file whose `ownerId != request.auth.uid` -> DENIED.
 17. **Project Metric Inflation / Field Tampering**: User creating a project with `viewsCount: 5000`, updating `downloadsCount` by `+100`, or modifying `priceCents` alongside `viewsCount` -> DENIED.
 18. **To-Do Cross-User & Viewer Tampering**: User reading/writing `/users/{otherUid}/todos/{todoId}`, forging `priority: "urgent"`, or a `viewer` collaborator creating/completing a task under `/workspaces/{id}/todos/{todoId}` -> DENIED.
-
-
+19. **Team Chat Spoofing & Cross-Room Leakage**: Non-member reading/sending under `/workspaces/{id}/messages/{messageId}`, member spoofing `senderUid` of another teammate, editing another teammate's message `body`, or sending an empty/oversized (>1500 chars) message -> DENIED.

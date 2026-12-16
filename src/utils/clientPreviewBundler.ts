@@ -5,6 +5,13 @@ import {
   type VirtualBundleFile,
   type VirtualEsbuildLike,
 } from './virtualPreviewBundler';
+import {
+  buildBundledErrorPreviewHtml,
+  buildBundledPreviewHtml,
+  buildPreviewFromFiles,
+  needsPreviewBundle,
+  type PreviewBundleErrorItem,
+} from './zipDownload';
 import type { WorkspaceFile } from '../types';
 
 let esbuildInitPromise: Promise<VirtualEsbuildLike> | null = null;
@@ -12,19 +19,40 @@ let esbuildInitPromise: Promise<VirtualEsbuildLike> | null = null;
 export async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
   if (!esbuildInitPromise) {
     esbuildInitPromise = (async () => {
-      const [esbuildMod, wasmModule] = await Promise.all([
-        import('esbuild-wasm'),
-        import('esbuild-wasm/esbuild.wasm?url'),
-      ]);
+      const esbuildMod = await import('esbuild-wasm');
       const esbuild = (esbuildMod.default ?? esbuildMod) as {
         initialize: (opts: { wasmURL: string; worker?: boolean }) => Promise<void>;
         build: VirtualEsbuildLike['build'];
       };
-      await esbuild.initialize({
-        wasmURL: wasmModule.default,
-        worker: true,
+
+      let localWasmUrl = '';
+      try {
+        const wasmModule = await import('esbuild-wasm/esbuild.wasm?url');
+        localWasmUrl = wasmModule.default;
+      } catch {
+        localWasmUrl = '';
+      }
+
+      const attempts: Array<{ wasmURL: string; worker: boolean }> = [];
+      if (localWasmUrl) {
+        attempts.push({ wasmURL: localWasmUrl, worker: true });
+        attempts.push({ wasmURL: localWasmUrl, worker: false });
+      }
+      attempts.push({
+        wasmURL: 'https://cdn.jsdelivr.net/npm/esbuild-wasm@0.28.2/esbuild.wasm',
+        worker: false,
       });
-      return esbuild;
+
+      let lastErr: unknown;
+      for (const opts of attempts) {
+        try {
+          await esbuild.initialize(opts);
+          return esbuild;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('Failed to initialize browser bundler.');
     })().catch((err) => {
       esbuildInitPromise = null;
       throw err;
@@ -39,6 +67,154 @@ export async function bundleWorkspaceInBrowser(
 ): Promise<PreviewBundleResult> {
   const esbuild = await getBrowserEsbuild();
   return bundleWorkspaceWithEsbuild(esbuild, rawFiles, requestedEntryPath);
+}
+
+export async function bundleWorkspaceUniversal(
+  files: WorkspaceFile[],
+  requestedEntryPath?: string | null,
+  signal?: AbortSignal,
+): Promise<PreviewBundleResult> {
+  const runBrowserFallback = () =>
+    bundleWorkspaceInBrowser(
+      files.map((f) => ({
+        path: f.path,
+        content: f.isBinary ? '' : f.content,
+        isBinary: f.isBinary,
+        dataUrl: f.dataUrl,
+      })),
+      requestedEntryPath,
+    );
+
+  try {
+    const serializedBody = JSON.stringify({
+      files: files.map((f) => ({
+        path: f.path,
+        content: f.isBinary ? '' : f.content,
+        isBinary: f.isBinary,
+        dataUrl: f.dataUrl ? `__DRAFTLINE_ASSET__:${encodeURIComponent(f.path)}__` : undefined,
+      })),
+      entryPath: requestedEntryPath ?? null,
+    });
+
+    if (serializedBody.length > 8 * 1024 * 1024) {
+      return await runBrowserFallback();
+    }
+
+    const res = await fetch('/api/preview/bundle', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'Draftline',
+      },
+      body: serializedBody,
+      signal,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    if (
+      res.status === 403 ||
+      res.status === 404 ||
+      res.status === 413 ||
+      res.status === 501 ||
+      res.status >= 500 ||
+      !isJson
+    ) {
+      return await runBrowserFallback();
+    }
+
+    const payload = (await res.json()) as
+      | PreviewBundleResult
+      | {
+          ok?: false;
+          useClientBundler?: boolean;
+          error?: string;
+          errors?: PreviewBundleErrorItem[];
+        };
+
+    if ('useClientBundler' in payload && payload.useClientBundler) {
+      return await runBrowserFallback();
+    }
+
+    if (payload.ok) {
+      return payload as PreviewBundleResult;
+    }
+
+    const errors: PreviewBundleErrorItem[] =
+      'errors' in payload && payload.errors?.length
+        ? payload.errors
+        : [
+            {
+              file: 'bundler',
+              line: 1,
+              column: 1,
+              text:
+                ('error' in payload && payload.error) ||
+                `Unable to compile workspace preview (HTTP ${res.status}).`,
+            },
+          ];
+    return { ok: false, errors };
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    return await runBrowserFallback();
+  }
+}
+
+export async function buildUniversalPreviewDocument(
+  files: WorkspaceFile[],
+  options?: {
+    entryPath?: string | null;
+    initialHash?: string;
+    signal?: AbortSignal;
+  },
+): Promise<{
+  html: string;
+  bundled: boolean;
+  warnings: string[];
+  errors: PreviewBundleErrorItem[];
+  resolvedEntryPath: string;
+}> {
+  if (files.length === 0) {
+    return {
+      html: '',
+      bundled: false,
+      warnings: [],
+      errors: [],
+      resolvedEntryPath: options?.entryPath || 'index.html',
+    };
+  }
+
+  const initialHash = options?.initialHash || '';
+  if (!needsPreviewBundle(files)) {
+    return {
+      html: buildPreviewFromFiles(files, options?.entryPath, initialHash),
+      bundled: false,
+      warnings: [],
+      errors: [],
+      resolvedEntryPath: options?.entryPath || 'index.html',
+    };
+  }
+
+  const result = await bundleWorkspaceUniversal(files, options?.entryPath, options?.signal);
+  if (result.ok) {
+    return {
+      html: buildBundledPreviewHtml(files, result, initialHash),
+      bundled: true,
+      warnings: result.warnings,
+      errors: [],
+      resolvedEntryPath: result.bundledFromHtml || result.entryPoint || options?.entryPath || 'index.html',
+    };
+  }
+
+  return {
+    html: buildBundledErrorPreviewHtml(result.errors),
+    bundled: true,
+    warnings: [],
+    errors: result.errors,
+    resolvedEntryPath: options?.entryPath || 'index.html',
+  };
 }
 
 function buildProductionHtmlFromClientBundle(
@@ -56,7 +232,11 @@ function buildProductionHtmlFromClientBundle(
     '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>Deployed Site</title>\n</head>\n<body>\n  <div id="root"></div>\n</body>\n</html>';
 
   if (!/<head\b/i.test(doc)) {
-    doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head></head>`);
+    if (/<html\b/i.test(doc)) {
+      doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head></head>`);
+    } else {
+      doc = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>Deployed Site</title>\n</head>\n<body>\n${doc}\n</body>\n</html>`;
+    }
   }
   if (!/<body\b/i.test(doc)) {
     doc = doc.replace(/<\/head>/i, '</head>\n<body><div id="root"></div></body>');
@@ -79,6 +259,19 @@ function buildProductionHtmlFromClientBundle(
       return full;
     },
   );
+
+  if (bundle.inlinedEntrySrcs.some((s) => s.startsWith('inline-module:'))) {
+    doc = doc.replace(
+      /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+      (full, attrs: string) => {
+        if (/\bsrc\s*=/i.test(attrs)) return full;
+        if (/\btype\s*=\s*["']module["']/i.test(attrs)) {
+          return '';
+        }
+        return full;
+      },
+    );
+  }
 
   doc = doc.replace(
     /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
@@ -173,7 +366,10 @@ export async function prebundleWorkspaceFilesForStaticDeploy(
 
   for (const f of normalizedIncoming) {
     if (f.path.toLowerCase() === 'index.html') continue;
-    if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
+    if (
+      /\.(tsx?|jsx|mts|cts|vue|scss|sass|less)$/i.test(f.path) ||
+      f.path.toLowerCase() === 'package.json'
+    ) {
       continue;
     }
     output.push(f);

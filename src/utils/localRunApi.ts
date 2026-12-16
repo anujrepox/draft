@@ -1,6 +1,19 @@
 import { WorkspaceFile } from '../types';
 import { getBrowserEsbuild } from './clientPreviewBundler';
 import { sanitizeVirtualPath, type VirtualEsbuildBuild } from './virtualPreviewBundler';
+import { getSharedPyodide } from './pyodideLoader';
+import {
+  getActiveVisionController,
+  isVisionPythonScript,
+  runVisionPythonSession,
+  type VisionRuntimeSessionHooks,
+} from './visionPythonRuntime';
+
+let registeredVisionHooks: VisionRuntimeSessionHooks | null = null;
+
+export function registerVisionRuntimeHooks(hooks: VisionRuntimeSessionHooks | null): void {
+  registeredVisionHooks = hooks;
+}
 
 export interface LocalServeResponse {
   token: string;
@@ -19,55 +32,7 @@ export class LocalServerUnavailableError extends Error {
 }
 
 export function shouldAutoStartLocalServerForFiles(files: WorkspaceFile[]): boolean {
-  if (files.length === 0) return false;
-  const textFiles = files.filter((f) => !f.isBinary);
-
-  const usesBrowserOAuth = textFiles.some(
-    (f) =>
-      /\.(tsx?|jsx?|mjs|html?)$/i.test(f.path) &&
-      /\b(?:signInWithPopup|signInWithRedirect|GoogleAuthProvider|OAuthProvider)\b/.test(
-        f.content,
-      ),
-  );
-  if (usesBrowserOAuth) return true;
-
-  const htmlFiles = textFiles.filter((f) => /\.html?$/i.test(f.path));
-  if (htmlFiles.length > 1) return true;
-
-  const hasCrossFileReference = textFiles.some((f) => {
-    if (/\.html?$/i.test(f.path)) {
-      const tagRefs = f.content.matchAll(
-        /\b(?:href|src|poster|action)\s*=\s*["']([^"']+)["']/gi,
-      );
-      for (const m of tagRefs) {
-        const ref = (m[1] || '').trim();
-        if (
-          ref &&
-          !ref.startsWith('#') &&
-          !/^(?:https?:|data:|mailto:|tel:|javascript:|blob:)/i.test(ref)
-        ) {
-          return true;
-        }
-      }
-      return /\bfetch\s*\(\s*["'](?!https?:|data:|blob:)/i.test(f.content);
-    }
-    if (/\.(tsx?|jsx?|m?js|cjs)$/i.test(f.path)) {
-      return (
-        /\b(?:import|export)\b[^;\n]*['"]\.\.?\/[^'"]+['"]/.test(f.content) ||
-        /\brequire\s*\(\s*['"]\.\.?\/[^'"]+['"]\s*\)/.test(f.content) ||
-        /\bfetch\s*\(\s*['"](?!https?:|data:|blob:)[^'"]+['"]/.test(f.content)
-      );
-    }
-    if (/\.css$/i.test(f.path)) {
-      return (
-        /@import\s+(?:url\()?['"]?(?!https?:|data:)[^'")\s]+/i.test(f.content) ||
-        /\burl\(\s*['"]?(?!https?:|data:)[^)'"\s]+/i.test(f.content)
-      );
-    }
-    return false;
-  });
-
-  return htmlFiles.length >= 1 && (files.length > 1 || hasCrossFileReference);
+  return files.length > 0;
 }
 
 export type ExecutableLanguage = 'node' | 'typescript' | 'python' | 'c' | 'cpp' | 'java';
@@ -138,56 +103,7 @@ export function detectExecutableLanguage(filePath: string): {
   return null;
 }
 
-interface PyodideInstance {
-  FS: {
-    mkdirTree: (path: string) => void;
-    writeFile: (path: string, data: string) => void;
-  };
-  globals: {
-    get: (name: string) => unknown;
-    set: (name: string, value: unknown) => void;
-  };
-  setStdout: (options: { batched?: (text: string) => void }) => void;
-  setStderr: (options: { batched?: (text: string) => void }) => void;
-  runPythonAsync: (code: string) => Promise<unknown>;
-}
-
-declare global {
-  interface Window {
-    loadPyodide?: (options: { indexURL: string }) => Promise<PyodideInstance>;
-  }
-}
-
-let pyodidePromise: Promise<PyodideInstance> | null = null;
 const activeBrowserWorkers = new Map<string, () => void>();
-
-async function getBrowserPyodide(onLog?: (msg: string) => void): Promise<PyodideInstance> {
-  if (!pyodidePromise) {
-    pyodidePromise = (async () => {
-      onLog?.('Loading in-browser Python runtime (WebAssembly)...');
-      if (!window.loadPyodide) {
-        await new Promise<void>((resolve, reject) => {
-          const script = document.createElement('script');
-          script.src = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/pyodide.js';
-          script.async = true;
-          script.onload = () => resolve();
-          script.onerror = () => reject(new Error('Failed to load WebAssembly Python runtime.'));
-          document.head.appendChild(script);
-        });
-      }
-      if (!window.loadPyodide) {
-        throw new Error('WebAssembly Python runtime unavailable in this browser.');
-      }
-      return window.loadPyodide({
-        indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/',
-      });
-    })().catch((err) => {
-      pyodidePromise = null;
-      throw err;
-    });
-  }
-  return pyodidePromise;
-}
 
 async function runBrowserFallbackSession(params: {
   files: WorkspaceFile[];
@@ -237,8 +153,24 @@ async function runBrowserFallbackSession(params: {
   }
 
   if (langInfo.language === 'python') {
+    if (isVisionPythonScript(params.files, params.entryPath)) {
+      const hooks =
+        registeredVisionHooks ?? {
+          onFrame: () => {},
+          onDestroyWindow: () => {},
+        };
+      await runVisionPythonSession({
+        files: params.files,
+        entryPath: params.entryPath,
+        initialStdin: params.initialStdin,
+        signal: params.signal,
+        onEvent: params.onEvent,
+        visionHooks: hooks,
+      });
+      return;
+    }
     try {
-      const pyodide = await getBrowserPyodide((msg) =>
+      const pyodide = await getSharedPyodide((msg) =>
         params.onEvent({ type: 'warn', text: `${msg}\n` }),
       );
       if (params.signal?.aborted) return;
@@ -468,55 +400,181 @@ runpy.run_path(__dl_entry_path, run_name='__main__')
   }
 }
 
-const INLINE_BINARY_DATAURL_THRESHOLD = 6_000_000;
+const INITIAL_INLINE_BINARY_THRESHOLD = 512_000;
+const REPEAT_INLINE_BINARY_THRESHOLD = 8_192;
 const CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_CONCURRENT_ASSET_UPLOADS = 4;
+const LOCAL_SERVE_TIMEOUT_MS = 15_000;
+const CHUNK_UPLOAD_TIMEOUT_MS = 20_000;
+const EARLY_READY_WAIT_MS = 600;
 
-function computeDataUrlSignature(dataUrl: string): string {
-  return `${dataUrl.length}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-48)}`;
+const WEB_RENDERABLE_BINARY_RE =
+  /\.(png|jpe?g|gif|webp|svg|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mov|mp3|wav|m4a|aac|flac|glb|gltf|bin|hdr|exr|wasm)$/i;
+
+function computeFastSignature(raw: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const len = raw.length;
+  if (len <= 16_384) {
+    for (let i = 0; i < len; i++) {
+      const c = raw.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+  } else {
+    // Sample head, middle, tail, and evenly-spaced points so multi-MB assets hash in <0.05ms
+    const mix = (start: number, end: number) => {
+      for (let i = start; i < end; i++) {
+        const c = raw.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= c + i;
+        h2 = Math.imul(h2, 0x85ebca6b);
+      }
+    };
+    mix(0, 2048);
+    const mid = Math.floor(len / 2);
+    mix(mid - 1024, mid + 1024);
+    mix(len - 2048, len);
+    const step = Math.max(1, Math.floor(len / 256));
+    for (let i = 0; i < len; i += step) {
+      const c = raw.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+  }
+  return `${len}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
-async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+function dataUrlToBlobSync(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx !== -1 && dataUrl.slice(0, commaIdx).includes(';base64')) {
-    const res = await fetch(dataUrl);
-    return res.blob();
+  if (commaIdx === -1) {
+    return new Blob([dataUrl], { type: 'application/octet-stream' });
   }
-  return new Blob([dataUrl], { type: 'application/octet-stream' });
+  const meta = dataUrl.slice(5, commaIdx);
+  const mime = meta.split(';')[0] || 'application/octet-stream';
+  const payload = dataUrl.slice(commaIdx + 1);
+  if (meta.includes(';base64')) {
+    const cleanB64 = payload.replace(/\s+/g, '');
+    const binary = atob(cleanB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+  try {
+    return new Blob([decodeURIComponent(payload)], { type: mime });
+  } catch {
+    return new Blob([payload], { type: mime });
+  }
+}
+
+function createLinkedTimeoutSignal(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void; timedOut: () => boolean } {
+  const controller = new AbortController();
+  let didTimeout = false;
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timer = window.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timedOut: () => didTimeout,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
 }
 
 export async function serveWorkspaceLocally(params: {
   files: WorkspaceFile[];
   entryPath?: string | null;
   token?: string | null;
+  signal?: AbortSignal;
+  knownSignatures?: Map<string, string>;
+  onServerReady?: (res: LocalServeResponse) => void;
+  onAssetsSynced?: () => void;
 }): Promise<LocalServeResponse> {
   const deferredFilesByKey = new Map<string, { file: WorkspaceFile; signature: string }>();
+  const currentSignatures = new Map<string, string>();
+  const inlineThreshold = params.token
+    ? REPEAT_INLINE_BINARY_THRESHOLD
+    : INITIAL_INLINE_BINARY_THRESHOLD;
 
   const payloadFiles = params.files.map((f) => {
-    const isLargeBinary =
-      Boolean(f.isBinary) && Boolean(f.dataUrl) && (f.dataUrl?.length || 0) > INLINE_BINARY_DATAURL_THRESHOLD;
-    if (isLargeBinary && f.dataUrl) {
-      const sig = computeDataUrlSignature(f.dataUrl);
-      deferredFilesByKey.set(f.path.toLowerCase(), { file: f, signature: sig });
+    const key = f.path.toLowerCase();
+    if (f.isBinary) {
+      if (f.dataUrl) {
+        const sig = computeFastSignature(f.dataUrl);
+        currentSignatures.set(key, sig);
+        const isLargeBinary = (f.dataUrl.length || 0) > inlineThreshold;
+        const alreadyKnown = Boolean(params.token && params.knownSignatures?.get(key) === sig);
+        if (isLargeBinary || alreadyKnown) {
+          deferredFilesByKey.set(key, { file: f, signature: sig });
+          return {
+            path: f.path,
+            content: '',
+            isBinary: true,
+            deferredBinary: true,
+            assetSignature: sig,
+          };
+        }
+        return {
+          path: f.path,
+          content: '',
+          isBinary: true,
+          dataUrl: f.dataUrl,
+          assetSignature: sig,
+        };
+      }
       return {
         path: f.path,
         content: '',
         isBinary: true,
-        deferredBinary: true,
+      };
+    }
+
+    const sig = computeFastSignature(f.content);
+    currentSignatures.set(key, sig);
+    if (params.token && f.content.length > 2048 && params.knownSignatures?.get(key) === sig) {
+      return {
+        path: f.path,
+        content: '',
+        isBinary: false,
+        deferredText: true,
         assetSignature: sig,
       };
     }
     return {
       path: f.path,
-      content: f.isBinary ? '' : f.content,
-      isBinary: Boolean(f.isBinary),
-      dataUrl: f.dataUrl,
+      content: f.content,
+      isBinary: false,
+      assetSignature: sig,
     };
   });
 
   let res: Response;
+  const serveReq = createLinkedTimeoutSignal(params.signal, LOCAL_SERVE_TIMEOUT_MS);
   try {
     res = await fetch('/api/local-run/serve', {
       method: 'POST',
+      signal: serveReq.signal,
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'Draftline',
@@ -527,8 +585,16 @@ export async function serveWorkspaceLocally(params: {
         files: payloadFiles,
       }),
     });
-  } catch {
+  } catch (err) {
+    if (serveReq.timedOut()) {
+      throw new Error('Local Node.js file server request timed out.');
+    }
+    if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
+    }
     throw new LocalServerUnavailableError();
+  } finally {
+    serveReq.cleanup();
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -538,41 +604,131 @@ export async function serveWorkspaceLocally(params: {
 
   const data = (await res.json().catch(() => ({}))) as Partial<LocalServeResponse> & {
     error?: string;
+    missingTextPaths?: string[];
   };
   if (!res.ok || !data.token || !data.previewUrl) {
     throw new Error(data.error || 'Failed to start local Node.js file server.');
   }
 
+  // If server lost any deferred text files (e.g. after server restart), fall back to full sync once
+  if (Array.isArray(data.missingTextPaths) && data.missingTextPaths.length > 0) {
+    params.knownSignatures?.clear();
+    return serveWorkspaceLocally({
+      files: params.files,
+      entryPath: params.entryPath,
+      token: data.token,
+      signal: params.signal,
+      knownSignatures: params.knownSignatures,
+      onServerReady: params.onServerReady,
+      onAssetsSynced: params.onAssetsSynced,
+    });
+  }
+
   const missingPaths = Array.isArray(data.missingBinaryPaths) ? data.missingBinaryPaths : [];
-  for (const relPath of missingPaths) {
-    const entry = deferredFilesByKey.get(relPath.toLowerCase());
-    if (!entry?.file.dataUrl) continue;
-    const blob = await dataUrlToBlob(entry.file.dataUrl);
-    const totalChunks = Math.max(1, Math.ceil(blob.size / CHUNK_UPLOAD_BYTES));
-    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-      const start = chunkIndex * CHUNK_UPLOAD_BYTES;
-      const end = Math.min(blob.size, start + CHUNK_UPLOAD_BYTES);
-      const sliceBuf = await blob.slice(start, end).arrayBuffer();
-      const qs = new URLSearchParams({
-        token: data.token,
-        path: entry.file.path,
-        signature: entry.signature,
-        chunkIndex: String(chunkIndex),
-        totalChunks: String(totalChunks),
-      });
-      const chunkRes = await fetch(`/api/local-run/upload-chunk?${qs.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Requested-With': 'Draftline',
-        },
-        body: sliceBuf,
-      });
-      if (!chunkRes.ok) {
-        const chunkErr = (await chunkRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(chunkErr.error || `Failed to upload binary asset "${entry.file.path}".`);
+  const webMissingPaths = missingPaths.filter((p) => WEB_RENDERABLE_BINARY_RE.test(p));
+  const otherMissingPaths = missingPaths.filter((p) => !WEB_RENDERABLE_BINARY_RE.test(p));
+
+  if (params.knownSignatures) {
+    const missingSet = new Set(missingPaths.map((p) => p.toLowerCase()));
+    params.knownSignatures.clear();
+    for (const [k, v] of currentSignatures.entries()) {
+      if (!missingSet.has(k)) {
+        params.knownSignatures.set(k, v);
       }
     }
+  }
+
+  let notifiedReady = false;
+  const emitReady = () => {
+    if (notifiedReady || params.signal?.aborted) return;
+    notifiedReady = true;
+    params.onServerReady?.(data as LocalServeResponse);
+  };
+
+  if (webMissingPaths.length === 0) {
+    emitReady();
+  }
+
+  const uploadBatch = async (pathsToUpload: string[], ignoreErrors: boolean) => {
+    if (pathsToUpload.length === 0 || params.signal?.aborted) return;
+    const uploadAsset = async (relPath: string) => {
+      if (params.signal?.aborted) return;
+      const key = relPath.toLowerCase();
+      const entry = deferredFilesByKey.get(key);
+      if (!entry?.file.dataUrl) return;
+      const blob = dataUrlToBlobSync(entry.file.dataUrl);
+      const totalChunks = Math.max(1, Math.ceil(blob.size / CHUNK_UPLOAD_BYTES));
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (params.signal?.aborted) return;
+        const start = chunkIndex * CHUNK_UPLOAD_BYTES;
+        const end = Math.min(blob.size, start + CHUNK_UPLOAD_BYTES);
+        const sliceBuf = await blob.slice(start, end).arrayBuffer();
+        const qs = new URLSearchParams({
+          token: data.token!,
+          path: entry.file.path,
+          signature: entry.signature,
+          chunkIndex: String(chunkIndex),
+          totalChunks: String(totalChunks),
+        });
+        const chunkReq = createLinkedTimeoutSignal(params.signal, CHUNK_UPLOAD_TIMEOUT_MS);
+        try {
+          const chunkRes = await fetch(`/api/local-run/upload-chunk?${qs.toString()}`, {
+            method: 'POST',
+            signal: chunkReq.signal,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Requested-With': 'Draftline',
+            },
+            body: sliceBuf,
+          });
+          if (!chunkRes.ok) {
+            const chunkErr = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(chunkErr.error || `Failed to upload binary asset "${entry.file.path}".`);
+          }
+        } catch (err) {
+          if (ignoreErrors) return;
+          throw err;
+        } finally {
+          chunkReq.cleanup();
+        }
+      }
+      params.knownSignatures?.set(key, entry.signature);
+    };
+
+    let nextIdx = 0;
+    const workerCount = Math.min(MAX_CONCURRENT_ASSET_UPLOADS, pathsToUpload.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIdx < pathsToUpload.length && !params.signal?.aborted) {
+          const idx = nextIdx++;
+          try {
+            await uploadAsset(pathsToUpload[idx]);
+          } catch (err) {
+            if (!ignoreErrors) throw err;
+          }
+        }
+      }),
+    );
+  };
+
+  if (webMissingPaths.length > 0 && !params.signal?.aborted) {
+    const earlyTimer = window.setTimeout(() => {
+      emitReady();
+    }, EARLY_READY_WAIT_MS);
+    try {
+      await uploadBatch(webMissingPaths, true);
+    } finally {
+      window.clearTimeout(earlyTimer);
+    }
+    const hadNotifiedEarly = notifiedReady;
+    emitReady();
+    if (hadNotifiedEarly && !params.signal?.aborted) {
+      params.onAssetsSynced?.();
+    }
+  }
+
+  if (otherMissingPaths.length > 0 && !params.signal?.aborted) {
+    void uploadBatch(otherMissingPaths, true);
   }
 
   return data as LocalServeResponse;
@@ -620,6 +776,23 @@ export async function startInteractiveRunSession(params: {
   signal?: AbortSignal;
   onEvent: (event: RunStreamEvent) => void;
 }): Promise<void> {
+  if (isVisionPythonScript(params.files, params.entryPath)) {
+    const hooks =
+      registeredVisionHooks ?? {
+        onFrame: () => {},
+        onDestroyWindow: () => {},
+      };
+    await runVisionPythonSession({
+      files: params.files,
+      entryPath: params.entryPath,
+      initialStdin: params.initialStdin,
+      signal: params.signal,
+      onEvent: params.onEvent,
+      visionHooks: hooks,
+    });
+    return;
+  }
+
   let res: Response;
   try {
     res = await fetch('/api/local-run/session/start', {
@@ -711,6 +884,12 @@ export async function sendInteractiveRunInput(
   sessionId: string,
   text: string,
 ): Promise<void> {
+  if (sessionId.startsWith('vision-')) {
+    if (text.length > 0) {
+      getActiveVisionController()?.sendKey(text.charCodeAt(0));
+    }
+    return;
+  }
   if (sessionId.startsWith('browser-')) {
     throw new Error('Live mid-run stdin is only available with the Node.js backend; use the pre-run "stdin" box on static hosting.');
   }
@@ -731,7 +910,7 @@ export async function sendInteractiveRunInput(
 }
 
 export async function sendInteractiveRunEof(sessionId: string): Promise<void> {
-  if (sessionId.startsWith('browser-')) return;
+  if (sessionId.startsWith('browser-') || sessionId.startsWith('vision-')) return;
 
   const res = await fetch(`/api/local-run/session/${encodeURIComponent(sessionId)}/input`, {
     method: 'POST',
@@ -749,6 +928,10 @@ export async function sendInteractiveRunEof(sessionId: string): Promise<void> {
 }
 
 export async function stopInteractiveRunSession(sessionId: string): Promise<void> {
+  if (sessionId.startsWith('vision-')) {
+    getActiveVisionController()?.stop();
+    return;
+  }
   if (sessionId.startsWith('browser-')) {
     activeBrowserWorkers.get(sessionId)?.();
     return;
@@ -1289,6 +1472,55 @@ export async function runTerminalCommandSession(params: {
   signal?: AbortSignal;
   onEvent: (event: TerminalCommandStreamEvent) => void;
 }): Promise<void> {
+  const parsedQuick = parseClientShellLine(params.command.trim());
+  if (!parsedQuick.error && parsedQuick.steps.length === 1) {
+    const [rawCmd, ...args] = parsedQuick.steps[0].args;
+    const baseCmd = (rawCmd || '').split('/').pop() || rawCmd;
+    if (baseCmd === 'python3' || baseCmd === 'python') {
+      const scriptArg = args.find((a) => !a.startsWith('-'));
+      const cwdRel = (params.cwd || '~').replace(/^~\/?/, '').replace(/^\/+|\/+$/g, '');
+      const resolved = scriptArg ? resolveVirtualShellPath(cwdRel, scriptArg) : null;
+      if (resolved && isVisionPythonScript(params.files, resolved)) {
+        const hooks =
+          registeredVisionHooks ?? {
+            onFrame: () => {},
+            onDestroyWindow: () => {},
+          };
+        await runVisionPythonSession({
+          files: params.files,
+          entryPath: resolved,
+          signal: params.signal,
+          visionHooks: hooks,
+          onEvent: (ev) => {
+            if (ev.type === 'session') {
+              params.onEvent({
+                type: 'session',
+                sessionId: ev.sessionId,
+                workspaceId: params.workspaceId || 'vision-ws',
+                cwd: params.cwd || '~',
+              });
+            } else if (
+              ev.type === 'stdout' ||
+              ev.type === 'stderr' ||
+              ev.type === 'warn' ||
+              ev.type === 'error'
+            ) {
+              params.onEvent(ev);
+            } else if (ev.type === 'exit') {
+              params.onEvent({
+                type: 'exit',
+                ok: ev.ok,
+                exitCode: ev.exitCode,
+                durationMs: ev.durationMs,
+              });
+            }
+          },
+        });
+        return;
+      }
+    }
+  }
+
   let res: Response;
   try {
     res = await fetch('/api/local-run/terminal/exec', {

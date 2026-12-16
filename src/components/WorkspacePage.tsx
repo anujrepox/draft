@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Upload,
   FolderArchive,
@@ -34,17 +34,12 @@ import {
   Pencil,
   Trash2,
   History,
-  Save,
-  Users,
-  UserPlus,
   Lock,
   FileDiff,
   AlertTriangle,
   Cloud,
   LogOut,
   Send,
-  ListTodo,
-  Keyboard,
   PanelLeft,
   PanelLeftClose,
   Copy,
@@ -58,11 +53,19 @@ import {
   ClipboardPaste,
   TextSelect,
   ImagePlus,
-  GitBranch,
   Box,
-  Network,
   MoreHorizontal,
+  Minus,
+  UserPlus,
+  Users,
+  MessageSquare,
   ShieldCheck,
+  Package,
+  ListChecks,
+  Save,
+  GitBranch,
+  SquareTerminal,
+  User as UserIcon,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -79,6 +82,7 @@ import {
   ProjectItem,
   SharedWorkspaceDoc,
   WorkspaceAccessMode,
+  WorkspaceChatMessage,
   WorkspaceCollabRef,
   WorkspaceFile,
   WorkspaceJoinRequestRecord,
@@ -111,7 +115,6 @@ import {
   slugify,
 } from '../utils/zipDownload';
 import { formatLanguageLabel, languageFromFilePath } from '../utils/syntaxHighlight';
-import { bundleWorkspaceInBrowser } from '../utils/clientPreviewBundler';
 import {
   GitHubPushPrefs,
   importFromGitHubRepo,
@@ -122,6 +125,7 @@ import {
 import {
   detectExecutableLanguage,
   LocalServerUnavailableError,
+  registerVisionRuntimeHooks,
   resetTerminalWorkspaceSession,
   runTerminalCommandSession,
   sendInteractiveRunEof,
@@ -132,6 +136,13 @@ import {
   stopInteractiveRunSession,
   type TerminalSyncPayload,
 } from '../utils/localRunApi';
+import {
+  getActiveVisionController,
+  isVisionPythonScript,
+  preloadVisionRuntime,
+  type VisionFramePayload,
+  type VisionSourceMode,
+} from '../utils/visionPythonRuntime';
 import {
   mergeRemoteDiffHighlights,
   remapDiffHighlightsOnLocalEdit,
@@ -145,7 +156,9 @@ import {
   createSharedWorkspace,
   declineWorkspaceJoinRequest,
   deleteSharedWorkspaceFromCloud,
+  deleteWorkspaceChatMessage,
   deleteWorkspaceFilesInCloud,
+  editWorkspaceChatMessage,
   formatCollabCodeDisplay,
   joinSharedWorkspace,
   leaveSharedWorkspace,
@@ -153,11 +166,13 @@ import {
   regenerateWorkspaceCollabCode,
   removeMemberFromCloud,
   renameWorkspaceFileInCloud,
+  sendWorkspaceChatMessage,
   submitCodeJoinRequest,
   subscribeToOwnJoinRequest,
   subscribeToSharedWorkspace,
   subscribeToUserCollabRefs,
   subscribeToWorkspaceJoinRequests,
+  subscribeToWorkspaceMessages,
   syncWorkspaceFileToCloud,
   syncWorkspaceMetadataToCloud,
   updateMemberRoleInCloud,
@@ -196,19 +211,76 @@ import {
   downloadPwaBundleZip,
 } from '../utils/gameExport';
 import { rewriteWorkspaceLinksAfterMove } from '../utils/treeRefactor';
-import { BulkStructureModal } from './BulkStructureModal';
+import {
+  buildModuleImportStatement,
+  buildRelativeModuleSpecifier,
+  insertModuleIntoCode,
+} from '../utils/npmApi';
 import { CodeEditor, CODE_COLOR_TEMPLATES, CodeColorTemplateId } from './CodeEditor';
-import { CodeSwapModal } from './CodeSwapModal';
-import { GlbViewportCard } from './GlbViewportCard';
-import { WorkspaceTreeMapModal } from './WorkspaceTreeMapModal';
-import { CollaborateModal } from './CollaborateModal';
-import { DeployModal } from './DeployModal';
 import { FindReplaceBar, ProjectSearchFileResult } from './FindReplaceBar';
-import { ShortcutsModal } from './ShortcutsModal';
 import { TerminalDockMode, TerminalPanel, TerminalQuickCommand } from './TerminalPanel';
-import { TodoListPanel } from './TodoListPanel';
-import { SiteAuditModal } from './SiteAuditModal';
-import { FolderSolidIcon, GitHubLogo, LanguageFileIcon, ProviderLogo } from './ProviderLogos';
+import { MobileDeviceFrame } from './MobileDeviceFrame';
+import { VisionFrameModal } from './VisionFrameModal';
+
+const BulkStructureModal = React.lazy(() =>
+  import('./BulkStructureModal').then((m) => ({ default: m.BulkStructureModal })),
+);
+const CodeSwapModal = React.lazy(() =>
+  import('./CodeSwapModal').then((m) => ({ default: m.CodeSwapModal })),
+);
+const GlbViewportCard = React.lazy(() =>
+  import('./GlbViewportCard').then((m) => ({ default: m.GlbViewportCard })),
+);
+const WorkspaceTreeMapModal = React.lazy(() =>
+  import('./WorkspaceTreeMapModal').then((m) => ({ default: m.WorkspaceTreeMapModal })),
+);
+const CollaborateModal = React.lazy(() =>
+  import('./CollaborateModal').then((m) => ({ default: m.CollaborateModal })),
+);
+const CollabChatPanel = React.lazy(() =>
+  import('./CollabChatPanel').then((m) => ({ default: m.CollabChatPanel })),
+);
+const DeployModal = React.lazy(() =>
+  import('./DeployModal').then((m) => ({ default: m.DeployModal })),
+);
+const ShortcutsModal = React.lazy(() =>
+  import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+);
+const TodoListPanel = React.lazy(() =>
+  import('./TodoListPanel').then((m) => ({ default: m.TodoListPanel })),
+);
+const SiteAuditModal = React.lazy(() =>
+  import('./SiteAuditModal').then((m) => ({ default: m.SiteAuditModal })),
+);
+const GitHubWorkflowModal = React.lazy(() =>
+  import('./GitHubWorkflowModal').then((m) => ({ default: m.GitHubWorkflowModal })),
+);
+const NpmPackageModal = React.lazy(() =>
+  import('./NpmPackageModal').then((m) => ({ default: m.NpmPackageModal })),
+);
+const StudioCommandTerminal = React.lazy(() =>
+  import('./StudioCommandTerminal').then((m) => ({ default: m.StudioCommandTerminal })),
+);
+import type { StudioCommandTerminalActions } from './StudioCommandTerminal';
+import type { GitHubWorkflowTab } from './GitHubWorkflowModal';
+import type { NpmCatalogCategoryId } from '../utils/npmCatalog';
+import {
+  buildRemovedPackageJsonContent,
+  buildUpdatedPackageJsonContent,
+  fetchNpmPackageSize,
+  parsePackageJsonDeps,
+} from '../utils/npmApi';
+import {
+  FolderSolidIcon,
+  GitBranchSolidIcon,
+  GitHubLogo,
+  LanguageFileIcon,
+  PackageSolidIcon,
+  ProviderLogo,
+  SaveSolidIcon,
+  TreeMapSolidIcon,
+  UsersSolidIcon,
+} from './ProviderLogos';
 import {
   FindReplaceOptions,
   TextMatch,
@@ -221,6 +293,8 @@ interface WorkspacePageProps {
   templates: ProjectItem[];
   initialProject?: ProjectItem | null;
   onConsumeInitialProject?: () => void;
+  initialFeature?: 'split' | 'treemap' | 'terminal' | 'collab' | null;
+  onConsumeInitialFeature?: () => void;
   collabWorkspaceId?: string | null;
   collabInviteCode?: string | null;
   onUpdateCollabRoute?: (workspaceId: string | null, inviteCode?: string | null) => void;
@@ -253,6 +327,7 @@ interface WorkspacePageProps {
   }) => void;
   onBackToProjects?: () => void;
   onToggleLibrary?: () => void;
+  onOpenProfile?: () => void;
   darkSurface?: 'default' | 'black';
   onChangeDarkSurface?: (surface: 'default' | 'black') => void;
   onNotify: (message: string) => void;
@@ -560,10 +635,41 @@ function readInitialSnapshots(): WorkspaceSnapshot[] {
   }
 }
 
+function fastStrHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${input.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+function computePreviewBundleSig(
+  files: WorkspaceFile[],
+  entryPath: string | null,
+): string {
+  const parts: string[] = [entryPath || ''];
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const f of sorted) {
+    if (f.isBinary) {
+      parts.push(`B:${f.path}:${f.dataUrl ? f.dataUrl.length : 0}`);
+    } else {
+      parts.push(`T:${f.path}:${fastStrHash(f.content)}`);
+    }
+  }
+  return fastStrHash(parts.join('\n'));
+}
+
 export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   templates,
   initialProject,
   onConsumeInitialProject,
+  initialFeature = null,
+  onConsumeInitialFeature,
   collabWorkspaceId = null,
   collabInviteCode = null,
   onUpdateCollabRoute,
@@ -580,12 +686,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   onSaveToCatalog,
   onBackToProjects,
   onToggleLibrary,
+  onOpenProfile,
   darkSurface,
   onChangeDarkSurface,
   onNotify,
 }) => {
   const initialDraft = useMemo(() => readInitialWorkspaceDraft(), []);
-  const bootHydrationEligibleRef = useRef(!initialProject && !collabWorkspaceId);
+  const bootHydrationEligibleRef = useRef(!initialProject && !collabWorkspaceId && !initialFeature);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(
     () => initialDraft?.activeProjectId || null,
   );
@@ -613,7 +720,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [pendingOutgoingRequest, setPendingOutgoingRequest] =
     useState<PendingOutgoingCollabRequest | null>(null);
   const [collabModalOpen, setCollabModalOpen] = useState(false);
-  const [collabModalTab, setCollabModalTab] = useState<'share' | 'join' | 'changes'>('share');
+  const [collabModalTab, setCollabModalTab] = useState<'share' | 'join' | 'changes' | 'chat'>('share');
+  const [collabMessages, setCollabMessages] = useState<WorkspaceChatMessage[]>([]);
+  const [collabChatOpen, setCollabChatOpen] = useState(false);
+  const [collabChatReadAtMs, setCollabChatReadAtMs] = useState<number>(() => Date.now());
   const [joiningCollab, setJoiningCollab] = useState(false);
   const [collabErrorBanner, setCollabErrorBanner] = useState<string | null>(null);
   const [liveDiffsByPath, setLiveDiffsByPath] = useState<Record<string, FileLiveDiffState>>({});
@@ -642,12 +752,23 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     nonce: number;
   } | null>(null);
   const cloudFilePathsRef = useRef<Set<string>>(new Set());
+  const pendingSyncPathsRef = useRef<Set<string>>(new Set());
   const lastCloudContentRef = useRef<Record<string, string>>({});
   const hasInitializedCloudBaselineRef = useRef(false);
   const lastLocalTypedAtRef = useRef<Record<string, number>>({});
   const fileSyncTimersRef = useRef<Record<string, number>>({});
   const editingIdleTimerRef = useRef<number | null>(null);
   const isEditingLocalRef = useRef(false);
+  const lastPresenceSentRef = useRef<{
+    workspaceId: string;
+    activeFilePath: string | null;
+    isEditing: boolean;
+    sentAtMs: number;
+  } | null>(null);
+  const lastBundleResultRef = useRef<{
+    sig: string;
+    payload: PreviewBundleSuccessPayload;
+  } | null>(null);
   const autoJoinedRouteRef = useRef<string | null>(null);
   const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
 
@@ -778,6 +899,36 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     });
   };
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
+  const PREVIEW_ZOOM_STEPS = [25, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200] as const;
+  const [previewZoom, setPreviewZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('lostatom-preview-zoom'));
+      if (Number.isFinite(saved) && saved >= 25 && saved <= 200) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 100;
+  });
+  const updatePreviewZoom = (nextZoom: number) => {
+    const clamped = Math.min(200, Math.max(25, Math.round(nextZoom)));
+    setPreviewZoom(clamped);
+    try {
+      localStorage.setItem('lostatom-preview-zoom', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const stepPreviewZoom = (direction: -1 | 1) => {
+    if (direction < 0) {
+      const lower = [...PREVIEW_ZOOM_STEPS].reverse().find((step) => step < previewZoom);
+      updatePreviewZoom(lower ?? PREVIEW_ZOOM_STEPS[0]);
+    } else {
+      const higher = PREVIEW_ZOOM_STEPS.find((step) => step > previewZoom);
+      updatePreviewZoom(higher ?? PREVIEW_ZOOM_STEPS[PREVIEW_ZOOM_STEPS.length - 1]);
+    }
+  };
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [accentColor, setAccentColor] = useState('#1d4ed8');
@@ -789,8 +940,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [consoleLogs, setConsoleLogs] = useState<PreviewConsoleEntry[]>([]);
   const [debouncedDoc, setDebouncedDoc] = useState('');
   const [isDragging, setIsDragging] = useState(false);
-  const [localServerEnabled, setLocalServerEnabled] = useState(false);
+  const [localServerEnabled, setLocalServerEnabled] = useState(true);
   const localServerTokenRef = useRef<string | null>(null);
+  const localServerSignaturesRef = useRef<Map<string, string>>(new Map());
+  const lastLocalServeFilesSigRef = useRef<string>('');
   const [localServerUrl, setLocalServerUrl] = useState<string | null>(null);
   const [isServingLocal, setIsServingLocal] = useState(false);
   const [isRunningNodeFile, setIsRunningNodeFile] = useState(false);
@@ -834,12 +987,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(
-    () => !initialDraft && !initialProject && !collabWorkspaceId,
+    () => !initialDraft && !initialProject && !collabWorkspaceId && !initialFeature,
   );
   const [newProjectTitleInput, setNewProjectTitleInput] = useState('');
   const [newProjectDescInput, setNewProjectDescInput] = useState('');
   const [newProjectMode, setNewProjectMode] = useState<'fresh' | 'upload' | 'collab'>('fresh');
   const [newProjectFreshKind, setNewProjectFreshKind] = useState<'starter' | 'blank'>('starter');
+  const [visionModalOpen, setVisionModalOpen] = useState(false);
+  const [visionFrame, setVisionFrame] = useState<VisionFramePayload | null>(null);
+  const [visionSourceMode, setVisionSourceMode] = useState<VisionSourceMode>('webcam');
+  const [visionSourceWarning, setVisionSourceWarning] = useState<string | null>(null);
+  const [visionDetectorStatus, setVisionDetectorStatus] = useState<string | null>(null);
   const [newProjectCollabCode, setNewProjectCollabCode] = useState('');
   const [newProjectCollabError, setNewProjectCollabError] = useState<string | null>(null);
   const [joiningFromNewProject, setJoiningFromNewProject] = useState(false);
@@ -864,6 +1022,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const previewStageRef = useRef<HTMLDivElement | null>(null);
   const consoleIdRef = useRef(1);
   const fileHistoryRef = useRef<
     Record<string, { past: string[]; future: string[]; lastEditAt: number }>
@@ -879,6 +1038,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   // GitHub Setup & Pages Sync modal + persistent target preferences
   const [githubPrefs, setGithubPrefs] = useState<GitHubPushPrefs>(() => loadGitHubPushPrefs());
   const [githubSetupOpen, setGithubSetupOpen] = useState(false);
+  const [githubWorkflowTab, setGithubWorkflowTab] = useState<GitHubWorkflowTab>('push');
+  const [npmModalOpen, setNpmModalOpen] = useState(false);
+  const [npmInitialCategory, setNpmInitialCategory] = useState<NpmCatalogCategoryId>('all');
+  const [npmInitialQuery, setNpmInitialQuery] = useState('');
+  const [commandTerminalOpen, setCommandTerminalOpen] = useState(false);
   const [syncMode, setSyncMode] = useState<'new' | 'existing'>(() =>
     loadGitHubPushPrefs().lastRepoFullName ? 'existing' : 'new',
   );
@@ -897,7 +1061,6 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   );
   const [syncingGitHub, setSyncingGitHub] = useState(false);
   const [quickPushingGitHub, setQuickPushingGitHub] = useState(false);
-  const [refreshingRepos, setRefreshingRepos] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncResult, setSyncResult] = useState<GitHubSyncResult | null>(null);
 
@@ -996,6 +1159,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   });
   const activeDarkSurface = darkSurface ?? localDarkSurface;
   const isBlackSurface = activeDarkSurface === 'black';
+  const toolbarBoxClass = isBlackSurface
+    ? 'bg-white dark:bg-[#0a0a0d] border-zinc-200/90 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-white/[0.06] hover:border-zinc-300 dark:hover:border-white/[0.18]'
+    : 'bg-white dark:bg-zinc-900 border-zinc-200/90 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700';
+  const toolbarActiveBoxClass = isBlackSurface
+    ? 'bg-zinc-100 dark:bg-white/[0.12] border-zinc-300 dark:border-white/[0.22] text-zinc-950 dark:text-white'
+    : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-950 dark:text-white';
   const selectDarkSurface = (next: 'default' | 'black') => {
     setLocalDarkSurface(next);
     if (onChangeDarkSurface) {
@@ -1053,6 +1222,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       (p) => p.userId !== user?.uid && now - p.lastSeenAtMs <= 65_000,
     );
   }, [collabPresence, user?.uid]);
+  const isViewingCollabChat =
+    collabChatOpen || (collabModalOpen && collabModalTab === 'chat');
+  const unreadChatCount = useMemo(() => {
+    if (!activeCollabId || isViewingCollabChat) return 0;
+    return collabMessages.filter(
+      (m) => m.senderUid !== user?.uid && m.createdAtMs > collabChatReadAtMs,
+    ).length;
+  }, [activeCollabId, isViewingCollabChat, collabMessages, user?.uid, collabChatReadAtMs]);
   const liveDiffTotals = useMemo(() => {
     let filesChanged = 0;
     let added = 0;
@@ -1107,17 +1284,68 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         .sort((a, b) => a.path.localeCompare(b.path)),
     [files],
   );
+  const previewEntries = useMemo(() => {
+    const hasIndexHtml = htmlPages.some(
+      (f) => f.path.toLowerCase() === 'index.html' || f.path.toLowerCase().endsWith('/index.html'),
+    );
+    const rankPath = (p: string) => {
+      const lower = p.toLowerCase();
+      if (/(?:^|\/)(?:src\/)?main\.(tsx|jsx|ts|js|vue)$/i.test(lower)) return 0;
+      if (/(?:^|\/)(?:src\/)?index\.(tsx|jsx|ts|js|vue)$/i.test(lower)) return 1;
+      if (/(?:^|\/)app\/page\.(tsx|jsx|ts|js)$/i.test(lower)) return 2;
+      if (/(?:^|\/)pages\/index\.(tsx|jsx|ts|js)$/i.test(lower)) return 3;
+      if (/(?:^|\/)(?:src\/)?app\.(tsx|jsx|ts|js|vue)$/i.test(lower)) return 4;
+      if (/\.(tsx|jsx|vue)$/i.test(lower)) return 5;
+      if (/(?:^|\/)readme\.(md|mdx|markdown)$/i.test(lower)) return 6;
+      if (/\.(md|mdx|markdown)$/i.test(lower)) return 7;
+      if (/\.svg$/i.test(lower)) return 8;
+      return 9;
+    };
+    const appEntryCandidates = files
+      .filter(
+        (f) =>
+          !f.isBinary &&
+          /(?:^|\/)(?:src\/)?(?:main|index|app)\.(tsx|jsx|vue)$|(?:^|\/)(?:src\/)?app\/page\.(tsx|jsx|ts|js)$|(?:^|\/)(?:src\/)?pages\/index\.(tsx|jsx|ts|js)$/i.test(
+            f.path,
+          ),
+      )
+      .sort((a, b) => rankPath(a.path) - rankPath(b.path) || a.path.localeCompare(b.path));
+
+    if (htmlPages.length > 0) {
+      if (!hasIndexHtml && appEntryCandidates.length > 0) {
+        const seen = new Set(htmlPages.map((h) => h.path));
+        return [...htmlPages, ...appEntryCandidates.filter((a) => !seen.has(a.path))];
+      }
+      return htmlPages;
+    }
+
+    const candidates = files.filter(
+      (f) =>
+        !f.isBinary &&
+        !/(^|\/)(vite|tailwind|postcss|vitest|playwright|next|eslint|drizzle)\.config\./i.test(f.path) &&
+        !/\.d\.ts$/i.test(f.path) &&
+        /\.(tsx|jsx|vue|md|mdx|markdown|svg)$/i.test(f.path),
+    );
+    if (candidates.length > 0) {
+      return [...candidates].sort(
+        (a, b) => rankPath(a.path) - rankPath(b.path) || a.path.localeCompare(b.path),
+      );
+    }
+    return files
+      .filter((f) => !f.isBinary && /\.(ts|mts|cts|m?js)$/i.test(f.path) && !/\.d\.ts$/i.test(f.path))
+      .sort((a, b) => rankPath(a.path) - rankPath(b.path) || a.path.localeCompare(b.path));
+  }, [files, htmlPages]);
   const activePreviewPath = useMemo(() => {
-    if (previewEntryPath && htmlPages.some((f) => f.path === previewEntryPath)) {
+    if (previewEntryPath && previewEntries.some((f) => f.path === previewEntryPath)) {
       return previewEntryPath;
     }
     return (
-      htmlPages.find((f) => f.path.toLowerCase() === 'index.html')?.path ||
-      htmlPages.find((f) => f.path.toLowerCase().endsWith('/index.html'))?.path ||
-      htmlPages[0]?.path ||
+      previewEntries.find((f) => f.path.toLowerCase() === 'index.html')?.path ||
+      previewEntries.find((f) => f.path.toLowerCase().endsWith('/index.html'))?.path ||
+      previewEntries[0]?.path ||
       null
     );
-  }, [previewEntryPath, htmlPages]);
+  }, [previewEntryPath, previewEntries]);
   const mergedSavedProjects = useMemo(() => {
     const localMap = new Map(savedProjects.map((p) => [p.id, p]));
     const combined: Array<
@@ -1572,10 +1800,31 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       userId: user.uid,
       onWorkspaceDoc: (wsDoc) => {
         if (!wsDoc) return;
-        setCollabWorkspace(wsDoc);
+        setCollabWorkspace((prev) => {
+          if (
+            prev &&
+            prev.id === wsDoc.id &&
+            prev.title === wsDoc.title &&
+            prev.defaultAccess === wsDoc.defaultAccess &&
+            prev.inviteCode === wsDoc.inviteCode &&
+            prev.customDomain === wsDoc.customDomain &&
+            prev.lastEditedBy === wsDoc.lastEditedBy &&
+            prev.folders.length === wsDoc.folders.length &&
+            prev.folders.every((f, idx) => f === wsDoc.folders[idx])
+          ) {
+            return prev;
+          }
+          return wsDoc;
+        });
         setSiteTitle((prev) => (prev === wsDoc.title ? prev : wsDoc.title));
-        setCustomFolders(wsDoc.folders);
-        setCustomDomain(wsDoc.customDomain || '');
+        setCustomFolders((prev) =>
+          prev.length === wsDoc.folders.length &&
+          prev.every((f, idx) => f === wsDoc.folders[idx])
+            ? prev
+            : wsDoc.folders,
+        );
+        const nextDomain = wsDoc.customDomain || '';
+        setCustomDomain((prev) => (prev === nextDomain ? prev : nextDomain));
         if (wsDoc.inviteCode) {
           onUpdateCollabRoute?.(wsDoc.id, wsDoc.inviteCode);
         }
@@ -1619,9 +1868,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           for (const ev of remoteEvents) {
             if (ev.file.isBinary) continue;
             const filePath = ev.file.path;
+            if (pendingSyncPathsRef.current.has(filePath)) continue;
             const lastTyped = lastLocalTypedAtRef.current[filePath] || 0;
-            // Do not fight active local typing within 1.2s
-            if (now - lastTyped < 1200) continue;
+            const cooldownMs = ev.updatedByUid === user.uid ? 700 : 550;
+            if (now - lastTyped < cooldownMs) continue;
 
             const prevCloudText = lastCloudContentRef.current[filePath] ?? '';
             const nextCloudText = ev.file.content;
@@ -1678,8 +1928,19 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           for (const ev of remoteEvents) {
             const localExisting = prevMap.get(ev.file.path);
             const lastTyped = lastLocalTypedAtRef.current[ev.file.path] || 0;
-            // Preserve local buffer if user typed in this exact file in the last 1.2s
-            if (localExisting && now - lastTyped < 1200) {
+            const cooldownMs = ev.updatedByUid === user.uid ? 700 : 550;
+            const hasPendingLocalSync =
+              pendingSyncPathsRef.current.has(ev.file.path) ||
+              Boolean(fileSyncTimersRef.current[ev.file.path]);
+            if (localExisting && (hasPendingLocalSync || now - lastTyped < cooldownMs)) {
+              merged.push(localExisting);
+            } else if (
+              localExisting &&
+              localExisting.content === ev.file.content &&
+              Boolean(localExisting.isBinary) === Boolean(ev.file.isBinary) &&
+              localExisting.mimeType === ev.file.mimeType &&
+              localExisting.dataUrl === ev.file.dataUrl
+            ) {
               merged.push(localExisting);
             } else {
               merged.push(ev.file);
@@ -1696,6 +1957,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             }
           }
 
+          if (
+            merged.length === prevFiles.length &&
+            merged.every((f, idx) => f === prevFiles[idx])
+          ) {
+            return prevFiles;
+          }
           return merged;
         });
 
@@ -1707,7 +1974,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         });
         setOpenTabs((prevTabs) => {
           const validTabs = prevTabs.filter((p) => remotePaths.has(p));
-          if (validTabs.length > 0) return validTabs;
+          if (validTabs.length > 0) {
+            return validTabs.length === prevTabs.length ? prevTabs : validTabs;
+          }
           return remoteEvents
             .map((e) => e.file)
             .filter((f) => !f.isBinary)
@@ -1723,6 +1992,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         setCollabWorkspace(null);
         setCollabMembers([]);
         setCollabPresence([]);
+        setCollabMessages([]);
+        setCollabChatOpen(false);
+        pendingSyncPathsRef.current.clear();
         lastCloudContentRef.current = {};
         hasInitializedCloudBaselineRef.current = false;
         setLiveDiffsByPath({});
@@ -1736,10 +2008,54 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     };
   }, [activeCollabId, user]);
 
+  // Real-time subscription to team chat messages inside active collaborative workspace
+  useEffect(() => {
+    if (!activeCollabId || !user) {
+      setCollabMessages([]);
+      setCollabChatOpen(false);
+      return;
+    }
+    setCollabChatReadAtMs(Date.now());
+    return subscribeToWorkspaceMessages({
+      workspaceId: activeCollabId,
+      onUpdate: (nextMessages) => {
+        setCollabMessages(nextMessages);
+      },
+    });
+  }, [activeCollabId, user]);
+
+  useEffect(() => {
+    if (!isViewingCollabChat) return;
+    const latestMs =
+      collabMessages.length > 0 ? collabMessages[collabMessages.length - 1].createdAtMs : 0;
+    setCollabChatReadAtMs((prev) => Math.max(prev, latestMs, Date.now()));
+  }, [isViewingCollabChat, collabMessages]);
+
   // Collaborator live presence heartbeat + cleanup
   useEffect(() => {
-    if (!activeCollabId || !user) return;
-    const sendPresence = () => {
+    if (!activeCollabId || !user) {
+      lastPresenceSentRef.current = null;
+      return;
+    }
+    const sendPresence = (force = false) => {
+      const now = Date.now();
+      const prev = lastPresenceSentRef.current;
+      if (
+        !force &&
+        prev &&
+        prev.workspaceId === activeCollabId &&
+        prev.activeFilePath === activeFilePath &&
+        prev.isEditing === isEditingLocalRef.current &&
+        now - prev.sentAtMs < 20_000
+      ) {
+        return;
+      }
+      lastPresenceSentRef.current = {
+        workspaceId: activeCollabId,
+        activeFilePath,
+        isEditing: isEditingLocalRef.current,
+        sentAtMs: now,
+      };
       updateWorkspacePresence({
         workspaceId: activeCollabId,
         user,
@@ -1747,8 +2063,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         isEditing: isEditingLocalRef.current,
       });
     };
-    sendPresence();
-    const interval = window.setInterval(sendPresence, 25000);
+    sendPresence(false);
+    const interval = window.setInterval(() => sendPresence(true), 25000);
     return () => {
       window.clearInterval(interval);
       if (editingIdleTimerRef.current) {
@@ -1759,7 +2075,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         window.clearTimeout(fileSyncTimersRef.current[key]);
         delete fileSyncTimersRef.current[key];
       }
+      pendingSyncPathsRef.current.clear();
       isEditingLocalRef.current = false;
+      lastPresenceSentRef.current = null;
       clearWorkspacePresence(activeCollabId, user.uid);
     };
   }, [activeCollabId, user, activeFilePath]);
@@ -1810,6 +2128,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setCollabWorkspace(null);
     setCollabMembers([]);
     setCollabPresence([]);
+    setCollabMessages([]);
+    setCollabChatOpen(false);
     lastCloudContentRef.current = {};
     hasInitializedCloudBaselineRef.current = false;
     setLiveDiffsByPath({});
@@ -1892,7 +2212,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   useEffect(() => {
     if (!hasFiles) {
-      setDebouncedDoc('');
+      lastBundleResultRef.current = null;
+      setDebouncedDoc((prev) => (prev === '' ? prev : ''));
       setIsBundlingPreview(false);
       return;
     }
@@ -1901,14 +2222,24 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setIsBundlingPreview(false);
       return;
     }
-
     const useServerBundler = needsPreviewBundle(files);
     if (!useServerBundler) {
+      lastBundleResultRef.current = null;
       setIsBundlingPreview(false);
       const timer = window.setTimeout(() => {
-        setDebouncedDoc(buildPreviewFromFiles(files, activePreviewPath, previewHash));
-      }, 120);
+        const nextHtml = buildPreviewFromFiles(files, activePreviewPath, previewHash);
+        setDebouncedDoc((prev) => (prev === nextHtml ? prev : nextHtml));
+      }, 50);
       return () => window.clearTimeout(timer);
+    }
+
+    const bundleSig = computePreviewBundleSig(files, activePreviewPath);
+    const cachedBundle = lastBundleResultRef.current;
+    if (cachedBundle && cachedBundle.sig === bundleSig) {
+      setIsBundlingPreview(false);
+      const nextHtml = buildBundledPreviewHtml(files, cachedBundle.payload, previewHash);
+      setDebouncedDoc((prev) => (prev === nextHtml ? prev : nextHtml));
+      return;
     }
 
     const abortController = new AbortController();
@@ -1925,10 +2256,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         httpStatus?: number,
       ) => {
         if (result.ok) {
+          lastBundleResultRef.current = { sig: bundleSig, payload: result };
           if (result.warnings.length > 0) {
             result.warnings.slice(0, 3).forEach((w) => appendConsoleLog('warn', w));
           }
-          setDebouncedDoc(buildBundledPreviewHtml(files, result, previewHash));
+          const nextHtml = buildBundledPreviewHtml(files, result, previewHash);
+          setDebouncedDoc((prev) => (prev === nextHtml ? prev : nextHtml));
           return;
         }
         const errs =
@@ -1948,66 +2281,19 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         setDebouncedDoc(buildBundledErrorPreviewHtml(errs));
       };
 
-      const runClientFallback = async () => {
-        const localRes = await bundleWorkspaceInBrowser(
-          files.map((f) => ({
-            path: f.path,
-            content: f.content,
-            isBinary: f.isBinary,
-            dataUrl: f.dataUrl,
-          })),
+      try {
+        const { bundleWorkspaceUniversal } = await import('../utils/clientPreviewBundler');
+        const result = await bundleWorkspaceUniversal(
+          files,
           activePreviewPath,
+          abortController.signal,
         );
         if (abortController.signal.aborted) return;
-        renderBundleResult(localRes);
-      };
-
-      try {
-        const res = await fetch('/api/preview/bundle', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'Draftline',
-          },
-          body: JSON.stringify({
-            files: files.map((f) => ({
-              path: f.path,
-              content: f.content,
-              isBinary: f.isBinary,
-              dataUrl: f.dataUrl,
-            })),
-            entryPath: activePreviewPath,
-          }),
-          signal: abortController.signal,
-        });
-
-        const contentType = res.headers.get('content-type') || '';
-        const isJson = contentType.includes('application/json');
-        if (res.status === 404 || res.status === 501 || !isJson) {
-          await runClientFallback();
-          return;
-        }
-
-        const payload = (await res.json()) as
-          | PreviewBundleSuccessPayload
-          | {
-              ok?: false;
-              useClientBundler?: boolean;
-              error?: string;
-              errors?: Array<{ file: string; line: number; column: number; text: string }>;
-            };
-
-        if (abortController.signal.aborted) return;
-
-        if ('useClientBundler' in payload && payload.useClientBundler) {
-          await runClientFallback();
-          return;
-        }
-
-        renderBundleResult(payload, res.status);
+        renderBundleResult(result);
       } catch (err) {
         if (abortController.signal.aborted) return;
-        const msg = err instanceof Error ? err.message : 'Preview bundling request failed.';
+        const msg =
+          err instanceof Error ? err.message : 'Preview bundling request failed.';
         appendConsoleLog('error', msg);
         setDebouncedDoc(
           buildBundledErrorPreviewHtml([{ file: 'bundler', line: 1, column: 1, text: msg }]),
@@ -2017,7 +2303,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           setIsBundlingPreview(false);
         }
       }
-    }, 240);
+    }, 100);
 
     return () => {
       abortController.abort();
@@ -2025,32 +2311,92 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     };
   }, [hasFiles, files, activePreviewPath, previewHash, localServerEnabled, localServerUrl]);
 
+  const localServeTargetSig = useMemo(
+    () =>
+      hasFiles
+        ? computePreviewBundleSig(files, needsPreviewBundle(files) ? activePreviewPath : null)
+        : '',
+    [hasFiles, files, activePreviewPath],
+  );
+
   useEffect(() => {
     if (!localServerEnabled || !hasFiles) {
       if (!hasFiles) {
+        localServerSignaturesRef.current.clear();
+        lastLocalServeFilesSigRef.current = '';
         setLocalServerUrl(null);
       }
+      setIsServingLocal(false);
       return;
     }
 
-    let cancelled = false;
+    const currentFiles = latestFilesRef.current;
+    const filesOnlySig = localServeTargetSig;
+    const activeToken = localServerTokenRef.current;
+    const isHtmlEntry = Boolean(activePreviewPath && /\.html?$/i.test(activePreviewPath));
+    if (
+      activeToken &&
+      lastLocalServeFilesSigRef.current === filesOnlySig &&
+      (isHtmlEntry || !activePreviewPath) &&
+      !needsPreviewBundle(currentFiles)
+    ) {
+      const nextUrl =
+        activePreviewPath && activePreviewPath.toLowerCase() !== 'index.html'
+          ? `/local-preview/${activeToken}/${activePreviewPath.toLowerCase()}`
+          : `/local-preview/${activeToken}/`;
+      setLocalServerUrl(nextUrl);
+      setIsServingLocal(false);
+      return;
+    }
+
+    const abortController = new AbortController();
     setIsServingLocal(true);
-    const timer = window.setTimeout(async () => {
+    const hadActiveToken = Boolean(activeToken);
+    let readyApplied = false;
+
+    const applyServerReady = (res: {
+      token: string;
+      previewUrl: string;
+      buildError?: string;
+    }) => {
+      if (abortController.signal.aborted || readyApplied) return;
+      readyApplied = true;
+      localServerTokenRef.current = res.token;
+      lastLocalServeFilesSigRef.current = filesOnlySig;
+      setLocalServerUrl(res.previewUrl);
+      setIsServingLocal(false);
+      if (res.buildError) {
+        appendConsoleLog('error', res.buildError);
+      }
+      if (hadActiveToken) {
+        setPreviewNonce((n) => n + 1);
+      }
+    };
+
+    const runServe = async () => {
       try {
         const res = await serveWorkspaceLocally({
-          files,
+          files: latestFilesRef.current,
           entryPath: activePreviewPath,
           token: localServerTokenRef.current,
+          signal: abortController.signal,
+          knownSignatures: localServerSignaturesRef.current,
+          onServerReady: applyServerReady,
+          onAssetsSynced: () => {
+            if (!abortController.signal.aborted) {
+              setPreviewNonce((n) => n + 1);
+            }
+          },
         });
-        if (cancelled) return;
-        localServerTokenRef.current = res.token;
-        setLocalServerUrl(res.previewUrl);
-        if (res.buildError) {
-          appendConsoleLog('error', res.buildError);
-        }
-        setPreviewNonce((n) => n + 1);
+        if (abortController.signal.aborted) return;
+        applyServerReady(res);
       } catch (err) {
-        if (cancelled) return;
+        if (
+          abortController.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
         if (err instanceof LocalServerUnavailableError) {
           const wasManual = manualLocalServerChoiceRef.current === true;
           manualLocalServerChoiceRef.current = false;
@@ -2064,23 +2410,42 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         const msg = err instanceof Error ? err.message : 'Local Node.js file server error.';
         appendConsoleLog('error', msg);
         onNotify(msg);
+        if (!localServerTokenRef.current) {
+          manualLocalServerChoiceRef.current = false;
+          setLocalServerEnabled(false);
+          setLocalServerUrl(null);
+        }
       } finally {
-        if (!cancelled) {
+        if (!abortController.signal.aborted) {
           setIsServingLocal(false);
         }
       }
-    }, 180);
+    };
+
+    if (!hadActiveToken) {
+      void runServe();
+      return () => {
+        abortController.abort();
+      };
+    }
+
+    const timer = window.setTimeout(() => {
+      void runServe();
+    }, 150);
 
     return () => {
-      cancelled = true;
+      abortController.abort();
       window.clearTimeout(timer);
     };
-  }, [localServerEnabled, hasFiles, files, activePreviewPath]);
+  }, [localServerEnabled, hasFiles, localServeTargetSig, activePreviewPath]);
 
   useEffect(() => {
     manualLocalServerChoiceRef.current = null;
     localServerTokenRef.current = null;
+    localServerSignaturesRef.current.clear();
+    lastLocalServeFilesSigRef.current = '';
     setLocalServerUrl(null);
+    setPreviewNonce(0);
     if (terminalWorkspaceIdRef.current) {
       void resetTerminalWorkspaceSession(terminalWorkspaceIdRef.current);
       terminalWorkspaceIdRef.current = null;
@@ -2130,13 +2495,46 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, [activeRunSessionId, consoleOpen, viewMode, terminalDock]);
 
   useEffect(() => {
+    registerVisionRuntimeHooks({
+      onFrame: (payload) => {
+        setVisionFrame(payload);
+        setVisionModalOpen(true);
+      },
+      onDestroyWindow: (windowName) => {
+        if (!windowName) {
+          setVisionModalOpen(false);
+        }
+      },
+      onSourceChange: (mode, warning) => {
+        setVisionSourceMode(mode);
+        setVisionSourceWarning(warning ?? null);
+      },
+      onDetectorStatus: (status) => {
+        setVisionDetectorStatus(status);
+      },
+    });
     return () => {
+      registerVisionRuntimeHooks(null);
       if (activeRunSessionIdRef.current) {
         void stopInteractiveRunSession(activeRunSessionIdRef.current);
       }
       runAbortRef.current?.abort();
     };
   }, []);
+
+  // Pre-warm Python / OpenCV WASM in the background as soon as a user opens or edits a .py file
+  useEffect(() => {
+    if (!activeFile || activeFile.isBinary || !/\.pyw?$/i.test(activeFile.path)) return;
+    const isVision = isVisionPythonScript(files, activeFile.path);
+    const usesDetector = isVision && /\bcv2\.(detect_objects|draw_detections)\b/.test(activeFile.content);
+    const timer = window.setTimeout(
+      () => {
+        preloadVisionRuntime(isVision, usesDetector);
+      },
+      isVision ? 80 : 400,
+    );
+    return () => window.clearTimeout(timer);
+  }, [activeFile?.path, activeFile?.content, files]);
 
   const handleStopRunningCode = () => {
     const sid = activeRunSessionIdRef.current;
@@ -2203,6 +2601,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setLiveStdinSentEof(false);
     setIsRunningNodeFile(true);
     setConsoleOpen(true);
+    if (isVisionPythonScript(files, entryPath)) {
+      setVisionFrame(null);
+      setVisionSourceWarning(null);
+      setVisionDetectorStatus(null);
+      setVisionModalOpen(true);
+    }
 
     const javaMainClass =
       entryPath.split('/').pop()?.replace(/\.java$/i, '') || 'Main';
@@ -2481,6 +2885,26 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setLiveStdinInput('');
     setLiveStdinSentEof(false);
     setIsRunningNodeFile(true);
+
+    const pyRunMatch = cmd.match(/^(?:python3|python)\s+([^\s;|&>]+)\s*$/);
+    if (pyRunMatch) {
+      const targetArg = pyRunMatch[1].replace(/^['"]|['"]$/g, '');
+      const cwdRel = terminalCwd.replace(/^~\/?/, '').replace(/^\/+|\/+$/g, '');
+      const joined = targetArg.startsWith('~/')
+        ? targetArg.slice(2)
+        : targetArg.startsWith('/')
+          ? targetArg.slice(1)
+          : cwdRel
+            ? `${cwdRel}/${targetArg}`
+            : targetArg;
+      const normalizedTarget = joined.replace(/^\.\//, '');
+      if (isVisionPythonScript(files, normalizedTarget)) {
+        setVisionFrame(null);
+        setVisionSourceWarning(null);
+        setVisionDetectorStatus(null);
+        setVisionModalOpen(true);
+      }
+    }
 
     appendConsoleLog('input', `${terminalCwd} $ ${cmd}`);
 
@@ -2847,6 +3271,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setCodeSwapOpen(true);
       return true;
     },
+    onToggleCommandTerminal: () => {
+      setCommandTerminalOpen((v) => !v);
+      return true;
+    },
     onUndo: () => {
       if (
         deployOpen ||
@@ -2890,6 +3318,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       return true;
     },
     onEscape: () => {
+      if (commandTerminalOpen) {
+        setCommandTerminalOpen(false);
+        return true;
+      }
       if (treeMapOpen) {
         setTreeMapOpen(false);
         return true;
@@ -3017,6 +3449,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     const nowTs = Date.now();
     for (const f of nextFiles) {
       lastLocalTypedAtRef.current[f.path] = nowTs;
+      if (!f.isBinary) {
+        lastCloudContentRef.current[f.path] = f.content;
+      }
     }
     setFiles(finalFiles);
     if (!mergeExisting) {
@@ -3115,6 +3550,25 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setNewProjectModalOpen(false);
     onConsumeInitialProject?.();
   }, [initialProject]);
+
+  useEffect(() => {
+    if (!initialFeature) return;
+    bootHydrationEligibleRef.current = false;
+    setNewProjectModalOpen(false);
+    if (latestFilesRef.current.length === 0) {
+      handleNewProject(true, 'Starter Workspace');
+    }
+    if (initialFeature === 'split') {
+      setViewMode('split');
+    } else if (initialFeature === 'treemap') {
+      setTreeMapOpen(true);
+    } else if (initialFeature === 'terminal') {
+      setCommandTerminalOpen(true);
+    } else if (initialFeature === 'collab') {
+      setCollabModalOpen(true);
+    }
+    onConsumeInitialFeature?.();
+  }, [initialFeature]);
 
   const processUploadedFiles = async (
     fileList: FileList | File[],
@@ -4948,6 +5402,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     if (activeCollabId && user) {
       if (!isEditingLocalRef.current) {
         isEditingLocalRef.current = true;
+        lastPresenceSentRef.current = {
+          workspaceId: activeCollabId,
+          activeFilePath: targetPath,
+          isEditing: true,
+          sentAtMs: Date.now(),
+        };
         updateWorkspacePresence({
           workspaceId: activeCollabId,
           user,
@@ -4961,6 +5421,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       editingIdleTimerRef.current = window.setTimeout(() => {
         isEditingLocalRef.current = false;
         if (activeCollabId && user) {
+          lastPresenceSentRef.current = {
+            workspaceId: activeCollabId,
+            activeFilePath: targetPath,
+            isEditing: false,
+            sentAtMs: Date.now(),
+          };
           updateWorkspacePresence({
             workspaceId: activeCollabId,
             user,
@@ -4982,6 +5448,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       };
       fileSyncTimersRef.current[targetPath] = window.setTimeout(() => {
         delete fileSyncTimersRef.current[targetPath];
+        pendingSyncPathsRef.current.add(targetPath);
         syncWorkspaceFileToCloud({
           workspaceId: activeCollabId,
           user,
@@ -4994,8 +5461,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               setUnsavedPaths((prev) => prev.filter((p) => p !== targetPath));
             }
           })
-          .catch(() => {});
-      }, 450);
+          .catch(() => {})
+          .finally(() => {
+            pendingSyncPathsRef.current.delete(targetPath);
+          });
+      }, 220);
     }
   };
 
@@ -5236,15 +5706,19 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       const cssBody = `:root {\n  --accent: ${hex};\n}\n`;
       const createdCss: WorkspaceFile = { path: newCssPath, content: cssBody };
       lastLocalTypedAtRef.current[newCssPath] = Date.now();
+      lastCloudContentRef.current[newCssPath] = cssBody;
       setFiles((prev) => [...prev, createdCss]);
       setOpenTabs((prev) => (prev.includes(newCssPath) ? prev : [...prev, newCssPath]));
       if (activeCollabId && user) {
+        pendingSyncPathsRef.current.add(newCssPath);
         syncWorkspaceFileToCloud({
           workspaceId: activeCollabId,
           user,
           file: createdCss,
           existsInCloud: cloudFilePathsRef.current.has(newCssPath),
-        }).catch(() => {});
+        })
+          .catch(() => {})
+          .finally(() => pendingSyncPathsRef.current.delete(newCssPath));
       }
       return;
     }
@@ -5262,16 +5736,20 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
 
     lastLocalTypedAtRef.current[targetCssFile.path] = Date.now();
+    lastCloudContentRef.current[targetCssFile.path] = updated;
     setFiles((prev) =>
       prev.map((f) => (f.path === targetCssFile.path ? { ...f, content: updated } : f)),
     );
     if (activeCollabId && user) {
+      pendingSyncPathsRef.current.add(targetCssFile.path);
       syncWorkspaceFileToCloud({
         workspaceId: activeCollabId,
         user,
         file: { ...targetCssFile, content: updated },
         existsInCloud: cloudFilePathsRef.current.has(targetCssFile.path),
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => pendingSyncPathsRef.current.delete(targetCssFile.path));
     }
   };
 
@@ -5311,8 +5789,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const openGitHubSetup = (preferredMode?: 'new' | 'existing') => {
-    if (!hasFiles) {
+  const openGitHubSetup = (
+    preferredMode?: 'new' | 'existing',
+    initialTab: GitHubWorkflowTab = 'push',
+  ) => {
+    if (!hasFiles && initialTab !== 'pull') {
       onNotify('Upload files, a folder, or add code before setting up GitHub.');
       return;
     }
@@ -5320,6 +5801,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setGithubPrefs(prefs);
     setSyncError(null);
     setSyncResult(null);
+    setGithubWorkflowTab(initialTab);
     setNewRepoName(slugify(siteTitle));
 
     const resolvedRepo =
@@ -5514,6 +5996,381 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     } finally {
       setSyncingGitHub(false);
     }
+  };
+
+  const handleApplyPulledGitHubFiles = (params: {
+    repoFullName: string;
+    branch: string;
+    shortSha: string;
+    nextFiles: WorkspaceFile[];
+    createCheckpoint: boolean;
+  }) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to pull files.');
+      return;
+    }
+
+    if (params.createCheckpoint && files.length > 0) {
+      const snapLabel = `Before pull (${params.repoFullName}:${params.branch})`;
+      const nextSnap: WorkspaceSnapshot = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        label: snapLabel,
+        siteTitle,
+        createdAtMs: Date.now(),
+        files: compactFilesForStorage(files, 1_200_000),
+      };
+      const nextList = [nextSnap, ...snapshots].slice(0, 8);
+      setSnapshots(nextList);
+      try {
+        window.localStorage.setItem(WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(nextList));
+      } catch {
+        // ignore storage quota limit
+      }
+    }
+
+    const oldByPath = new Map(files.map((f) => [f.path, f]));
+    const newByPath = new Map(params.nextFiles.map((f) => [f.path, f]));
+    const changedPaths: string[] = [];
+    const changedOrNewFiles: WorkspaceFile[] = [];
+
+    const nowTs = Date.now();
+    for (const nf of params.nextFiles) {
+      lastLocalTypedAtRef.current[nf.path] = nowTs;
+      if (!nf.isBinary) {
+        lastCloudContentRef.current[nf.path] = nf.content;
+      }
+      const prev = oldByPath.get(nf.path);
+      const isDiff =
+        !prev ||
+        (prev.isBinary ? prev.dataUrl !== nf.dataUrl : nf.isBinary || prev.content !== nf.content);
+      if (isDiff) {
+        changedPaths.push(nf.path);
+        changedOrNewFiles.push(nf);
+      }
+    }
+
+    const removedPaths = files
+      .filter((f) => !newByPath.has(f.path))
+      .map((f) => f.path);
+
+    setFiles(params.nextFiles);
+    const nextPathSet = new Set(params.nextFiles.map((f) => f.path));
+    const filteredTabs = openTabs.filter((p) => nextPathSet.has(p));
+    const defaultEntry =
+      (activeFilePath && nextPathSet.has(activeFilePath) && activeFilePath) ||
+      params.nextFiles.find((f) => /index\.html?$/i.test(f.path))?.path ||
+      params.nextFiles[0]?.path ||
+      null;
+    setOpenTabs(
+      filteredTabs.length > 0
+        ? filteredTabs
+        : defaultEntry
+          ? [defaultEntry]
+          : [],
+    );
+    setActiveFilePath(defaultEntry);
+    if (changedPaths.length > 0) {
+      setUnsavedPaths((prev) => Array.from(new Set([...prev, ...changedPaths])));
+      setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...changedPaths])));
+    }
+    if (!sourceOrigin) setSourceOrigin(`GitHub · ${params.repoFullName}`);
+
+    const updatedPrefs = recordGitHubPushTarget({
+      repoFullName: params.repoFullName,
+      branch: params.branch,
+      targetDir: syncFolder.trim(),
+      enableGitHubPages,
+    });
+    setGithubPrefs(updatedPrefs);
+    setSelectedRepo(params.repoFullName);
+    setSyncBranch(params.branch);
+
+    if (activeCollabId && user) {
+      if (changedOrNewFiles.length > 0) {
+        batchSyncNewFilesToCloud({
+          workspaceId: activeCollabId,
+          user,
+          files: changedOrNewFiles,
+          existingCloudPaths: cloudFilePathsRef.current,
+        })
+          .then(() => {
+            for (const f of changedOrNewFiles) cloudFilePathsRef.current.add(f.path);
+          })
+          .catch(() => {});
+      }
+      if (removedPaths.length > 0) {
+        deleteWorkspaceFilesInCloud({
+          workspaceId: activeCollabId,
+          paths: removedPaths,
+        }).catch(() => {});
+        for (const p of removedPaths) cloudFilePathsRef.current.delete(p);
+      }
+    }
+
+    onNotify(
+      `Pulled ${params.repoFullName}:${params.branch}${
+        params.shortSha ? ` (${params.shortSha})` : ''
+      } — ${changedPaths.length} updated${
+        removedPaths.length > 0 ? `, ${removedPaths.length} removed` : ''
+      }`,
+    );
+  };
+
+  const upsertWorkspaceTextFile = (
+    targetPath: string,
+    nextContent: string,
+    options?: { openFileTab?: boolean },
+  ) => {
+    const cleanPath = normalizeWorkspacePath(targetPath);
+    if (!cleanPath || isCollabReadOnly) return;
+    const existing = files.find(
+      (f) => !f.isBinary && f.path.toLowerCase() === cleanPath.toLowerCase(),
+    );
+    if (existing) {
+      handleUpdateFileContentByPath(existing.path, nextContent, 'push');
+      if (options?.openFileTab) {
+        setOpenTabs((prev) => (prev.includes(existing.path) ? prev : [...prev, existing.path]));
+        setActiveFilePath(existing.path);
+      }
+      return;
+    }
+
+    const nextFile: WorkspaceFile = {
+      path: cleanPath,
+      content: nextContent,
+      isBinary: false,
+    };
+    lastLocalTypedAtRef.current[cleanPath] = Date.now();
+    lastCloudContentRef.current[cleanPath] = nextContent;
+    setFiles((prev) => [...prev, nextFile]);
+    if (options?.openFileTab) {
+      setOpenTabs((prev) => (prev.includes(cleanPath) ? prev : [...prev, cleanPath]));
+      setActiveFilePath(cleanPath);
+    }
+    setUnsavedPaths((prev) => (prev.includes(cleanPath) ? prev : [...prev, cleanPath]));
+    setSessionTouchedPaths((prev) => (prev.includes(cleanPath) ? prev : [...prev, cleanPath]));
+    if (!sourceOrigin) setSourceOrigin('Custom');
+    if (activeCollabId && user) {
+      syncWorkspaceFileToCloud({
+        workspaceId: activeCollabId,
+        user,
+        file: nextFile,
+        existsInCloud: cloudFilePathsRef.current.has(cleanPath),
+      })
+        .then((ok) => {
+          if (ok) cloudFilePathsRef.current.add(cleanPath);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleWritePackageJson = (
+    nextContent: string,
+    summaryMessage: string,
+    options?: { openFileTab?: boolean },
+  ) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions to edit package.json.');
+      return;
+    }
+    upsertWorkspaceTextFile('package.json', nextContent, {
+      openFileTab: options?.openFileTab ?? false,
+    });
+    onNotify(summaryMessage);
+  };
+
+  const resolveModuleInsertTargetPath = (): string | null => {
+    if (
+      activeFilePath &&
+      /\.(?:tsx?|jsx?|mts|cts|m?js|vue|html?)$/i.test(activeFilePath) &&
+      !files.find((f) => f.path === activeFilePath)?.isBinary
+    ) {
+      return activeFilePath;
+    }
+    if (
+      activePreviewPath &&
+      /\.(?:tsx?|jsx?|mts|cts|m?js|vue|html?)$/i.test(activePreviewPath)
+    ) {
+      return activePreviewPath;
+    }
+    const candidate = files.find(
+      (f) =>
+        !f.isBinary &&
+        !f.path.toLowerCase().startsWith('libs/') &&
+        /\.(?:tsx?|jsx?|mts|cts|m?js|vue|html?)$/i.test(f.path),
+    );
+    return candidate?.path ?? null;
+  };
+
+  const buildQuickModuleStarterHtml = (params: {
+    pkgName: string;
+    importStatement: string;
+    subtitle: string;
+  }): string => {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${params.pkgName} Preview</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #09090b;
+      color: #f4f4f5;
+      padding: 24px;
+    }
+    .card {
+      width: min(560px, 100%);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px;
+      padding: 20px;
+      background: #111114;
+    }
+    code {
+      display: block;
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 8px;
+      background: #18181b;
+      color: #34d399;
+      font-family: ui-monospace, monospace;
+      font-size: 13px;
+      overflow-x: auto;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #a1a1aa;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="margin:0;font-size:18px;">${params.pkgName} Ready</h1>
+    <p style="margin:6px 0 0;font-size:13px;color:#a1a1aa;">${params.subtitle}</p>
+    <code>${params.importStatement.replace(/</g, '&lt;')}</code>
+    <div id="module-status" class="status">Loading module...</div>
+  </div>
+  <script type="module">
+    ${params.importStatement}
+    const statusEl = document.getElementById('module-status');
+    if (statusEl) {
+      statusEl.textContent = '${params.pkgName} loaded and ready in browser preview.';
+      statusEl.style.color = '#34d399';
+    }
+  </script>
+</body>
+</html>
+`;
+  };
+
+  const ensurePreviewVisibleForModule = () => {
+    if (viewMode === 'code') {
+      setViewMode(window.innerWidth >= 768 ? 'split' : 'preview');
+    }
+  };
+
+  const handleInsertModuleIntoWorkspace = (params: {
+    pkgName: string;
+    versionRange: string;
+    nextPackageJson: string | null;
+  }) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions.');
+      return;
+    }
+    if (params.nextPackageJson) {
+      upsertWorkspaceTextFile('package.json', params.nextPackageJson, { openFileTab: false });
+    }
+    const importStmt = buildModuleImportStatement(params.pkgName);
+    const targetPath = resolveModuleInsertTargetPath();
+    if (!targetPath) {
+      const starterHtml = buildQuickModuleStarterHtml({
+        pkgName: params.pkgName,
+        importStatement: importStmt,
+        subtitle: `Added ${params.pkgName}@${params.versionRange} and wired browser preview.`,
+      });
+      upsertWorkspaceTextFile('index.html', starterHtml, { openFileTab: true });
+      setPreviewEntryPath('index.html');
+      ensurePreviewVisibleForModule();
+      onNotify(`Created index.html with ${params.pkgName} — previewing live`);
+      return;
+    }
+
+    const targetFile = files.find((f) => f.path === targetPath);
+    if (targetFile && !targetFile.isBinary) {
+      const { nextContent, alreadyPresent } = insertModuleIntoCode({
+        filePath: targetFile.path,
+        content: targetFile.content,
+        importStatement: importStmt,
+        specifier: params.pkgName,
+      });
+      if (!alreadyPresent) {
+        handleUpdateFileContentByPath(targetFile.path, nextContent, 'push');
+      }
+      setOpenTabs((prev) => (prev.includes(targetFile.path) ? prev : [...prev, targetFile.path]));
+      setActiveFilePath(targetFile.path);
+      ensurePreviewVisibleForModule();
+      onNotify(
+        alreadyPresent
+          ? `${params.pkgName} (${params.versionRange}) synced — previewing ${targetFile.path}`
+          : `Added ${params.pkgName} into ${targetFile.path} — previewing live`,
+      );
+    }
+  };
+
+  const handleSaveLocalModuleFile = (params: {
+    pkgName: string;
+    version: string;
+    filename: string;
+    code: string;
+    andPreview?: boolean;
+  }) => {
+    if (isCollabReadOnly) {
+      onNotify('View-only access: ask the owner for Editor permissions.');
+      return;
+    }
+    const modulePath = `libs/${params.filename}`;
+    upsertWorkspaceTextFile(modulePath, params.code, { openFileTab: false });
+    const targetPath = resolveModuleInsertTargetPath();
+    if (!targetPath) {
+      const relSpec = `./${modulePath}`;
+      const importStmt = buildModuleImportStatement(params.pkgName, relSpec);
+      const starterHtml = buildQuickModuleStarterHtml({
+        pkgName: params.pkgName,
+        importStatement: importStmt,
+        subtitle: `Downloaded offline module to ${modulePath} (${params.version}).`,
+      });
+      upsertWorkspaceTextFile('index.html', starterHtml, { openFileTab: true });
+      setPreviewEntryPath('index.html');
+      if (params.andPreview) ensurePreviewVisibleForModule();
+      onNotify(`Downloaded ${modulePath} and created index.html preview`);
+      return;
+    }
+
+    const targetFile = files.find((f) => f.path === targetPath);
+    if (targetFile && !targetFile.isBinary) {
+      const relSpec = buildRelativeModuleSpecifier(targetFile.path, modulePath);
+      const importStmt = buildModuleImportStatement(params.pkgName, relSpec);
+      const { nextContent, alreadyPresent } = insertModuleIntoCode({
+        filePath: targetFile.path,
+        content: targetFile.content,
+        importStatement: importStmt,
+        specifier: relSpec,
+      });
+      if (!alreadyPresent) {
+        handleUpdateFileContentByPath(targetFile.path, nextContent, 'push');
+      }
+      setOpenTabs((prev) => (prev.includes(targetFile.path) ? prev : [...prev, targetFile.path]));
+      setActiveFilePath(targetFile.path);
+    }
+    if (params.andPreview) ensurePreviewVisibleForModule();
+    onNotify(`Saved ${modulePath} and wired import into ${targetPath}`);
   };
 
   const openDeployFor = (target: DeployProvider) => {
@@ -6165,20 +7022,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             : 'border-zinc-200/80 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090B]/95'
         }`}
       >
-        <div className="flex items-center gap-1.5 min-w-0 shrink">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-fit">
           {onBackToProjects && (
-            <>
-              <button
-                type="button"
-                onClick={() => guardUnsavedAction({ kind: 'back_to_projects' })}
-                title="Back to Projects"
-                className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Projects</span>
-              </button>
-              <span className="h-4 w-px bg-zinc-200/90 dark:bg-zinc-800 mx-0.5 shrink-0" />
-            </>
+            <button
+              type="button"
+              onClick={() => guardUnsavedAction({ kind: 'back_to_projects' })}
+              title="Back to Home"
+              className={`inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${toolbarBoxClass}`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Home</span>
+            </button>
           )}
 
           <button
@@ -6186,7 +7040,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             onClick={() => setSidebarOpen((v) => !v)}
             title={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
             aria-label={sidebarOpen ? 'Hide file explorer' : 'Show file explorer'}
-            className="hidden lg:inline-flex items-center justify-center w-8 h-8 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 shrink-0 cursor-pointer active:scale-[0.98]"
+            className={`hidden lg:inline-flex items-center justify-center w-8 h-8 border rounded-lg transition-all duration-150 shrink-0 cursor-pointer active:scale-[0.98] ${toolbarBoxClass}`}
           >
             {sidebarOpen ? (
               <PanelLeftClose className="w-3.5 h-3.5" />
@@ -6196,17 +7050,35 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           </button>
 
           {/* Unified Project Title & Actions Menu */}
-          <div ref={projectMenuRef} className="relative flex items-center gap-1.5 min-w-0 shrink">
-            {renamingProjectTitle ? (
-              <input
-                type="text"
-                autoFocus
-                value={projectRenameDraft}
-                onFocus={(e) => e.currentTarget.select()}
-                onChange={(e) => setProjectRenameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
+          <div ref={projectMenuRef} className="relative min-w-0 shrink">
+            <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+              {renamingProjectTitle ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={projectRenameDraft}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setProjectRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const trimmed = projectRenameDraft.trim() || 'Untitled Site';
+                      setSiteTitle(trimmed);
+                      setRenamingProjectTitle(false);
+                      if (activeCollabId && user && isCollabOwner) {
+                        syncWorkspaceMetadataToCloud({
+                          workspaceId: activeCollabId,
+                          user,
+                          isOwner: true,
+                          title: trimmed,
+                        }).catch(() => {});
+                      }
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setRenamingProjectTitle(false);
+                    }
+                  }}
+                  onBlur={() => {
                     const trimmed = projectRenameDraft.trim() || 'Untitled Site';
                     setSiteTitle(trimmed);
                     setRenamingProjectTitle(false);
@@ -6218,69 +7090,55 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         title: trimmed,
                       }).catch(() => {});
                     }
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setRenamingProjectTitle(false);
-                  }
-                }}
-                onBlur={() => {
-                  const trimmed = projectRenameDraft.trim() || 'Untitled Site';
-                  setSiteTitle(trimmed);
-                  setRenamingProjectTitle(false);
-                  if (activeCollabId && user && isCollabOwner) {
-                    syncWorkspaceMetadataToCloud({
-                      workspaceId: activeCollabId,
-                      user,
-                      isOwner: true,
-                      title: trimmed,
-                    }).catch(() => {});
-                  }
-                }}
-                placeholder="Untitled Site"
-                aria-label="Rename project"
-                style={{
-                  width: `${Math.max(10, Math.min(24, (projectRenameDraft || 'Untitled Site').length + 2))}ch`,
-                }}
-                className="px-2.5 h-8 min-w-[80px] max-w-[180px] xl:max-w-[220px] shrink text-sm font-semibold tracking-tight bg-zinc-100 dark:bg-white/[0.07] border border-zinc-300 dark:border-white/25 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmDeleteActive(false);
-                  setProjectMenuOpen((v) => !v);
-                }}
-                onDoubleClick={() => {
-                  if (activeCollabId && !isCollabOwner) return;
-                  setProjectMenuOpen(false);
-                  setProjectRenameDraft(siteTitle);
-                  setRenamingProjectTitle(true);
-                }}
-                title="Project menu (double-click to rename)"
-                aria-label="Project options"
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-white/[0.06] transition-colors min-w-0 shrink cursor-pointer whitespace-nowrap select-none"
-              >
-                <span className="max-w-[140px] lg:max-w-[180px] xl:max-w-[220px] truncate">
-                  {siteTitle || 'Untitled Site'}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              </button>
-            )}
+                  }}
+                  placeholder="Untitled Site"
+                  aria-label="Rename project"
+                  style={{
+                    width: `${Math.max(10, Math.min(24, (projectRenameDraft || 'Untitled Site').length + 2))}ch`,
+                  }}
+                  className="px-2.5 h-8 min-w-[80px] max-w-[180px] xl:max-w-[220px] shrink text-sm font-semibold tracking-tight bg-zinc-100 dark:bg-white/[0.07] border border-zinc-300 dark:border-white/25 rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteActive(false);
+                    setProjectMenuOpen((v) => !v);
+                  }}
+                  onDoubleClick={() => {
+                    if (activeCollabId && !isCollabOwner) return;
+                    setProjectMenuOpen(false);
+                    setProjectRenameDraft(siteTitle);
+                    setRenamingProjectTitle(true);
+                  }}
+                  title="Project menu (double-click to rename)"
+                  aria-label="Project options"
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 border rounded-lg text-xs font-semibold tracking-tight transition-all duration-150 min-w-0 shrink cursor-pointer whitespace-nowrap select-none ${
+                    projectMenuOpen ? toolbarActiveBoxClass : toolbarBoxClass
+                  }`}
+                >
+                  <span className="max-w-[140px] lg:max-w-[160px] xl:max-w-[200px] truncate">
+                    {siteTitle || 'Untitled Site'}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                </button>
+              )}
 
-            {activeCollabId && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCollabModalTab('share');
-                  setCollabModalOpen(true);
-                }}
-                title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
-                className="hidden sm:inline-flex items-center gap-1.5 h-6 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
-              </button>
-            )}
+              {activeCollabId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCollabModalTab('share');
+                    setCollabModalOpen(true);
+                  }}
+                  title={isCollabReadOnly ? 'View-only shared room' : 'Live shared workspace'}
+                  className="hidden lg:inline-flex items-center gap-1.5 h-6 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  <span>{isCollabReadOnly ? 'View only' : 'Live'}</span>
+                </button>
+              )}
+            </div>
 
             {projectMenuOpen && (
               <div className="animate-ui-pop absolute left-0 top-full mt-1.5 w-64 max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-4rem)] overflow-y-auto bg-white dark:bg-[#111216] border border-zinc-200/90 dark:border-zinc-800/90 rounded-xl shadow-2xl p-1.5 z-50">
@@ -6298,7 +7156,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
-                    <Save className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <Save className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
                     <span>{activeCollabId ? 'Sync Room' : 'Save Project'}</span>
                   </span>
                   <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">⌘S</span>
@@ -6341,9 +7199,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     {activeCollabId ? (
-                      <Users className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <Users className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
                     ) : (
-                      <UserPlus className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <UserPlus className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
                     )}
                     <span>{activeCollabId ? 'Collaborators' : 'Collaboration'}</span>
                   </span>
@@ -6396,6 +7254,46 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       {syncResult.shortSha}
                     </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    openGitHubSetup('existing', 'pull');
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
+                  <span>Branches, Pull &amp; Diff...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    setNpmInitialCategory('all');
+                    setNpmInitialQuery('');
+                    setNpmModalOpen(true);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <Package className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
+                  <span>NPM Packages...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    setCommandTerminalOpen(true);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <SquareTerminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" strokeWidth={1.75} />
+                    <span>Command Terminal...</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+                    ⌘K
+                  </span>
                 </button>
 
                 {collabRefs.length > 0 && (
@@ -6532,46 +7430,49 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('preview')}
-            className={`inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
+            title="Preview"
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 sm:px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Preview</span>
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Preview</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('code')}
-            className={`inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
+            title="Code"
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 sm:px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'code'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
-            <Code2 className="w-3.5 h-3.5" />
-            <span>Code</span>
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Code</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('split')}
-            className={`hidden md:inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
+            title="Split view"
+            className={`hidden lg:inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium rounded-[6px] transition-all duration-150 whitespace-nowrap cursor-pointer ${
               viewMode === 'split'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-2xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
             }`}
           >
-            <Columns2 className="w-3.5 h-3.5" />
+            <Columns2 className="w-3.5 h-3.5 shrink-0" />
             <span>Split</span>
           </button>
         </div>
 
         {/* Right Primary Actions */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {otherOnlinePresence.length > 0 && (
-            <div className="hidden xl:flex items-center -space-x-1.5 mr-1">
-              {otherOnlinePresence.slice(0, 3).map((p) => (
+            <div className="hidden 2xl:flex items-center -space-x-1.5 mr-0.5">
+              {otherOnlinePresence.slice(0, 2).map((p) => (
                 <button
                   key={`top-presence-${p.userId}`}
                   type="button"
@@ -6597,11 +7498,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 setCollabModalOpen(true);
               }}
               title="Review live changes made by collaborators"
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-900/70 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-900/70 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
             >
               <FileDiff className="w-3.5 h-3.5 shrink-0" />
               <span>Changes</span>
-              <span className="font-mono text-[11px] tabular-nums">
+              <span className="font-mono text-[11px] font-semibold tabular-nums">
                 {liveDiffTotals.filesChanged}
               </span>
             </button>
@@ -6616,99 +7517,153 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             title={
               activeCollabId
                 ? 'Collaboration Code, Requests & Team Access'
-                : 'Collaboration'
+                : 'Live Collaboration Room'
             }
-            className={`inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+            className={`group inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
               pendingJoinRequestsCount > 0
-                ? 'text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                ? 'text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
                 : activeCollabId
-                  ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900'
+                  ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border-blue-200/80 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+                  : toolbarBoxClass
             }`}
           >
             {activeCollabId ? (
-              <Users className="w-3.5 h-3.5 shrink-0" />
+              <Users className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
             ) : (
-              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <UserPlus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
             )}
-            <span className="hidden xl:inline">
+            <span>
               {activeCollabId
                 ? pendingJoinRequestsCount > 0
                   ? `${pendingJoinRequestsCount} ${pendingJoinRequestsCount === 1 ? 'Request' : 'Requests'}`
                   : collabWorkspace?.inviteCode
                     ? `Code: ${formatCollabCodeDisplay(collabWorkspace.inviteCode)}`
-                    : `Collaborators${collabMembers.length > 0 ? ` · ${collabMembers.length}` : ''}`
+                    : `Collab${collabMembers.length > 0 ? ` · ${collabMembers.length}` : ''}`
                 : pendingOutgoingRequest?.status === 'pending'
-                  ? 'Waiting Approval...'
-                  : 'Collaboration'}
+                  ? 'Waiting...'
+                  : 'Collab'}
             </span>
           </button>
 
-          <span className="hidden md:block h-4 w-px bg-zinc-200/80 dark:bg-zinc-800 mx-0.5 shrink-0" />
+          {activeCollabId && (
+            <button
+              type="button"
+              onClick={() => setCollabChatOpen((v) => !v)}
+              title="Toggle Team Chat"
+              aria-pressed={collabChatOpen}
+              className={`group inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                collabChatOpen
+                  ? toolbarActiveBoxClass
+                  : unreadChatCount > 0
+                    ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border-blue-200/80 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+                    : toolbarBoxClass
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Chat</span>
+              {unreadChatCount > 0 && (
+                <span className="font-mono text-[11px] font-semibold tabular-nums">
+                  {unreadChatCount}
+                </span>
+              )}
+            </button>
+          )}
 
-          <button
-            type="button"
-            disabled={!hasFiles}
-            onClick={() => {
-              setCodeSwapPrefillFind('');
-              setCodeSwapOpen(true);
-            }}
-            title="Quick Code Swap — paste old block & replacement (Ctrl/Cmd + Shift + H)"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:pointer-events-none rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-            <span className="hidden 2xl:inline">Swap</span>
-          </button>
+          {/* Workspace Utilities */}
+          <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAuditModalOpen(true)}
+              title="Run security, bug, and code audit across workspace files"
+              aria-label="Security and code audit"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                auditModalOpen ? toolbarActiveBoxClass : toolbarBoxClass
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Audit</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setAuditModalOpen(true)}
-            title="Test all website files for bugs, syntax errors, and security risks with Gemini AI"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
-            <span className="hidden xl:inline">Audit</span>
-          </button>
+            <button
+              type="button"
+              disabled={!hasFiles}
+              onClick={() => {
+                setCodeSwapPrefillFind('');
+                setCodeSwapOpen(true);
+              }}
+              title="Quick Code Swap — replace code blocks across files (Ctrl/Cmd + Shift + H)"
+              aria-label="Quick Code Swap"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg disabled:opacity-35 disabled:pointer-events-none transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                codeSwapOpen ? toolbarActiveBoxClass : toolbarBoxClass
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Swap</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTodoPanelOpen(true)}
-            title={activeCollabId ? 'Shared Room To-Do List' : 'Open To-Do List'}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
-          >
-            <ListTodo className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-            <span className="hidden xl:inline">To-Do</span>
-            {activeWorkspaceTodoCount > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
-                {activeWorkspaceTodoCount}
-              </span>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNpmInitialCategory('all');
+                setNpmInitialQuery('');
+                setNpmModalOpen(true);
+              }}
+              title="Search npm packages, check bundle size, and install into package.json"
+              aria-label="NPM Packages"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                npmModalOpen ? toolbarActiveBoxClass : toolbarBoxClass
+              }`}
+            >
+              <Package className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Packages</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleSaveProject}
-            title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
-            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98]"
-          >
-            <Save className="w-3.5 h-3.5 text-zinc-400" />
-            <span className="hidden xl:inline">{activeCollabId ? 'Sync' : 'Save'}</span>
-            {unsavedPaths.length > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setTodoPanelOpen(true)}
+              title={activeCollabId ? 'Shared Room Tasks' : 'Open Tasks'}
+              aria-label="Tasks"
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                todoPanelOpen ? toolbarActiveBoxClass : toolbarBoxClass
+              }`}
+            >
+              <ListChecks className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Tasks</span>
+              {activeWorkspaceTodoCount > 0 && (
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {activeWorkspaceTodoCount}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            title="Keyboard Shortcuts (Ctrl/Cmd + / or ?)"
-            aria-label="Keyboard Shortcuts"
-            className="inline-flex items-center justify-center w-8 h-8 text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100/80 dark:hover:bg-zinc-900 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setCommandTerminalOpen(true)}
+              title="Command Terminal — access every workspace feature by command (Ctrl/Cmd + K)"
+              aria-label="Command Terminal"
+              aria-pressed={commandTerminalOpen}
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${
+                commandTerminalOpen ? toolbarActiveBoxClass : toolbarBoxClass
+              }`}
+            >
+              <SquareTerminal className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Command</span>
+            </button>
 
-          <span className="hidden sm:block h-4 w-px bg-zinc-200/80 dark:bg-zinc-800 mx-0.5 shrink-0" />
+            <button
+              type="button"
+              onClick={handleSaveProject}
+              title={activeCollabId ? 'Sync workspace (Ctrl/Cmd + S)' : 'Save project (Ctrl/Cmd + S)'}
+              aria-label={activeCollabId ? 'Sync workspace' : 'Save project'}
+              className={`relative inline-flex items-center justify-center gap-1.5 h-8 px-2 xl:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${toolbarBoxClass}`}
+            >
+              <Save className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+              <span>{activeCollabId ? 'Sync' : 'Save'}</span>
+              {unsavedPaths.length > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+              )}
+            </button>
+          </div>
 
           {githubStatus?.connected && quickTargetRepo ? (
             <div
@@ -6730,10 +7685,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 ) : (
                   <GitHubLogo className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-200 shrink-0" />
                 )}
-                <span className="hidden 2xl:inline">
+                <span className="hidden 2xl:inline max-w-[96px] truncate">
                   {quickPushingGitHub || syncingGitHub
                     ? 'Pushing...'
-                    : `Quick Push · ${quickTargetRepo.split('/').pop()}`}
+                    : `Push · ${quickTargetRepo.split('/').pop()}`}
                 </span>
               </button>
               <button
@@ -6775,15 +7730,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <button
               type="button"
               onClick={() => setExportMenuOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 border rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98] ${
+              title="Export project"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 xl:px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 border rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer active:scale-[0.98] ${
                 isBlackSurface
                   ? 'bg-white dark:bg-[#0a0a0d] border-zinc-200/90 dark:border-white/[0.1] hover:bg-zinc-50 dark:hover:bg-white/[0.06]'
                   : 'bg-white dark:bg-zinc-900 border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800'
               }`}
             >
-              <Download className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-              <span>Export</span>
-              <ChevronDown className="w-3 h-3 text-zinc-400" />
+              <Download className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span className="hidden sm:inline">Export</span>
+              <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
             </button>
 
             {exportMenuOpen && (
@@ -7097,53 +8053,81 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                   </span>
                 )}
-                <span className="hidden md:inline max-w-[110px] truncate">
+                <span className="hidden xl:inline max-w-[96px] truncate">
                   {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Account'}
                 </span>
                 <ChevronDown className="w-3 h-3 text-zinc-400" />
               </button>
 
               {accountMenuOpen && (
-                <div className="animate-ui-pop absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-1rem)] max-h-[calc(100vh-4rem)] overflow-y-auto bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-xl shadow-xl py-2 z-50">
-                  <div className="px-3.5 py-2 border-b border-zinc-200 dark:border-zinc-800 space-y-0.5">
-                    <div className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-                      {user.displayName || 'Google Account'}
+                <div className="animate-ui-pop absolute right-0 top-full mt-1.5 w-[256px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-4rem)] overflow-y-auto bg-white/95 dark:bg-[#0C0C0F]/95 backdrop-blur-xl border border-zinc-200/90 dark:border-white/[0.1] rounded-xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.55)] p-1.5 z-50">
+                  <div className="px-2.5 py-2 space-y-0.5">
+                    <div className="text-[13px] font-semibold tracking-[-0.01em] text-zinc-950 dark:text-white truncate leading-tight">
+                      {user.displayName || 'Account'}
                     </div>
                     {user.email && (
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                      <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 truncate leading-tight">
                         {user.email}
                       </div>
                     )}
-                    <div className="pt-1 flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                      <Cloud className="w-3.5 h-3.5 shrink-0" />
-                      <span>Work synced to Firebase</span>
+                    <div className="pt-1 flex items-center gap-1.5 text-[11px] text-zinc-400 dark:text-zinc-500 font-medium">
+                      <Cloud className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                      <span>Cloud sync active</span>
                     </div>
                   </div>
-                  {onToggleLibrary && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        onToggleLibrary();
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-                    >
-                      <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                      <span>My Library</span>
-                    </button>
-                  )}
+
+                  <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+
+                  <div className="space-y-0.5">
+                    {onOpenProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onOpenProfile();
+                        }}
+                        className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <UserIcon
+                          className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors shrink-0"
+                          strokeWidth={1.75}
+                        />
+                        <span>Profile</span>
+                      </button>
+                    )}
+                    {onToggleLibrary && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onToggleLibrary();
+                        }}
+                        className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <Layers
+                          className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors shrink-0"
+                          strokeWidth={1.75}
+                        />
+                        <span>My Library</span>
+                      </button>
+                    )}
+                  </div>
+
                   {onSignOut && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setAccountMenuOpen(false);
-                        await onSignOut();
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span>Sign Out</span>
-                    </button>
+                    <>
+                      <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.08]" />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setAccountMenuOpen(false);
+                          await onSignOut();
+                        }}
+                        className="group w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-zinc-600 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50/80 dark:hover:bg-red-500/[0.1] flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>Sign out</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -7185,7 +8169,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       {collabWorkspaceId && !user && (
         <div className="px-4 py-2 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200/80 dark:border-blue-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 text-xs text-blue-900 dark:text-blue-200">
-            <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <UsersSolidIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
             <span>You&rsquo;ve been invited to collaborate live on this workspace. Sign in with Google to join.</span>
           </div>
           {onSignIn && (
@@ -7347,7 +8331,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]'
                     }`}
                   >
-                    <Network className="w-3.5 h-3.5" />
+                    <TreeMapSolidIcon className="w-3.5 h-3.5" />
                   </button>
                 )}
                 {!isCollabReadOnly && (
@@ -7413,6 +8397,30 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         >
                           <FolderTree className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           <span>Paste Structure...</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExplorerActionsMenuOpen(false);
+                            setNpmModalOpen(true);
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <PackageSolidIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>NPM Packages...</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExplorerActionsMenuOpen(false);
+                            openGitHubSetup('existing', 'pull');
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg text-left text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <GitBranchSolidIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>Git Pull &amp; Diff...</span>
                         </button>
                       </div>
                     )}
@@ -7680,6 +8688,20 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 >
                   <GitHubLogo className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
                   <span>Import from GitHub</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNpmInitialCategory('all');
+                    setNpmInitialQuery('');
+                    setNpmModalOpen(true);
+                  }}
+                  title="Browse libraries, download offline modules, or insert straight into preview"
+                  className="w-full flex items-center justify-center gap-1.5 h-7.5 px-2.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 hover:bg-zinc-100/70 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-all duration-150 whitespace-nowrap active:scale-[0.985]"
+                >
+                  <Package className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Add Module / Library</span>
                 </button>
               </div>
             )}
@@ -8070,7 +9092,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                               <audio src={activeFile.dataUrl} controls className="w-full" />
                             </div>
                           ) : isWeb3DInspectable ? (
-                            <GlbViewportCard file={activeFile} />
+                            <Suspense fallback={null}>
+                              <GlbViewportCard file={activeFile} />
+                            </Suspense>
                           ) : is3DAsset ? (
                             <div className="p-5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-black/60 flex flex-col items-center gap-2">
                               <div className="w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-500">
@@ -8356,7 +9380,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {htmlPages.length > 1 && !Object.values(deployments)[0]?.liveUrl ? (
+                {previewEntries.length > 1 && !Object.values(deployments)[0]?.liveUrl ? (
                   <div
                     className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border text-[11px] font-mono ${
                       isBlackSurface
@@ -8380,7 +9404,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       aria-label="Switch preview page"
                       className="bg-transparent text-[11px] font-mono text-zinc-700 dark:text-zinc-200 outline-none cursor-pointer max-w-[240px] truncate pr-1"
                     >
-                      {htmlPages.map((page) => (
+                      {previewEntries.map((page) => (
                         <option
                           key={page.path}
                           value={page.path}
@@ -8470,15 +9494,68 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   >
                     <Smartphone className="w-3.5 h-3.5" />
                   </button>
-                  <span
-                    className={`hidden sm:inline-flex items-center h-4 ml-1 pl-2 pr-1.5 border-l text-[10px] font-mono tabular-nums whitespace-nowrap ${
-                      isBlackSurface
-                        ? 'border-zinc-200 dark:border-white/[0.1] text-zinc-500 dark:text-zinc-400'
-                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400'
+                  {viewport !== 'desktop' && (
+                    <span
+                      className={`hidden sm:inline-flex items-center h-4 ml-1 pl-2 pr-1.5 border-l text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                        isBlackSurface
+                          ? 'border-zinc-200 dark:border-white/[0.1] text-zinc-500 dark:text-zinc-400'
+                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {viewport === 'tablet' ? '768px' : '375px'}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className={`inline-flex items-center h-7 p-0.5 rounded-lg border shrink-0 ${
+                    isBlackSurface
+                      ? 'bg-zinc-100/90 dark:bg-white/[0.04] border-zinc-200 dark:border-white/[0.1]'
+                      : 'bg-zinc-100/90 dark:bg-zinc-900 border-zinc-200/70 dark:border-zinc-800'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => stepPreviewZoom(-1)}
+                    disabled={previewZoom <= PREVIEW_ZOOM_STEPS[0]}
+                    title="Zoom out preview"
+                    aria-label="Zoom out preview"
+                    className="h-full px-1.5 rounded-md cursor-pointer transition-colors inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-white/80 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <select
+                    value={previewZoom}
+                    onChange={(e) => updatePreviewZoom(Number(e.target.value))}
+                    onDoubleClick={() => updatePreviewZoom(100)}
+                    title={previewZoom === 100 ? 'Preview zoom (100%)' : 'Preview zoom (double-click to reset to 100%)'}
+                    aria-label="Preview zoom percentage"
+                    className={`h-full px-1 rounded-md bg-transparent text-[10.5px] font-mono tabular-nums text-center cursor-pointer outline-none appearance-none whitespace-nowrap transition-colors ${
+                      previewZoom !== 100
+                        ? 'text-zinc-950 dark:text-white font-semibold'
+                        : 'text-zinc-600 dark:text-zinc-300'
                     }`}
                   >
-                    {viewport === 'desktop' ? '100%' : viewport === 'tablet' ? '768px' : '375px'}
-                  </span>
+                    {PREVIEW_ZOOM_STEPS.map((step) => (
+                      <option
+                        key={step}
+                        value={step}
+                        className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                      >
+                        {step}%
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => stepPreviewZoom(1)}
+                    disabled={previewZoom >= PREVIEW_ZOOM_STEPS[PREVIEW_ZOOM_STEPS.length - 1]}
+                    title="Zoom in preview"
+                    aria-label="Zoom in preview"
+                    className="h-full px-1.5 rounded-md cursor-pointer transition-colors inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-white/80 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
                 </div>
 
                 {hasFiles && (
@@ -8608,24 +9685,26 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </div>
 
             <div
-              className={`flex-1 flex justify-center overflow-auto ${
-                hasFiles ? '' : 'bg-studio-grid'
-              } ${previewFullscreen && viewport === 'desktop' ? 'p-0' : 'p-4 sm:p-6'}`}
+              ref={previewStageRef}
+              className={`flex-1 min-h-0 flex items-start overflow-auto ${
+                !hasFiles || viewport === 'mobile' ? 'bg-studio-grid' : ''
+              } ${
+                previewFullscreen && viewport === 'desktop'
+                  ? 'p-0'
+                  : viewport === 'mobile'
+                    ? 'p-3 sm:p-5'
+                    : 'p-4 sm:p-6'
+              }`}
             >
-              {hasFiles ? (
-                <div
-                  className={`${viewportWidthClass} h-full bg-white overflow-hidden transition-all duration-200 ${
-                    previewFullscreen && viewport === 'desktop'
-                      ? 'rounded-none border-0 shadow-none'
-                      : 'rounded-xl border border-zinc-200/90 dark:border-zinc-800 shadow-xs'
-                  }`}
-                >
-                  {localServerEnabled && localServerUrl ? (
+              {hasFiles ? (() => {
+                const previewIframeElement =
+                  localServerEnabled && localServerUrl ? (
                     <iframe
-                      key={`${previewNonce}:${localServerUrl}`}
+                      key={`local:${localServerTokenRef.current || 'pending'}`}
                       ref={previewIframeRef}
                       title="Local Node.js server preview"
-                      src={`${localServerUrl}?v=${previewNonce}`}
+                      src={previewNonce > 0 ? `${localServerUrl}?v=${previewNonce}` : localServerUrl}
+                      allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
                       sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
                       className="w-full h-full border-0 bg-white"
                     />
@@ -8635,12 +9714,66 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       ref={previewIframeRef}
                       title="Workspace live preview"
                       srcDoc={debouncedDoc}
-                      sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
+                      allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
+                      sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
                       className="w-full h-full border-0 bg-white"
                     />
-                  )}
-                </div>
-              ) : (
+                  );
+
+                if (viewport === 'mobile') {
+                  return (
+                    <MobileDeviceFrame zoom={previewZoom} stageRef={previewStageRef}>
+                      {previewIframeElement}
+                    </MobileDeviceFrame>
+                  );
+                }
+
+                const previewScale = previewZoom / 100;
+                const isZoomed = previewZoom !== 100;
+                const baseViewportPx = viewport === 'tablet' ? 768 : null;
+                const outerStyle: React.CSSProperties | undefined = isZoomed
+                  ? baseViewportPx !== null
+                    ? {
+                        width: `${Math.round(baseViewportPx * previewScale)}px`,
+                        height: previewScale > 1 ? `${(previewScale * 100).toFixed(2)}%` : '100%',
+                      }
+                    : {
+                        width: previewScale > 1 ? `${(previewScale * 100).toFixed(2)}%` : '100%',
+                        height: previewScale > 1 ? `${(previewScale * 100).toFixed(2)}%` : '100%',
+                      }
+                  : undefined;
+                const innerStyle: React.CSSProperties | undefined = isZoomed
+                  ? {
+                      width:
+                        baseViewportPx !== null
+                          ? `${baseViewportPx}px`
+                          : `${(100 / previewScale).toFixed(4)}%`,
+                      height: `${(100 / previewScale).toFixed(4)}%`,
+                      transform: `scale(${previewScale})`,
+                      transformOrigin: 'top left',
+                    }
+                  : undefined;
+
+                return (
+                  <div
+                    style={outerStyle}
+                    className={`${
+                      isZoomed ? 'mx-auto shrink-0' : `${viewportWidthClass} mx-auto h-full`
+                    } bg-white overflow-hidden transition-all duration-150 ${
+                      previewFullscreen && viewport === 'desktop'
+                        ? 'rounded-none border-0 shadow-none'
+                        : 'rounded-xl border border-zinc-200/90 dark:border-zinc-800 shadow-xs'
+                    }`}
+                  >
+                    <div
+                      style={innerStyle}
+                      className={isZoomed ? 'origin-top-left' : 'w-full h-full'}
+                    >
+                      {previewIframeElement}
+                    </div>
+                  </div>
+                );
+              })() : (
                 <div className="w-full h-full flex items-center justify-center">
                   <div
                     className={`max-w-md w-full rounded-2xl border shadow-[0_4px_20px_rgba(0,0,0,0.03)] p-8 text-center space-y-6 ${
@@ -8780,6 +9913,52 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             liveInputRef={liveStdinInputRef}
           />
         )}
+
+        {/* Right Side Docked Team Chat */}
+        {activeCollabId && collabWorkspace && !previewFullscreen && collabChatOpen && (
+          <Suspense fallback={null}>
+            <CollabChatPanel
+              isOpen={collabChatOpen}
+              onClose={() => setCollabChatOpen(false)}
+              messages={collabMessages}
+              currentUserId={user?.uid || null}
+              isRoomOwner={isCollabOwner}
+              members={collabMembers}
+              presence={collabPresence}
+              activeFilePath={activeFilePath}
+              workspaceTitle={collabWorkspace.title}
+              isBlackSurface={isBlackSurface}
+              onSendMessage={async (body, filePath) => {
+                if (!activeCollabId || !user) return;
+                await sendWorkspaceChatMessage({
+                  workspaceId: activeCollabId,
+                  user,
+                  body,
+                  filePath,
+                });
+              }}
+              onEditMessage={async (messageId, body) => {
+                if (!activeCollabId) return;
+                await editWorkspaceChatMessage({
+                  workspaceId: activeCollabId,
+                  messageId,
+                  body,
+                });
+              }}
+              onDeleteMessage={async (messageId) => {
+                if (!activeCollabId) return;
+                await deleteWorkspaceChatMessage({
+                  workspaceId: activeCollabId,
+                  messageId,
+                });
+              }}
+              onOpenFile={(filePath) => {
+                handleOpenFile(filePath);
+                setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
+              }}
+            />
+          </Suspense>
+        )}
       </div>
 
       {/* Floating Popup Terminal */}
@@ -8813,6 +9992,32 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           liveInputRef={liveStdinInputRef}
         />
       )}
+
+      {/* Live OpenCV / AI Vision Output Frame Window */}
+      <VisionFrameModal
+        open={visionModalOpen}
+        isRunning={isRunningNodeFile}
+        frame={visionFrame}
+        sourceMode={visionSourceMode}
+        sourceWarning={visionSourceWarning}
+        detectorStatus={visionDetectorStatus}
+        isBlackSurface={isBlackSurface}
+        onChangeSource={(mode, customUrl) => {
+          setVisionSourceMode(mode);
+          setVisionSourceWarning(null);
+          void getActiveVisionController()?.setSourceMode(mode, customUrl);
+        }}
+        onSendKey={(keyCode) => {
+          getActiveVisionController()?.sendKey(keyCode);
+        }}
+        onStop={() => {
+          handleStopRunningCode();
+        }}
+        onClose={() => {
+          handleStopRunningCode();
+          setVisionModalOpen(false);
+        }}
+      />
 
       {/* Save Before Switching Prompt */}
       {pendingSwitchAction && (
@@ -8951,7 +10156,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
-                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <UsersSolidIcon className="w-3.5 h-3.5 shrink-0" />
                   <span>Join Room</span>
                 </button>
               </div>
@@ -9330,565 +10535,80 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         </div>
       )}
 
-      {/* Push to GitHub Modal */}
+      {/* GitHub Workflow Modal (Push, Branches, Pull & Pre-Push Diff Viewer) */}
       {githubSetupOpen && (
-        <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
-          onClick={() => setGithubSetupOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Push to GitHub"
-        >
-          <div
-            className={`animate-ui-pop w-full max-w-[500px] max-h-[90vh] flex flex-col border rounded-2xl shadow-2xl overflow-hidden ${
-              isBlackSurface
-                ? 'bg-white dark:bg-[#09090b] border-zinc-200 dark:border-white/[0.1]'
-                : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="px-6 py-4 border-b border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] flex items-center justify-center shrink-0">
-                  <GitHubLogo className="w-4 h-4 text-zinc-950 dark:text-zinc-100" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100 tracking-tight">
-                    Push to GitHub
-                  </h3>
-                  {githubStatus?.connected && githubStatus.user ? (
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5 truncate">
-                      <span className="truncate font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
-                        @{githubStatus.user.login}
-                      </span>
-                      <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
-                        ·
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onConnectGitHub}
-                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 shrink-0 cursor-pointer transition-colors"
-                      >
-                        Switch account
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
-                      Commit workspace files directly to a repository
-                    </p>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGithubSetupOpen(false)}
-                aria-label="Close Push to GitHub modal"
-                className="w-8 h-8 flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 rounded-lg hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+        <Suspense fallback={null}>
+          <GitHubWorkflowModal
+            isOpen={githubSetupOpen}
+            onClose={() => setGithubSetupOpen(false)}
+            initialTab={githubWorkflowTab}
+            isBlackSurface={isBlackSurface}
+            isCollabReadOnly={isCollabReadOnly}
+            githubStatus={githubStatus}
+            githubRepos={githubRepos}
+            githubPrefs={githubPrefs}
+            siteTitle={siteTitle}
+            files={files}
+            payloadFiles={buildGitHubPayloadFiles()}
+            syncMode={syncMode}
+            setSyncMode={setSyncMode}
+            selectedRepo={selectedRepo}
+            setSelectedRepo={setSelectedRepo}
+            newRepoName={newRepoName}
+            setNewRepoName={setNewRepoName}
+            syncPrivate={syncPrivate}
+            setSyncPrivate={setSyncPrivate}
+            syncBranch={syncBranch}
+            setSyncBranch={setSyncBranch}
+            syncFolder={syncFolder}
+            setSyncFolder={setSyncFolder}
+            customRepoInputMode={customRepoInputMode}
+            setCustomRepoInputMode={setCustomRepoInputMode}
+            commitMessage={commitMessage}
+            setCommitMessage={setCommitMessage}
+            commitDescription={commitDescription}
+            setCommitDescription={setCommitDescription}
+            showCommitDescription={showCommitDescription}
+            setShowCommitDescription={setShowCommitDescription}
+            enableGitHubPages={enableGitHubPages}
+            setEnableGitHubPages={setEnableGitHubPages}
+            syncingGitHub={syncingGitHub}
+            syncError={syncError}
+            setSyncError={setSyncError}
+            syncResult={syncResult}
+            setSyncResult={setSyncResult}
+            lastPushedCommitMessage={lastPushedCommitMessage || ''}
+            onConnectGitHub={onConnectGitHub}
+            onRefreshGitHubRepos={onRefreshGitHubRepos}
+            onSubmitPush={handleSyncGitHub}
+            onApplyPulledFiles={handleApplyPulledGitHubFiles}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
 
-            {!githubStatus?.connected ? (
-              <div className="p-6 space-y-5">
-                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Connect your GitHub account to push workspace files to an existing repository or initialize a new one with optional GitHub Pages hosting.
-                </p>
-                <button
-                  type="button"
-                  onClick={onConnectGitHub}
-                  className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors cursor-pointer"
-                >
-                  <GitHubLogo className="w-4 h-4" />
-                  <span>Connect GitHub Account</span>
-                </button>
-              </div>
-            ) : syncResult ? (
-              <div className="p-6 space-y-5 overflow-y-auto">
-                <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0 mt-0.5">
-                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                      {syncResult.alreadyUpToDate ? 'Already up to date' : 'Pushed to GitHub'}
-                    </h4>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
-                      {syncResult.alreadyUpToDate
-                        ? `All workspace files already match ${syncResult.repoFullName}.`
-                        : `Committed changes to ${syncResult.repoFullName}.`}
-                    </p>
-                  </div>
-                </div>
-
-                <dl className="divide-y divide-zinc-200 dark:divide-white/[0.08] border-y border-zinc-200 dark:border-white/[0.08] text-xs">
-                  <div className="py-2.5 flex items-center justify-between gap-4">
-                    <dt className="text-zinc-500 dark:text-zinc-400">Repository</dt>
-                    <dd className="font-mono text-zinc-950 dark:text-zinc-100 truncate">
-                      {syncResult.repoFullName}
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex items-center justify-between gap-4">
-                    <dt className="text-zinc-500 dark:text-zinc-400">Branch</dt>
-                    <dd className="font-mono text-zinc-950 dark:text-zinc-100">{syncResult.branch}</dd>
-                  </div>
-                  <div className="py-2.5 flex items-center justify-between gap-4">
-                    <dt className="text-zinc-500 dark:text-zinc-400">Commit</dt>
-                    <dd className="font-mono tabular-nums text-zinc-950 dark:text-zinc-100">
-                      {syncResult.shortSha}
-                    </dd>
-                  </div>
-                  {!syncResult.alreadyUpToDate && lastPushedCommitMessage && (
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-zinc-500 dark:text-zinc-400 shrink-0">Message</dt>
-                      <dd
-                        title={lastPushedCommitMessage}
-                        className="text-zinc-900 dark:text-zinc-100 truncate text-right"
-                      >
-                        {lastPushedCommitMessage}
-                      </dd>
-                    </div>
-                  )}
-                  <div className="py-2.5 flex items-center justify-between gap-4">
-                    <dt className="text-zinc-500 dark:text-zinc-400">Files</dt>
-                    <dd className="font-mono tabular-nums text-zinc-950 dark:text-zinc-100">
-                      {syncResult.alreadyUpToDate
-                        ? 'No changes'
-                        : `${syncResult.filesUpdated.length} ${syncResult.filesUpdated.length === 1 ? 'file' : 'files'} synced`}
-                    </dd>
-                  </div>
-                  {syncResult.pagesUrl && (
-                    <div className="py-2.5 flex items-center justify-between gap-4">
-                      <dt className="text-zinc-500 dark:text-zinc-400 shrink-0">GitHub Pages</dt>
-                      <dd className="min-w-0">
-                        <a
-                          href={syncResult.pagesUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 font-mono text-zinc-900 dark:text-zinc-100 hover:underline truncate max-w-full"
-                        >
-                          <Globe className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                          <span className="truncate">{syncResult.pagesUrl.replace(/^https?:\/\//, '')}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0 text-zinc-400" />
-                        </a>
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSyncResult(null);
-                      setSyncError(null);
-                      setSyncMode('existing');
-                    }}
-                    className="h-9 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Push Another
-                  </button>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setGithubSetupOpen(false)}
-                      className="h-9 px-3 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      Done
-                    </button>
-                    <a
-                      href={syncResult.repoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="h-9 inline-flex items-center justify-center px-3 text-xs font-medium text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      Open Repo
-                    </a>
-                    <a
-                      href={syncResult.commitUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      <span>View Commit</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleSyncGitHub} className="flex flex-col min-h-0 flex-1">
-                <div className="px-6 pt-4 shrink-0">
-                  <div
-                    role="tablist"
-                    aria-label="Repository target mode"
-                    className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-white/[0.05] border border-zinc-200/70 dark:border-white/[0.06]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={syncMode === 'existing'}
-                      onClick={() => setSyncMode('existing')}
-                      className={`h-8 text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
-                        syncMode === 'existing'
-                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      Existing Repository
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={syncMode === 'new'}
-                      onClick={() => setSyncMode('new')}
-                      className={`h-8 text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
-                        syncMode === 'new'
-                          ? 'bg-white dark:bg-zinc-900 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      New Repository
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-6 space-y-5 overflow-y-auto flex-1">
-                  {syncError && (
-                    <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300 space-y-2">
-                      <p className="leading-relaxed">{syncError}</p>
-                      {/connect|401|account|token|permission/i.test(syncError) && (
-                        <button
-                          type="button"
-                          onClick={onConnectGitHub}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
-                        >
-                          <GitHubLogo className="w-3 h-3" />
-                          <span>Reconnect GitHub</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Section 1: Destination */}
-                  <div className="space-y-3.5">
-                    {syncMode === 'new' ? (
-                      <div className="space-y-3">
-                        <div>
-                          <label
-                            htmlFor="ws-github-new-repo"
-                            className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
-                          >
-                            Repository Name
-                          </label>
-                          <input
-                            id="ws-github-new-repo"
-                            type="text"
-                            required
-                            value={newRepoName}
-                            onChange={(e) => setNewRepoName(e.target.value)}
-                            placeholder="my-workspace-site"
-                            className={`w-full h-9 px-3 text-xs font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                              isBlackSurface
-                                ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                                : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                            }`}
-                          />
-                        </div>
-                        <label className="inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={syncPrivate}
-                            onChange={(e) => setSyncPrivate(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
-                          />
-                          <span>Create as private repository</span>
-                        </label>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <label
-                            htmlFor="ws-github-repo-target"
-                            className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                          >
-                            Target Repository
-                          </label>
-                          <div className="flex items-center gap-3">
-                            {githubRepos.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setCustomRepoInputMode((v) => !v)}
-                                className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer transition-colors"
-                              >
-                                {customRepoInputMode ? 'Pick from list' : 'Enter owner/repo'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={refreshingRepos}
-                              onClick={async () => {
-                                setRefreshingRepos(true);
-                                await onRefreshGitHubRepos().finally(() => setRefreshingRepos(false));
-                              }}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer transition-colors disabled:opacity-50"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${refreshingRepos ? 'animate-spin' : ''}`} />
-                              <span>Refresh</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {githubPrefs.recentRepos.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
-                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500 mr-0.5">
-                              Recent:
-                            </span>
-                            {githubPrefs.recentRepos.slice(0, 4).map((entry) => {
-                              const active = selectedRepo === entry.fullName;
-                              return (
-                                <button
-                                  key={entry.fullName}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedRepo(entry.fullName);
-                                    setSyncBranch(entry.branch || 'main');
-                                    setSyncFolder(entry.targetDir || '');
-                                    setCustomRepoInputMode(
-                                      githubRepos.length > 0 &&
-                                        !githubRepos.some((r) => r.fullName === entry.fullName),
-                                    );
-                                  }}
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                                      : 'bg-zinc-50 dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/[0.1] hover:border-zinc-400 dark:hover:border-white/25'
-                                  }`}
-                                >
-                                  {entry.fullName.split('/').pop()}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {githubRepos.length > 0 && !customRepoInputMode ? (
-                          <select
-                            id="ws-github-repo-target"
-                            value={selectedRepo}
-                            onChange={(e) => {
-                              setSelectedRepo(e.target.value);
-                              const matched = githubRepos.find((r) => r.fullName === e.target.value);
-                              if (matched?.defaultBranch) setSyncBranch(matched.defaultBranch);
-                            }}
-                            className={`w-full h-9 px-3 text-xs font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                              isBlackSurface
-                                ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                                : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                            }`}
-                          >
-                            {githubRepos.map((repo) => (
-                              <option key={repo.id} value={repo.fullName}>
-                                {repo.fullName} {repo.isPrivate ? '(Private)' : '(Public)'}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            id="ws-github-repo-target"
-                            type="text"
-                            required
-                            value={selectedRepo}
-                            onChange={(e) => setSelectedRepo(e.target.value)}
-                            placeholder="owner/repository"
-                            className={`w-full h-9 px-3 text-xs font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                              isBlackSurface
-                                ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                                : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                            }`}
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label
-                          htmlFor="ws-github-branch"
-                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
-                        >
-                          Branch
-                        </label>
-                        <div className="relative">
-                          <GitBranch className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            id="ws-github-branch"
-                            type="text"
-                            value={syncBranch}
-                            onChange={(e) => setSyncBranch(e.target.value)}
-                            placeholder="main"
-                            className={`w-full h-9 pl-8 pr-3 text-xs font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                              isBlackSurface
-                                ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                                : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                            }`}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="ws-github-folder"
-                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
-                        >
-                          Subfolder <span className="text-zinc-400 font-normal">(optional)</span>
-                        </label>
-                        <input
-                          id="ws-github-folder"
-                          type="text"
-                          value={syncFolder}
-                          onChange={(e) => setSyncFolder(e.target.value)}
-                          placeholder="Root (/)"
-                          className={`w-full h-9 px-3 text-xs font-mono border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                            isBlackSurface
-                              ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                              : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                          }`}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Section 2: Commit Details & Hosting */}
-                  <div className="pt-4 border-t border-zinc-200/80 dark:border-white/[0.08] space-y-3.5">
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label
-                          htmlFor="ws-github-commit-message"
-                          className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                        >
-                          Commit Message
-                        </label>
-                        <div className="flex items-center gap-3">
-                          <span
-                            className={`text-[11px] font-mono tabular-nums ${
-                              commitMessage.length > 72
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-zinc-400 dark:text-zinc-500'
-                            }`}
-                          >
-                            {commitMessage.length}/72
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowCommitDescription((v) => !v)}
-                            className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer transition-colors"
-                          >
-                            {showCommitDescription ? 'Hide description' : 'Add description'}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="relative">
-                        <input
-                          id="ws-github-commit-message"
-                          type="text"
-                          value={commitMessage}
-                          onChange={(e) => setCommitMessage(e.target.value)}
-                          maxLength={140}
-                          placeholder={`e.g. feat: update ${siteTitle.trim() || 'site'} layout`}
-                          className={`w-full h-9 pl-3 pr-8 text-xs border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors ${
-                            isBlackSurface
-                              ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                              : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                          }`}
-                        />
-                        {commitMessage && (
-                          <button
-                            type="button"
-                            onClick={() => setCommitMessage('')}
-                            aria-label="Clear commit message"
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                      {!commitMessage.trim() && (
-                        <p className="mt-1.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-                          Leave blank to use default:{' '}
-                          <span className="font-mono text-zinc-500 dark:text-zinc-400">
-                            {syncMode === 'new'
-                              ? `Initial commit: ${siteTitle.trim() || 'Workspace Site'}`
-                              : `Push ${siteTitle.trim() || 'site'} from Lostatom`}
-                          </span>
-                        </p>
-                      )}
-                      {showCommitDescription && (
-                        <textarea
-                          rows={2}
-                          value={commitDescription}
-                          onChange={(e) => setCommitDescription(e.target.value)}
-                          maxLength={1000}
-                          placeholder="Optional extended description explaining what changed and why..."
-                          aria-label="Extended commit description"
-                          className={`mt-2 w-full px-3 py-2 text-xs border rounded-lg text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:focus:ring-white/10 transition-colors resize-none ${
-                            isBlackSurface
-                              ? 'bg-zinc-50 dark:bg-black border-zinc-300 dark:border-white/[0.12] focus:border-zinc-900 dark:focus:border-white/40'
-                              : 'bg-white dark:bg-zinc-950 border-zinc-300 dark:border-zinc-700 focus:border-zinc-900 dark:focus:border-zinc-400'
-                          }`}
-                        />
-                      )}
-                    </div>
-
-                    <label className="flex items-center justify-between gap-3 pt-0.5 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
-                      <span className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={enableGitHubPages}
-                          onChange={(e) => setEnableGitHubPages(e.target.checked)}
-                          className="w-3.5 h-3.5 rounded accent-zinc-950 dark:accent-white border-zinc-300 dark:border-white/20"
-                        />
-                        <span>Enable GitHub Pages</span>
-                      </span>
-                      <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                        Deploy from branch
-                      </span>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Footer */}
-                <div className="px-6 py-4 border-t border-zinc-200 dark:border-white/[0.08] flex items-center justify-end gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setGithubSetupOpen(false)}
-                    className="h-9 px-4 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={syncingGitHub}
-                    className="h-9 flex-1 sm:flex-initial sm:min-w-[170px] inline-flex items-center justify-center gap-2 px-4 text-xs font-medium text-white bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  >
-                    {syncingGitHub ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <GitHubLogo className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {syncingGitHub
-                        ? 'Pushing...'
-                        : syncMode === 'new'
-                          ? 'Create Repo & Push'
-                          : 'Push to GitHub'}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
+      {/* NPM Package Search & Bundle Inspector Modal */}
+      {npmModalOpen && (
+        <Suspense fallback={null}>
+          <NpmPackageModal
+            isOpen={npmModalOpen}
+            onClose={() => setNpmModalOpen(false)}
+            files={files}
+            activeFilePath={resolveModuleInsertTargetPath()}
+            siteTitle={siteTitle}
+            isBlackSurface={isBlackSurface}
+            isReadOnly={isCollabReadOnly}
+            initialCategory={npmInitialCategory}
+            initialQuery={npmInitialQuery}
+            onWritePackageJson={handleWritePackageJson}
+            onInsertIntoCode={handleInsertModuleIntoWorkspace}
+            onSaveLocalModule={handleSaveLocalModuleFile}
+            onOpenPackageJsonFile={() => {
+              const pkg = files.find((f) => f.path.toLowerCase() === 'package.json');
+              if (pkg) handleOpenFile(pkg.path);
+            }}
+          />
+        </Suspense>
       )}
 
 
@@ -9932,7 +10652,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 disabled={!hasFiles}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
               >
-                <Save className="w-3.5 h-3.5" />
+                <SaveSolidIcon className="w-3.5 h-3.5" />
                 <span>Save</span>
               </button>
             </form>
@@ -10436,307 +11156,1105 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       )}
 
       {/* Collaboration Modal */}
-      <CollaborateModal
-        open={collabModalOpen}
-        initialTab={collabModalTab}
-        onClose={() => setCollabModalOpen(false)}
-        user={user}
-        onSignIn={onSignIn}
-        siteTitle={siteTitle}
-        fileCount={files.length}
-        collabWorkspace={collabWorkspace}
-        collabRole={myCollabRole}
-        members={collabMembers}
-        presence={collabPresence}
-        collabRefs={collabRefs}
-        joinRequests={collabJoinRequests}
-        pendingOutgoingRequest={pendingOutgoingRequest}
-        liveDiffsByPath={liveDiffsByPath}
-        onStartLiveCollab={handleStartLiveCollab}
-        onSubmitCodeRequest={async (codeInput) => {
-          if (!user) throw new Error('Sign in with Google first.');
-          const res = await submitCodeJoinRequest({ user, rawCodeInput: codeInput });
-          if (res.kind === 'already_member') {
-            await handleJoinCollabRoom(res.workspaceId, res.code);
-            setPendingOutgoingRequest(null);
-            setCollabModalOpen(false);
-          } else {
-            setPendingOutgoingRequest({
-              workspaceId: res.workspaceId,
-              workspaceTitle: res.workspaceTitle,
-              ownerName: res.ownerName,
-              code: res.code,
-              status: 'pending',
-              assignedRole: 'none',
-            });
-            onNotify(`Invite request sent to ${res.ownerName}. Waiting for approval.`);
-          }
-        }}
-        onCancelOutgoingRequest={async () => {
-          if (!pendingOutgoingRequest || !user) return;
-          const wsId = pendingOutgoingRequest.workspaceId;
-          setPendingOutgoingRequest(null);
-          await cancelOwnJoinRequest({ workspaceId: wsId, userId: user.uid }).catch(() => {});
-          onNotify('Cancelled collaboration request.');
-        }}
-        onApproveJoinRequest={async (req, role) => {
-          if (!activeCollabId || !collabWorkspace) return;
-          await approveWorkspaceJoinRequest({
-            workspaceId: activeCollabId,
-            requesterUid: req.userId,
-            requesterDisplayName: req.displayName,
-            role,
-            inviteCode: collabWorkspace.inviteCode,
-          });
-          onNotify(`Accepted ${req.displayName} (${role === 'editor' ? 'Write' : 'Read'}).`);
-        }}
-        onDeclineJoinRequest={async (req) => {
-          if (!activeCollabId) return;
-          await declineWorkspaceJoinRequest({
-            workspaceId: activeCollabId,
-            requesterUid: req.userId,
-          });
-          onNotify(`Declined request from ${req.displayName}.`);
-        }}
-        onJoinRoom={handleJoinCollabRoom}
-        onUpdateAccess={async (nextAccess) => {
-          if (!activeCollabId || !user) return;
-          await syncWorkspaceMetadataToCloud({
-            workspaceId: activeCollabId,
-            user,
-            isOwner: true,
-            defaultAccess: nextAccess,
-          });
-          onNotify('Updated collaboration mode.');
-        }}
-        onRegenerateCode={async () => {
-          if (!activeCollabId || !user || !collabWorkspace) return;
-          const nextCode = await regenerateWorkspaceCollabCode({
-            workspaceId: activeCollabId,
-            user,
-            oldCode: collabWorkspace.inviteCode,
-            workspaceTitle: collabWorkspace.title,
-          });
-          onUpdateCollabRoute?.(activeCollabId, nextCode);
-          setCollabWorkspace((prev) => (prev ? { ...prev, inviteCode: nextCode } : prev));
-          const displayNextCode = formatCollabCodeDisplay(nextCode);
-          try {
-            await navigator.clipboard.writeText(displayNextCode);
-            onNotify(`New collaboration code ${displayNextCode} generated & copied.`);
-          } catch {
-            onNotify(`Generated new collaboration code: ${displayNextCode}`);
-          }
-        }}
-        onChangeMemberRole={async (memberUid, role) => {
-          if (!activeCollabId) return;
-          await updateMemberRoleInCloud({ workspaceId: activeCollabId, memberUid, role });
-          onNotify(`Updated collaborator role to ${role === 'editor' ? 'Write' : 'Read'}.`);
-        }}
-        onRemoveMember={async (memberUid) => {
-          if (!activeCollabId) return;
-          await removeMemberFromCloud({ workspaceId: activeCollabId, memberUid });
-          onNotify('Removed collaborator from workspace.');
-        }}
-        onLeaveRoom={async () => {
-          if (!activeCollabId || !user) return;
-          const leavingId = activeCollabId;
-          setActiveCollabId(null);
-          setCollabWorkspace(null);
-          setCollabMembers([]);
-          setCollabPresence([]);
-          setCollabJoinRequests([]);
-          setLiveDiffsByPath({});
-          lastCloudContentRef.current = {};
-          hasInitializedCloudBaselineRef.current = false;
-          onUpdateCollabRoute?.(null);
-          await leaveSharedWorkspace({ workspaceId: leavingId, user });
-          clearActiveWorkspaceState();
-          onNotify('Left shared workspace.');
-        }}
-        onDetachToLocal={handleDetachFromCollab}
-        onDeleteCloudRoom={async () => {
-          if (!activeCollabId || !user) return;
-          const deletingId = activeCollabId;
-          const oldCode = collabWorkspace?.inviteCode;
-          setActiveCollabId(null);
-          setCollabWorkspace(null);
-          setCollabMembers([]);
-          setCollabPresence([]);
-          setCollabJoinRequests([]);
-          setLiveDiffsByPath({});
-          lastCloudContentRef.current = {};
-          hasInitializedCloudBaselineRef.current = false;
-          onUpdateCollabRoute?.(null);
-          await deleteSharedWorkspaceFromCloud({
-            workspaceId: deletingId,
-            user,
-            inviteCode: oldCode,
-          });
-          clearActiveWorkspaceState();
-          onNotify('Ended cloud collaboration room.');
-        }}
-        onJumpToFileDiff={(filePath, firstLine) => {
-          handleOpenFile(filePath);
-          setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
-          setFocusLineRequest({
-            path: filePath,
-            line: Math.max(1, firstLine),
-            nonce: Date.now(),
-          });
-        }}
-        onClearAllDiffs={() => {
-          setLiveDiffsByPath({});
-          onNotify('Marked all collaborator changes as reviewed.');
-        }}
-        onNotify={onNotify}
-      />
-
-      {/* Multi-Host Deploy Modal */}
-      <DeployModal
-        isOpen={deployOpen}
-        initialProvider={deployProvider}
-        project={workspaceProject}
-        htmlCode={derivedCode.htmlCode}
-        cssCode={derivedCode.cssCode}
-        jsCode={derivedCode.jsCode}
-        files={files}
-        customDomain={customDomain}
-        deployStatus={deployStatus}
-        onRefreshStatus={onRefreshDeployStatus}
-        onDeployed={(res) => {
-          setDeployments((prev) => ({ ...prev, [res.provider]: res }));
-          onNotify(`Deployed live to ${res.liveUrl}`);
-        }}
-        onClose={() => setDeployOpen(false)}
-      />
-
-      {/* To-Do List Popup Modal */}
-      <TodoListPanel
-        isOpen={todoPanelOpen}
-        onClose={() => setTodoPanelOpen(false)}
-        todos={workspaceTodos}
-        isSharedRoom={Boolean(activeCollabId)}
-        sharedRoomTitle={collabWorkspace?.title || siteTitle}
-        isReadOnly={isCollabReadOnly}
-        isSignedIn={Boolean(user)}
-        onSignIn={onSignIn}
-        currentProjectKey={workspaceTodoProjectKey}
-        currentProjectLabel={workspaceTodoProjectLabel}
-        onAddTodo={handleWorkspaceAddTodo}
-        onToggleTodo={handleWorkspaceToggleTodo}
-        onUpdateTodo={handleWorkspaceUpdateTodo}
-        onDeleteTodo={handleWorkspaceDeleteTodo}
-        onClearCompleted={handleWorkspaceClearCompletedTodos}
-      />
-
-      {/* Quick Multi-Line Code Swap Modal */}
-      <CodeSwapModal
-        isOpen={codeSwapOpen}
-        onClose={() => setCodeSwapOpen(false)}
-        files={files}
-        activeFilePath={activeFilePath}
-        initialFindCode={codeSwapPrefillFind}
-        isReadOnly={isCollabReadOnly}
-        onApplyFileUpdates={(updates) => {
-          for (const u of updates) {
-            handleUpdateFileContentByPath(u.path, u.nextContent, 'push');
-          }
-          const primary = updates[0];
-          if (primary) {
-            handleOpenFile(primary.path);
-            if (viewMode === 'preview') {
-              setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
-            }
-            if (primary.focusLine) {
-              setFocusLineRequest({
-                path: primary.path,
-                line: primary.focusLine,
-                nonce: Date.now(),
+      {collabModalOpen && (
+        <Suspense fallback={null}>
+          <CollaborateModal
+            open={collabModalOpen}
+            initialTab={collabModalTab}
+            onClose={() => setCollabModalOpen(false)}
+            user={user}
+            onSignIn={onSignIn}
+            siteTitle={siteTitle}
+            fileCount={files.length}
+            collabWorkspace={collabWorkspace}
+            collabRole={myCollabRole}
+            members={collabMembers}
+            presence={collabPresence}
+            collabRefs={collabRefs}
+            joinRequests={collabJoinRequests}
+            pendingOutgoingRequest={pendingOutgoingRequest}
+            liveDiffsByPath={liveDiffsByPath}
+            chatMessages={collabMessages}
+            unreadChatCount={unreadChatCount}
+            activeFilePath={activeFilePath}
+            onSendChatMessage={async (body, filePath) => {
+              if (!activeCollabId || !user) return;
+              await sendWorkspaceChatMessage({
+                workspaceId: activeCollabId,
+                user,
+                body,
+                filePath,
               });
-            }
-          }
-        }}
-        onJumpToMatch={(filePath, line, start, end) => {
-          handleOpenFile(filePath);
-          if (viewMode === 'preview') {
-            setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
-          }
-          window.setTimeout(() => {
-            setFocusSearchRequest({
-              path: filePath,
-              line,
-              start,
-              end,
-              focusTextarea: false,
-              nonce: Date.now(),
-            });
-          }, 30);
-        }}
-        onNotify={onNotify}
-      />
-
-      {/* Bulk Create Folders & Files Modal */}
-      <BulkStructureModal
-        isOpen={bulkStructureOpen}
-        onClose={() => setBulkStructureOpen(false)}
-        existingFiles={files}
-        existingFolders={customFolders}
-        initialBaseFolder={bulkStructureBaseDir}
-        isReadOnly={isCollabReadOnly}
-        onCreateStructure={handleBulkCreateStructure}
-        onNotify={onNotify}
-      />
-
-      {/* Full-Screen Interactive Branch Tree Map Modal */}
-      <WorkspaceTreeMapModal
-        isOpen={treeMapOpen}
-        onClose={() => setTreeMapOpen(false)}
-        projectTitle={siteTitle}
-        files={files}
-        customFolders={customFolders}
-        activeFilePath={activeFilePath}
-        unsavedPaths={unsavedPaths}
-        isReadOnly={isCollabReadOnly}
-        isBlackSurface={isBlackSurface}
-        onOpenFile={(path) => {
-          handleOpenFile(path);
-        }}
-        onCreateFile={handleTreeMapCreateFile}
-        onCreateFolder={handleTreeMapCreateFolder}
-        onMoveNode={handleTreeMapMoveNode}
-        onSwapNodes={handleTreeMapSwapNodes}
-      />
-
-      {/* Keyboard Shortcuts List Modal */}
-      <ShortcutsModal
-        isOpen={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
-
-      {/* Full-Site Bug, Error & Security Audit with Gemini AI Summary */}
-      <SiteAuditModal
-        isOpen={auditModalOpen}
-        onClose={() => setAuditModalOpen(false)}
-        projectTitle={siteTitle}
-        files={files}
-        isBlackSurface={isBlackSurface}
-        onJumpToFile={(filePath, line) => {
-          handleOpenFile(filePath);
-          if (viewMode === 'preview') {
-            setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
-          }
-          if (line && line > 0) {
-            window.setTimeout(() => {
+            }}
+            onEditChatMessage={async (messageId, body) => {
+              if (!activeCollabId) return;
+              await editWorkspaceChatMessage({
+                workspaceId: activeCollabId,
+                messageId,
+                body,
+              });
+            }}
+            onDeleteChatMessage={async (messageId) => {
+              if (!activeCollabId) return;
+              await deleteWorkspaceChatMessage({
+                workspaceId: activeCollabId,
+                messageId,
+              });
+            }}
+            onOpenDockedChat={() => setCollabChatOpen(true)}
+            onJumpToFile={(filePath) => {
+              handleOpenFile(filePath);
+              setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
+            }}
+            onStartLiveCollab={handleStartLiveCollab}
+            onSubmitCodeRequest={async (codeInput) => {
+              if (!user) throw new Error('Sign in with Google first.');
+              const res = await submitCodeJoinRequest({ user, rawCodeInput: codeInput });
+              if (res.kind === 'already_member') {
+                await handleJoinCollabRoom(res.workspaceId, res.code);
+                setPendingOutgoingRequest(null);
+                setCollabModalOpen(false);
+              } else {
+                setPendingOutgoingRequest({
+                  workspaceId: res.workspaceId,
+                  workspaceTitle: res.workspaceTitle,
+                  ownerName: res.ownerName,
+                  code: res.code,
+                  status: 'pending',
+                  assignedRole: 'none',
+                });
+                onNotify(`Invite request sent to ${res.ownerName}. Waiting for approval.`);
+              }
+            }}
+            onCancelOutgoingRequest={async () => {
+              if (!pendingOutgoingRequest || !user) return;
+              const wsId = pendingOutgoingRequest.workspaceId;
+              setPendingOutgoingRequest(null);
+              await cancelOwnJoinRequest({ workspaceId: wsId, userId: user.uid }).catch(() => {});
+              onNotify('Cancelled collaboration request.');
+            }}
+            onApproveJoinRequest={async (req, role) => {
+              if (!activeCollabId || !collabWorkspace) return;
+              await approveWorkspaceJoinRequest({
+                workspaceId: activeCollabId,
+                requesterUid: req.userId,
+                requesterDisplayName: req.displayName,
+                role,
+                inviteCode: collabWorkspace.inviteCode,
+              });
+              onNotify(`Accepted ${req.displayName} (${role === 'editor' ? 'Write' : 'Read'}).`);
+            }}
+            onDeclineJoinRequest={async (req) => {
+              if (!activeCollabId) return;
+              await declineWorkspaceJoinRequest({
+                workspaceId: activeCollabId,
+                requesterUid: req.userId,
+              });
+              onNotify(`Declined request from ${req.displayName}.`);
+            }}
+            onJoinRoom={handleJoinCollabRoom}
+            onUpdateAccess={async (nextAccess) => {
+              if (!activeCollabId || !user) return;
+              await syncWorkspaceMetadataToCloud({
+                workspaceId: activeCollabId,
+                user,
+                isOwner: true,
+                defaultAccess: nextAccess,
+              });
+              onNotify('Updated collaboration mode.');
+            }}
+            onRegenerateCode={async () => {
+              if (!activeCollabId || !user || !collabWorkspace) return;
+              const nextCode = await regenerateWorkspaceCollabCode({
+                workspaceId: activeCollabId,
+                user,
+                oldCode: collabWorkspace.inviteCode,
+                workspaceTitle: collabWorkspace.title,
+              });
+              onUpdateCollabRoute?.(activeCollabId, nextCode);
+              setCollabWorkspace((prev) => (prev ? { ...prev, inviteCode: nextCode } : prev));
+              const displayNextCode = formatCollabCodeDisplay(nextCode);
+              try {
+                await navigator.clipboard.writeText(displayNextCode);
+                onNotify(`New collaboration code ${displayNextCode} generated & copied.`);
+              } catch {
+                onNotify(`Generated new collaboration code: ${displayNextCode}`);
+              }
+            }}
+            onChangeMemberRole={async (memberUid, role) => {
+              if (!activeCollabId) return;
+              await updateMemberRoleInCloud({ workspaceId: activeCollabId, memberUid, role });
+              onNotify(`Updated collaborator role to ${role === 'editor' ? 'Write' : 'Read'}.`);
+            }}
+            onRemoveMember={async (memberUid) => {
+              if (!activeCollabId) return;
+              await removeMemberFromCloud({ workspaceId: activeCollabId, memberUid });
+              onNotify('Removed collaborator from workspace.');
+            }}
+            onLeaveRoom={async () => {
+              if (!activeCollabId || !user) return;
+              const leavingId = activeCollabId;
+              setActiveCollabId(null);
+              setCollabWorkspace(null);
+              setCollabMembers([]);
+              setCollabPresence([]);
+              setCollabJoinRequests([]);
+              setCollabMessages([]);
+              setCollabChatOpen(false);
+              setLiveDiffsByPath({});
+              lastCloudContentRef.current = {};
+              hasInitializedCloudBaselineRef.current = false;
+              onUpdateCollabRoute?.(null);
+              await leaveSharedWorkspace({ workspaceId: leavingId, user });
+              clearActiveWorkspaceState();
+              onNotify('Left shared workspace.');
+            }}
+            onDetachToLocal={handleDetachFromCollab}
+            onDeleteCloudRoom={async () => {
+              if (!activeCollabId || !user) return;
+              const deletingId = activeCollabId;
+              const oldCode = collabWorkspace?.inviteCode;
+              setActiveCollabId(null);
+              setCollabWorkspace(null);
+              setCollabMembers([]);
+              setCollabPresence([]);
+              setCollabJoinRequests([]);
+              setCollabMessages([]);
+              setCollabChatOpen(false);
+              setLiveDiffsByPath({});
+              lastCloudContentRef.current = {};
+              hasInitializedCloudBaselineRef.current = false;
+              onUpdateCollabRoute?.(null);
+              await deleteSharedWorkspaceFromCloud({
+                workspaceId: deletingId,
+                user,
+                inviteCode: oldCode,
+              });
+              clearActiveWorkspaceState();
+              onNotify('Ended cloud collaboration room.');
+            }}
+            onJumpToFileDiff={(filePath, firstLine) => {
+              handleOpenFile(filePath);
+              setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
               setFocusLineRequest({
                 path: filePath,
-                line,
+                line: Math.max(1, firstLine),
                 nonce: Date.now(),
               });
-            }, 30);
-          }
-        }}
-        onNotify={onNotify}
-      />
+            }}
+            onClearAllDiffs={() => {
+              setLiveDiffsByPath({});
+              onNotify('Marked all collaborator changes as reviewed.');
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {/* Multi-Host Deploy Modal */}
+      {deployOpen && (
+        <Suspense fallback={null}>
+          <DeployModal
+            isOpen={deployOpen}
+            initialProvider={deployProvider}
+            project={workspaceProject}
+            htmlCode={derivedCode.htmlCode}
+            cssCode={derivedCode.cssCode}
+            jsCode={derivedCode.jsCode}
+            files={files}
+            customDomain={customDomain}
+            deployStatus={deployStatus}
+            onRefreshStatus={onRefreshDeployStatus}
+            onDeployed={(res) => {
+              setDeployments((prev) => ({ ...prev, [res.provider]: res }));
+              onNotify(`Deployed live to ${res.liveUrl}`);
+            }}
+            onClose={() => setDeployOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* To-Do List Popup Modal */}
+      {todoPanelOpen && (
+        <Suspense fallback={null}>
+          <TodoListPanel
+            isOpen={todoPanelOpen}
+            onClose={() => setTodoPanelOpen(false)}
+            todos={workspaceTodos}
+            isSharedRoom={Boolean(activeCollabId)}
+            sharedRoomTitle={collabWorkspace?.title || siteTitle}
+            isReadOnly={isCollabReadOnly}
+            isSignedIn={Boolean(user)}
+            onSignIn={onSignIn}
+            currentProjectKey={workspaceTodoProjectKey}
+            currentProjectLabel={workspaceTodoProjectLabel}
+            onAddTodo={handleWorkspaceAddTodo}
+            onToggleTodo={handleWorkspaceToggleTodo}
+            onUpdateTodo={handleWorkspaceUpdateTodo}
+            onDeleteTodo={handleWorkspaceDeleteTodo}
+            onClearCompleted={handleWorkspaceClearCompletedTodos}
+          />
+        </Suspense>
+      )}
+
+      {/* Quick Multi-Line Code Swap Modal */}
+      {codeSwapOpen && (
+        <Suspense fallback={null}>
+          <CodeSwapModal
+            isOpen={codeSwapOpen}
+            onClose={() => setCodeSwapOpen(false)}
+            files={files}
+            activeFilePath={activeFilePath}
+            initialFindCode={codeSwapPrefillFind}
+            isReadOnly={isCollabReadOnly}
+            onApplyFileUpdates={(updates) => {
+              for (const u of updates) {
+                handleUpdateFileContentByPath(u.path, u.nextContent, 'push');
+              }
+              const primary = updates[0];
+              if (primary) {
+                handleOpenFile(primary.path);
+                if (viewMode === 'preview') {
+                  setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+                }
+                if (primary.focusLine) {
+                  setFocusLineRequest({
+                    path: primary.path,
+                    line: primary.focusLine,
+                    nonce: Date.now(),
+                  });
+                }
+              }
+            }}
+            onJumpToMatch={(filePath, line, start, end) => {
+              handleOpenFile(filePath);
+              if (viewMode === 'preview') {
+                setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+              }
+              window.setTimeout(() => {
+                setFocusSearchRequest({
+                  path: filePath,
+                  line,
+                  start,
+                  end,
+                  focusTextarea: false,
+                  nonce: Date.now(),
+                });
+              }, 30);
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {/* Bulk Create Folders & Files Modal */}
+      {bulkStructureOpen && (
+        <Suspense fallback={null}>
+          <BulkStructureModal
+            isOpen={bulkStructureOpen}
+            onClose={() => setBulkStructureOpen(false)}
+            existingFiles={files}
+            existingFolders={customFolders}
+            initialBaseFolder={bulkStructureBaseDir}
+            isReadOnly={isCollabReadOnly}
+            onCreateStructure={handleBulkCreateStructure}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {/* Full-Screen Interactive Branch Tree Map Modal */}
+      {treeMapOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceTreeMapModal
+            isOpen={treeMapOpen}
+            onClose={() => setTreeMapOpen(false)}
+            projectTitle={siteTitle}
+            files={files}
+            customFolders={customFolders}
+            activeFilePath={activeFilePath}
+            unsavedPaths={unsavedPaths}
+            isReadOnly={isCollabReadOnly}
+            isBlackSurface={isBlackSurface}
+            onOpenFile={(path) => {
+              handleOpenFile(path);
+            }}
+            onCreateFile={handleTreeMapCreateFile}
+            onCreateFolder={handleTreeMapCreateFolder}
+            onMoveNode={handleTreeMapMoveNode}
+            onSwapNodes={handleTreeMapSwapNodes}
+          />
+        </Suspense>
+      )}
+
+      {/* Keyboard Shortcuts List Modal */}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsModal
+            isOpen={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Full-Site Bug, Error & Security Audit with Gemini AI Summary */}
+      {auditModalOpen && (
+        <Suspense fallback={null}>
+          <SiteAuditModal
+            isOpen={auditModalOpen}
+            onClose={() => setAuditModalOpen(false)}
+            projectTitle={siteTitle}
+            files={files}
+            isBlackSurface={isBlackSurface}
+            onJumpToFile={(filePath, line) => {
+              handleOpenFile(filePath);
+              if (viewMode === 'preview') {
+                setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+              }
+              if (line && line > 0) {
+                window.setTimeout(() => {
+                  setFocusLineRequest({
+                    path: filePath,
+                    line,
+                    nonce: Date.now(),
+                  });
+                }, 30);
+              }
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      )}
+
+      {/* Dedicated Workspace Command Terminal */}
+      {commandTerminalOpen && (
+        <Suspense fallback={null}>
+          <StudioCommandTerminal
+            isOpen={commandTerminalOpen}
+            onClose={() => setCommandTerminalOpen(false)}
+            siteTitle={siteTitle}
+            files={files}
+            customFolders={customFolders}
+            isBlackSurface={isBlackSurface}
+            actions={
+              {
+                openCollab: (tab) => {
+                  setCollabModalTab(tab);
+                  setCollabModalOpen(true);
+                  const label =
+                    tab === 'join'
+                      ? 'Join Collaboration Room'
+                      : tab === 'changes'
+                        ? 'Live Collaboration Changes'
+                        : tab === 'chat'
+                          ? 'Team Chat'
+                          : 'Collaboration Room';
+                  return { ok: true, message: `Opened ${label}`, closeTerminal: true };
+                },
+                toggleChat: () => {
+                  if (activeCollabId) {
+                    setCollabChatOpen((v) => !v);
+                    return {
+                      ok: true,
+                      message: collabChatOpen ? 'Closed Team Chat' : 'Opened Team Chat',
+                      closeTerminal: true,
+                    };
+                  }
+                  setCollabModalTab('share');
+                  setCollabModalOpen(true);
+                  return {
+                    ok: true,
+                    message: 'Opened Collaboration Room — start or join a room to use Team Chat',
+                    closeTerminal: true,
+                  };
+                },
+                createFile: (rawPath) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  if (!rawPath || !rawPath.trim()) {
+                    setSidebarOpen(true);
+                    setCreatingFolder(false);
+                    setCreatingFile(true);
+                    setNewFilename('');
+                    window.setTimeout(() => {
+                      newFileInputRef.current?.focus();
+                    }, 30);
+                    return {
+                      ok: true,
+                      message: 'Opened New File input in explorer sidebar',
+                      closeTerminal: true,
+                    };
+                  }
+                  const created = handleTreeMapCreateFile(rawPath);
+                  if (!created) {
+                    return { ok: false, message: `Could not create file "${rawPath}"` };
+                  }
+                  if (viewMode === 'preview') {
+                    setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+                  }
+                  return {
+                    ok: true,
+                    message: `Created and opened ${created}`,
+                  };
+                },
+                touchFiles: (rawPaths) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const seen = new Set<string>();
+                  const created: string[] = [];
+                  const existingPaths: string[] = [];
+                  const newFileObjects: WorkspaceFile[] = [];
+
+                  for (const raw of rawPaths) {
+                    const cleanPath = normalizeWorkspacePath(raw.trim());
+                    if (!cleanPath) continue;
+                    const lower = cleanPath.toLowerCase();
+                    if (seen.has(lower)) continue;
+                    seen.add(lower);
+
+                    const existing = files.find((f) => f.path.toLowerCase() === lower);
+                    if (existing) {
+                      existingPaths.push(existing.path);
+                      continue;
+                    }
+                    created.push(cleanPath);
+                    newFileObjects.push({ path: cleanPath, content: '', isBinary: false });
+                  }
+
+                  if (created.length === 0 && existingPaths.length === 0) {
+                    return { ok: false, message: 'Provide valid file path(s), e.g. touch index.html app.js' };
+                  }
+
+                  if (newFileObjects.length > 0) {
+                    const dirUpdates: Record<string, boolean> = {};
+                    for (const fileObj of newFileObjects) {
+                      lastLocalTypedAtRef.current[fileObj.path] = Date.now();
+                      const parts = fileObj.path.split('/').slice(0, -1);
+                      let accum = '';
+                      for (const part of parts) {
+                        accum = accum ? `${accum}/${part}` : part;
+                        dirUpdates[accum] = false;
+                      }
+                    }
+                    if (Object.keys(dirUpdates).length > 0) {
+                      setCollapsedDirs((prev) => ({ ...prev, ...dirUpdates }));
+                    }
+
+                    setFiles((prev) => [...prev, ...newFileObjects]);
+                    setOpenTabs((prev) => {
+                      const next = [...prev];
+                      for (const p of created) {
+                        if (!next.includes(p)) next.push(p);
+                      }
+                      return next;
+                    });
+                    setActiveFilePath(created[created.length - 1]);
+                    setUnsavedPaths((prev) => Array.from(new Set([...prev, ...created])));
+                    setSessionTouchedPaths((prev) => Array.from(new Set([...prev, ...created])));
+                    if (!sourceOrigin) setSourceOrigin('Custom');
+                    if (viewMode === 'preview') {
+                      setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+                    }
+
+                    if (activeCollabId && user) {
+                      for (const fileObj of newFileObjects) {
+                        syncWorkspaceFileToCloud({
+                          workspaceId: activeCollabId,
+                          user,
+                          file: fileObj,
+                          existsInCloud: cloudFilePathsRef.current.has(fileObj.path),
+                        })
+                          .then((ok) => {
+                            if (ok) cloudFilePathsRef.current.add(fileObj.path);
+                          })
+                          .catch(() => {});
+                      }
+                    }
+
+                    onNotify(
+                      created.length === 1 ? `Created ${created[0]}` : `Created ${created.length} files`,
+                    );
+                  }
+
+                  const detailLines = [
+                    ...created.map((p) => ({ text: `+ ${p}`, filePath: p })),
+                    ...existingPaths.map((p) => ({ text: `= ${p} (already exists)`, filePath: p })),
+                  ];
+
+                  return {
+                    ok: true,
+                    message:
+                      created.length > 0
+                        ? created.length === 1
+                          ? `Created ${created[0]}`
+                          : `Created ${created.length} files`
+                        : `Already exists (${existingPaths.length} ${existingPaths.length === 1 ? 'file' : 'files'})`,
+                    detailLines,
+                  };
+                },
+                writeFile: (rawPath, content, mode = 'overwrite') => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const cleanPath = normalizeWorkspacePath(rawPath.trim());
+                  if (!cleanPath) {
+                    return { ok: false, message: 'Specify a valid file path.' };
+                  }
+                  const existing = files.find((f) => f.path.toLowerCase() === cleanPath.toLowerCase());
+                  if (existing?.isBinary) {
+                    return { ok: false, message: `Cannot write text to binary file ${existing.path}` };
+                  }
+                  const targetPath = existing ? existing.path : cleanPath;
+                  const nextContent =
+                    mode === 'append' && existing
+                      ? existing.content
+                        ? `${existing.content.replace(/\n$/, '')}\n${content}`
+                        : content
+                      : content;
+
+                  const parts = targetPath.split('/').slice(0, -1);
+                  if (parts.length > 0) {
+                    setCollapsedDirs((prev) => {
+                      const next = { ...prev };
+                      let accum = '';
+                      for (const part of parts) {
+                        accum = accum ? `${accum}/${part}` : part;
+                        next[accum] = false;
+                      }
+                      return next;
+                    });
+                  }
+
+                  upsertWorkspaceTextFile(targetPath, nextContent, { openFileTab: true });
+                  if (viewMode === 'preview') {
+                    setViewMode(window.innerWidth >= 768 ? 'split' : 'code');
+                  }
+                  onNotify(`${existing ? 'Updated' : 'Created'} ${targetPath}`);
+                  return {
+                    ok: true,
+                    message: `${existing ? (mode === 'append' ? 'Appended to' : 'Updated') : 'Created'} ${targetPath} (${nextContent.length} chars)`,
+                    detailLines: [{ text: targetPath, filePath: targetPath }],
+                  };
+                },
+                copyFile: (srcQuery, rawDest) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const q = srcQuery.trim().toLowerCase();
+                  const src =
+                    files.find((f) => f.path.toLowerCase() === q) ||
+                    files.find((f) => f.path.toLowerCase().split('/').pop() === q);
+                  if (!src) {
+                    return { ok: false, message: `cp: cannot stat '${srcQuery}': No such file` };
+                  }
+                  const cleanDest = normalizeWorkspacePath(rawDest.trim());
+                  if (!cleanDest) {
+                    return { ok: false, message: 'Specify a valid destination path.' };
+                  }
+                  if (src.path.toLowerCase() === cleanDest.toLowerCase()) {
+                    return { ok: false, message: `cp: '${src.path}' and '${cleanDest}' are the same file` };
+                  }
+
+                  const copiedFile: WorkspaceFile = {
+                    path: cleanDest,
+                    content: src.content,
+                    isBinary: src.isBinary,
+                  };
+                  lastLocalTypedAtRef.current[cleanDest] = Date.now();
+                  const parts = cleanDest.split('/').slice(0, -1);
+                  if (parts.length > 0) {
+                    setCollapsedDirs((prev) => {
+                      const next = { ...prev };
+                      let accum = '';
+                      for (const part of parts) {
+                        accum = accum ? `${accum}/${part}` : part;
+                        next[accum] = false;
+                      }
+                      return next;
+                    });
+                  }
+
+                  setFiles((prev) => {
+                    const idx = prev.findIndex((f) => f.path.toLowerCase() === cleanDest.toLowerCase());
+                    if (idx >= 0) {
+                      const next = [...prev];
+                      next[idx] = copiedFile;
+                      return next;
+                    }
+                    return [...prev, copiedFile];
+                  });
+
+                  if (!src.isBinary) {
+                    setOpenTabs((prev) => (prev.includes(cleanDest) ? prev : [...prev, cleanDest]));
+                    setActiveFilePath(cleanDest);
+                  }
+                  setUnsavedPaths((prev) => Array.from(new Set([...prev, cleanDest])));
+                  setSessionTouchedPaths((prev) => Array.from(new Set([...prev, cleanDest])));
+                  if (!sourceOrigin) setSourceOrigin('Custom');
+                  if (activeCollabId && user) {
+                    syncWorkspaceFileToCloud({
+                      workspaceId: activeCollabId,
+                      user,
+                      file: copiedFile,
+                      existsInCloud: cloudFilePathsRef.current.has(cleanDest),
+                    })
+                      .then((ok) => {
+                        if (ok) cloudFilePathsRef.current.add(cleanDest);
+                      })
+                      .catch(() => {});
+                  }
+                  onNotify(`Copied ${src.path} to ${cleanDest}`);
+                  return {
+                    ok: true,
+                    message: `Copied ${src.path} -> ${cleanDest}`,
+                    detailLines: [{ text: `+ ${cleanDest}`, filePath: cleanDest }],
+                  };
+                },
+                createFolder: (rawPath) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  if (!rawPath || !rawPath.trim()) {
+                    setSidebarOpen(true);
+                    setCreatingFile(false);
+                    setCreatingFolder(true);
+                    setNewFolderName('');
+                    return {
+                      ok: true,
+                      message: 'Opened New Folder input in explorer sidebar',
+                      closeTerminal: true,
+                    };
+                  }
+                  const created = handleTreeMapCreateFolder(rawPath);
+                  if (!created) {
+                    return { ok: false, message: `Could not create folder "${rawPath}"` };
+                  }
+                  return { ok: true, message: `Created folder ${created}/` };
+                },
+                openFile: (query) => {
+                  const q = query.trim().toLowerCase();
+                  if (!q) return { ok: false, message: 'Specify a file path to open.' };
+                  const exact = files.find((f) => f.path.toLowerCase() === q);
+                  const suffix =
+                    exact ||
+                    files.find(
+                      (f) =>
+                        f.path.toLowerCase().endsWith(`/${q}`) ||
+                        f.path.toLowerCase().split('/').pop() === q,
+                    );
+                  const partial = suffix ? [suffix] : files.filter((f) => f.path.toLowerCase().includes(q));
+                  if (partial.length === 0) {
+                    return { ok: false, message: `No file found matching "${query}"` };
+                  }
+                  if (partial.length === 1) {
+                    handleOpenFile(partial[0].path);
+                    return {
+                      ok: true,
+                      message: `Opened ${partial[0].path}`,
+                      closeTerminal: true,
+                    };
+                  }
+                  return {
+                    ok: true,
+                    message: `Multiple files matched "${query}" — click one to open:`,
+                    detailLines: partial.slice(0, 12).map((f) => ({ text: f.path, filePath: f.path })),
+                  };
+                },
+                deleteFile: (query) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const q = query.trim().toLowerCase();
+                  const exact = files.find((f) => f.path.toLowerCase() === q);
+                  const byName = exact
+                    ? [exact]
+                    : files.filter((f) => f.path.toLowerCase().split('/').pop() === q);
+                  const matches = byName.length > 0 ? byName : files.filter((f) => f.path.toLowerCase().includes(q));
+                  if (matches.length === 0) {
+                    return { ok: false, message: `No file found matching "${query}"` };
+                  }
+                  if (matches.length > 1) {
+                    return {
+                      ok: false,
+                      message: `Multiple files match "${query}" — pass the full path:`,
+                      detailLines: matches.slice(0, 8).map((f) => ({ text: `  ${f.path}` })),
+                    };
+                  }
+                  executeDeleteFile(matches[0].path);
+                  return { ok: true, message: `Deleted ${matches[0].path}` };
+                },
+                renameFile: (oldQuery, nextPath) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const q = oldQuery.trim().toLowerCase();
+                  const match =
+                    files.find((f) => f.path.toLowerCase() === q) ||
+                    files.find((f) => f.path.toLowerCase().split('/').pop() === q);
+                  if (!match) {
+                    return { ok: false, message: `File "${oldQuery}" not found.` };
+                  }
+                  const cleanNext = normalizeWorkspacePath(nextPath.trim());
+                  if (!cleanNext) {
+                    return { ok: false, message: 'Target path cannot be empty.' };
+                  }
+                  const ok = moveSingleFilePath(match.path, cleanNext);
+                  return ok
+                    ? { ok: true, message: `Renamed ${match.path} -> ${cleanNext}` }
+                    : { ok: false, message: `Could not rename ${match.path} to ${cleanNext}` };
+                },
+                listFiles: () => {
+                  if (files.length === 0 && customFolders.length === 0) {
+                    return {
+                      ok: true,
+                      message: 'Workspace is empty — use "file add index.html" to create your first file.',
+                    };
+                  }
+                  const sortedFiles = [...files].sort((a, b) => a.path.localeCompare(b.path));
+                  const detailLines: Array<{ text: string; filePath?: string }> = [
+                    ...customFolders.map((d) => ({ text: `${d}/` })),
+                    ...sortedFiles.map((f) => ({
+                      text: `${f.path} (${f.isBinary ? 'binary' : `${f.content.length} chars`})`,
+                      filePath: f.path,
+                    })),
+                  ];
+                  return {
+                    ok: true,
+                    message: `${files.length} ${files.length === 1 ? 'file' : 'files'}${
+                      customFolders.length > 0 ? `, ${customFolders.length} folders` : ''
+                    } — click any file below to open`,
+                    detailLines,
+                  };
+                },
+                openTreeMap: () => {
+                  if (!hasTreeEntries) {
+                    return { ok: false, message: 'Add or upload files before opening Tree Map.' };
+                  }
+                  setTreeMapOpen(true);
+                  return { ok: true, message: 'Opened Visual Tree Map', closeTerminal: true };
+                },
+                openBulkStructure: () => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  setBulkStructureBaseDir('');
+                  setBulkStructureOpen(true);
+                  return { ok: true, message: 'Opened Paste Structure modal', closeTerminal: true };
+                },
+                triggerUploadFiles: () => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  setAddFilesTargetDir('');
+                  addFilesInputRef.current?.click();
+                  return { ok: true, message: 'Opened file upload picker', closeTerminal: true };
+                },
+                triggerUploadFolder: () => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  folderInputRef.current?.click();
+                  return { ok: true, message: 'Opened folder upload picker', closeTerminal: true };
+                },
+                exportZip: async () => {
+                  if (!hasTreeEntries) {
+                    return { ok: false, message: 'Create or upload a file or folder before exporting.' };
+                  }
+                  await downloadCleanWorkspaceZip({
+                    zipFileName: `${workspaceProject.slug}-files`,
+                    files,
+                    folders: customFolders,
+                  });
+                  return {
+                    ok: true,
+                    message: `Downloaded ${workspaceProject.slug}-files.zip (${files.length} files)`,
+                  };
+                },
+                openNpm: (category, query) => {
+                  setNpmInitialCategory(category ?? 'all');
+                  setNpmInitialQuery(query ?? '');
+                  setNpmModalOpen(true);
+                  return {
+                    ok: true,
+                    message:
+                      category === 'camera'
+                        ? 'Opened Camera & Vision libraries'
+                        : query
+                          ? `Opened NPM Packages searching "${query}"`
+                          : 'Opened Libraries & NPM Packages',
+                    closeTerminal: true,
+                  };
+                },
+                installNpmPackage: async (spec) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const trimmedSpec = spec.trim();
+                  if (!trimmedSpec) {
+                    return { ok: false, message: 'Specify a package name, e.g. install react-webcam' };
+                  }
+                  let pkgName = trimmedSpec;
+                  let pinnedVersion: string | undefined;
+                  const lastAt = trimmedSpec.lastIndexOf('@');
+                  if (lastAt > 0) {
+                    pkgName = trimmedSpec.slice(0, lastAt);
+                    pinnedVersion = trimmedSpec.slice(lastAt + 1);
+                  }
+                  try {
+                    const info = await fetchNpmPackageSize(pkgName, pinnedVersion);
+                    const pkgState = parsePackageJsonDeps(files);
+                    const existingFile = files.find(
+                      (f) => !f.isBinary && f.path.toLowerCase() === 'package.json',
+                    );
+                    const versionRange = pinnedVersion ? pinnedVersion : `^${info.version}`;
+                    const nextContent = buildUpdatedPackageJsonContent({
+                      existingContent: existingFile?.content ?? null,
+                      projectTitle: siteTitle,
+                      packageName: info.name,
+                      versionRange,
+                      section: 'dependencies',
+                    });
+                    handleWritePackageJson(
+                      nextContent,
+                      `Added ${info.name}@${versionRange} to package.json`,
+                    );
+                    if (!pkgState.valid) {
+                      return { ok: false, message: 'Existing package.json has invalid JSON.' };
+                    }
+                    return {
+                      ok: true,
+                      message: `Added ${info.name} (${versionRange}) to package.json`,
+                    };
+                  } catch (err) {
+                    return {
+                      ok: false,
+                      message:
+                        err instanceof Error
+                          ? err.message
+                          : `Could not resolve npm package "${pkgName}"`,
+                    };
+                  }
+                },
+                removeNpmPackage: (name) => {
+                  if (isCollabReadOnly) {
+                    return { ok: false, message: 'View-only access: ask the owner for Editor permissions.' };
+                  }
+                  const existingFile = files.find(
+                    (f) => !f.isBinary && f.path.toLowerCase() === 'package.json',
+                  );
+                  if (!existingFile) {
+                    return { ok: false, message: 'No package.json found in workspace.' };
+                  }
+                  try {
+                    const nextContent = buildRemovedPackageJsonContent(existingFile.content, name.trim());
+                    handleWritePackageJson(nextContent, `Removed ${name.trim()} from package.json`);
+                    return { ok: true, message: `Removed ${name.trim()} from package.json` };
+                  } catch (err) {
+                    return {
+                      ok: false,
+                      message: err instanceof Error ? err.message : 'Unable to update package.json.',
+                    };
+                  }
+                },
+                openAudit: () => {
+                  setAuditModalOpen(true);
+                  return { ok: true, message: 'Opened Security & Code Audit', closeTerminal: true };
+                },
+                openCodeSwap: () => {
+                  if (!hasFiles) return { ok: false, message: 'Add workspace files before using Code Swap.' };
+                  setCodeSwapPrefillFind('');
+                  setCodeSwapOpen(true);
+                  return { ok: true, message: 'Opened Quick Code Swap', closeTerminal: true };
+                },
+                openFindReplace: (inFiles, query) => {
+                  if (!hasFiles) return { ok: false, message: 'Add workspace files before searching.' };
+                  if (query) setFindQuery(query);
+                  openFindReplace({ showReplace: false, scope: inFiles ? 'project' : 'file' });
+                  return {
+                    ok: true,
+                    message: inFiles ? 'Opened Find Across All Files' : 'Opened Find in File',
+                    closeTerminal: true,
+                  };
+                },
+                openTasks: () => {
+                  setTodoPanelOpen(true);
+                  return { ok: true, message: 'Opened Workspace Tasks', closeTerminal: true };
+                },
+                addTask: async (title) => {
+                  const clean = title.trim();
+                  if (!clean) return { ok: false, message: 'Provide a task title.' };
+                  await handleWorkspaceAddTodo(clean, 'medium');
+                  return { ok: true, message: `Added task: "${clean}"` };
+                },
+                saveProject: () => {
+                  const ok = handleSaveProject();
+                  return ok
+                    ? { ok: true, message: activeCollabId ? 'Workspace synced cleanly' : 'Project saved cleanly' }
+                    : { ok: false, message: 'Unable to save right now.' };
+                },
+                openCheckpoints: () => {
+                  setSnapshotsOpen(true);
+                  return { ok: true, message: 'Opened Workspace Checkpoints', closeTerminal: true };
+                },
+                createCheckpoint: (label) => {
+                  if (!hasFiles) return { ok: false, message: 'Add files before saving a checkpoint.' };
+                  const cleanLabel =
+                    label?.trim() || `Checkpoint ${snapshots.length + 1} (${files.length} files)`;
+                  const nextSnap: WorkspaceSnapshot = {
+                    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                    label: cleanLabel,
+                    siteTitle,
+                    createdAtMs: Date.now(),
+                    files: compactFilesForStorage(files, 1_200_000),
+                  };
+                  const nextList = [nextSnap, ...snapshots].slice(0, 8);
+                  setSnapshots(nextList);
+                  try {
+                    window.localStorage.setItem(WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(nextList));
+                  } catch {
+                    // ignore storage quota limit
+                  }
+                  onNotify(`Saved checkpoint "${cleanLabel}"`);
+                  return { ok: true, message: `Saved checkpoint "${cleanLabel}"` };
+                },
+                openShortcuts: () => {
+                  setShortcutsOpen(true);
+                  return { ok: true, message: 'Opened Keyboard Shortcuts', closeTerminal: true };
+                },
+                openLibrary: () => {
+                  if (!onToggleLibrary) {
+                    return { ok: false, message: 'Library drawer is unavailable in this view.' };
+                  }
+                  onToggleLibrary();
+                  return { ok: true, message: 'Opened My Library drawer', closeTerminal: true };
+                },
+                openNewProject: () => {
+                  setNewProjectModalOpen(true);
+                  return { ok: true, message: 'Opened New Project modal', closeTerminal: true };
+                },
+                openGitHubTab: (tab) => {
+                  if (!hasFiles && tab !== 'pull') {
+                    return {
+                      ok: false,
+                      message: 'Add files or pull from a repo before opening GitHub Push/Diff.',
+                    };
+                  }
+                  openGitHubSetup('existing', tab);
+                  return {
+                    ok: true,
+                    message: `Opened GitHub (${tab})`,
+                    closeTerminal: true,
+                  };
+                },
+                openGitHubImport: () => {
+                  guardUnsavedAction({ kind: 'open_import_github' });
+                  return { ok: true, message: 'Opened Import from GitHub', closeTerminal: true };
+                },
+                openDeploy: (provider) => {
+                  if (!hasFiles) {
+                    return { ok: false, message: 'Add or upload files before deploying.' };
+                  }
+                  openDeployFor(provider ?? deployProvider);
+                  return {
+                    ok: true,
+                    message: `Opened Deploy modal (${provider ?? deployProvider})`,
+                    closeTerminal: true,
+                  };
+                },
+                openPublishSite: () => {
+                  if (!hasFiles) {
+                    return { ok: false, message: 'Create or upload at least one file before publishing.' };
+                  }
+                  openPublishModal('site');
+                  return { ok: true, message: 'Opened Publish Site modal', closeTerminal: true };
+                },
+                setViewMode: (mode) => {
+                  setViewMode(mode);
+                  return {
+                    ok: true,
+                    message: `Switched workspace view to ${mode}`,
+                    closeTerminal: true,
+                  };
+                },
+                setViewport: (size) => {
+                  setViewport(size);
+                  if (viewMode === 'code') setViewMode('split');
+                  return {
+                    ok: true,
+                    message: `Preview viewport set to ${size}`,
+                    closeTerminal: true,
+                  };
+                },
+                adjustZoom: (mode) => {
+                  if (mode === 'in') {
+                    stepPreviewZoom(1);
+                    return { ok: true, message: 'Zoomed preview in' };
+                  }
+                  if (mode === 'out') {
+                    stepPreviewZoom(-1);
+                    return { ok: true, message: 'Zoomed preview out' };
+                  }
+                  if (mode === 'reset') {
+                    updatePreviewZoom(100);
+                    return { ok: true, message: 'Reset preview zoom to 100%' };
+                  }
+                  updatePreviewZoom(mode);
+                  return { ok: true, message: `Preview zoom set to ${mode}%` };
+                },
+                reloadPreview: () => {
+                  setPreviewNonce((n) => n + 1);
+                  return { ok: true, message: 'Reloaded Live Preview' };
+                },
+                toggleFullscreen: () => {
+                  if (!hasFiles) return { ok: false, message: 'Add files before entering fullscreen preview.' };
+                  setPreviewFullscreen((v) => !v);
+                  return {
+                    ok: true,
+                    message: previewFullscreen ? 'Exited fullscreen preview' : 'Entered fullscreen preview',
+                    closeTerminal: true,
+                  };
+                },
+                openRuntimeConsole: () => {
+                  setConsoleOpen(true);
+                  return {
+                    ok: true,
+                    message: 'Opened Runtime & Preview Console',
+                    closeTerminal: true,
+                  };
+                },
+                toggleLocalServer: async () => {
+                  if (!hasFiles) return { ok: false, message: 'Add files before starting Local Server.' };
+                  await handleToggleLocalServer();
+                  return {
+                    ok: true,
+                    message: localServerEnabled ? 'Stopped Local Server' : 'Started Local Server',
+                  };
+                },
+                toggleSidebar: () => {
+                  setSidebarOpen((v) => !v);
+                  return {
+                    ok: true,
+                    message: sidebarOpen ? 'Collapsed explorer sidebar' : 'Expanded explorer sidebar',
+                  };
+                },
+                setDarkSurface: (surface) => {
+                  selectDarkSurface(surface);
+                  return {
+                    ok: true,
+                    message: `Dark surface set to ${surface === 'black' ? 'Black' : 'Slate'}`,
+                  };
+                },
+                setAccentColor: (hex) => {
+                  applyAccent(hex);
+                  return { ok: true, message: `Applied workspace accent color ${hex}` };
+                },
+              } satisfies StudioCommandTerminalActions
+            }
+          />
+        </Suspense>
+      )}
 
       {/* Delete File / Folder Confirmation Modal */}
       {pendingDeleteTarget && (

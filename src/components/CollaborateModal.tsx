@@ -20,6 +20,7 @@ import {
   PendingOutgoingCollabRequest,
   SharedWorkspaceDoc,
   WorkspaceAccessMode,
+  WorkspaceChatMessage,
   WorkspaceCollabRef,
   WorkspaceJoinRequestRecord,
   WorkspaceMemberRecord,
@@ -33,10 +34,12 @@ import {
   normalizeCollabCodeInput,
   pickCollaboratorColor,
 } from '../utils/workspaceCollab';
+import { CollabChatView } from './CollabChatPanel';
+import { ChatSolidIcon } from './ProviderLogos';
 
 interface CollaborateModalProps {
   open: boolean;
-  initialTab?: 'share' | 'join' | 'changes';
+  initialTab?: 'share' | 'join' | 'changes' | 'chat';
   onClose: () => void;
   user: User | null;
   onSignIn?: () => Promise<void>;
@@ -50,6 +53,14 @@ interface CollaborateModalProps {
   joinRequests: WorkspaceJoinRequestRecord[];
   pendingOutgoingRequest: PendingOutgoingCollabRequest | null;
   liveDiffsByPath: Record<string, FileLiveDiffState>;
+  chatMessages: WorkspaceChatMessage[];
+  unreadChatCount?: number;
+  activeFilePath?: string | null;
+  onSendChatMessage: (body: string, filePath?: string | null) => Promise<void>;
+  onEditChatMessage: (messageId: string, body: string) => Promise<void>;
+  onDeleteChatMessage: (messageId: string) => Promise<void>;
+  onOpenDockedChat?: () => void;
+  onJumpToFile?: (filePath: string) => void;
   prefillJoinInput?: string;
   onStartLiveCollab: (defaultAccess: WorkspaceAccessMode) => Promise<void>;
   onSubmitCodeRequest: (codeInput: string) => Promise<void>;
@@ -131,6 +142,14 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
   joinRequests,
   pendingOutgoingRequest,
   liveDiffsByPath,
+  chatMessages,
+  unreadChatCount = 0,
+  activeFilePath = null,
+  onSendChatMessage,
+  onEditChatMessage,
+  onDeleteChatMessage,
+  onOpenDockedChat,
+  onJumpToFile,
   prefillJoinInput = '',
   onStartLiveCollab,
   onSubmitCodeRequest,
@@ -149,7 +168,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
   onClearAllDiffs,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<'share' | 'join' | 'changes'>(initialTab);
+  const [tab, setTab] = useState<'share' | 'join' | 'changes' | 'chat'>(initialTab);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'link' | 'code' | null>(null);
@@ -309,7 +328,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center gap-6">
+        <div className="px-5 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center gap-5 overflow-x-auto">
           <button
             type="button"
             onClick={() => {
@@ -329,6 +348,32 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               </span>
             )}
           </button>
+
+          {collabWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setTab('chat');
+              }}
+              className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                tab === 'chat'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>Team Chat</span>
+              {unreadChatCount > 0 ? (
+                <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums">
+                  · {unreadChatCount}
+                </span>
+              ) : chatMessages.length > 0 ? (
+                <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+                  ({chatMessages.length})
+                </span>
+              ) : null}
+            </button>
+          )}
 
           {collabWorkspace && (
             <button
@@ -367,7 +412,11 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div
+          className={`flex-1 min-h-0 ${
+            tab === 'chat' && collabWorkspace ? 'flex flex-col h-[430px] max-h-[65vh]' : 'overflow-y-auto'
+          }`}
+        >
           {error && (
             <div
               role="alert"
@@ -412,9 +461,24 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                         {collabWorkspace.title}
                       </span>
                     </div>
-                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                      {formatRoleLabel(collabRole)}
-                    </span>
+                    <div className="flex items-center gap-3 shrink-0">
+                      {onOpenDockedChat && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenDockedChat();
+                            onClose();
+                          }}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          <ChatSolidIcon className="w-3 h-3" />
+                          <span>Open Team Chat</span>
+                        </button>
+                      )}
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {formatRoleLabel(collabRole)}
+                      </span>
+                    </div>
                   </div>
 
                   {collabWorkspace.defaultAccess !== 'restricted' ? (
@@ -870,6 +934,23 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                 </div>
               </div>
             )
+          ) : tab === 'chat' && collabWorkspace ? (
+            <CollabChatView
+              messages={chatMessages}
+              currentUserId={user?.uid || null}
+              isRoomOwner={isOwner}
+              members={members}
+              presence={presence}
+              activeFilePath={activeFilePath}
+              workspaceTitle={collabWorkspace.title}
+              onSendMessage={onSendChatMessage}
+              onEditMessage={onEditChatMessage}
+              onDeleteMessage={onDeleteChatMessage}
+              onOpenFile={(filePath) => {
+                onJumpToFile?.(filePath);
+                onClose();
+              }}
+            />
           ) : tab === 'changes' && collabWorkspace ? (
             <div>
               <div className="px-5 py-3 border-b border-zinc-200/80 dark:border-white/[0.06] flex items-center justify-between gap-2">

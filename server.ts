@@ -15,7 +15,8 @@ import { Client as FtpClient } from 'basic-ftp';
 import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { build as esbuildBuild } from 'esbuild';
-import { bundleWorkspaceForPreview } from './serverPreviewBundler.ts';
+import JSZip from 'jszip';
+import { bundleWorkspaceForPreview, warmUpServerBundler } from './serverPreviewBundler.ts';
 import {
   collectWorkspaceSyncChanges,
   executeTerminalCommandStep,
@@ -54,6 +55,51 @@ const SESSION_KEY = crypto
   .digest();
 
 const oauthHandoffs = new Map<string, { encryptedSession: string; user: { login: string; name: string; avatarUrl: string; profileUrl: string }; expiresAt: number }>();
+
+// Bounded server-side LRU cache for repeat GitHub syncs of unchanged assets across sessions
+const MAX_GITHUB_ASSET_CACHE_ENTRIES = 160;
+const MAX_GITHUB_ASSET_CACHE_BYTES = 60 * 1024 * 1024;
+const githubAssetCache = new Map<
+  string,
+  { content: string; encoding: 'utf-8' | 'base64'; byteSize: number }
+>();
+let githubAssetCacheTotalBytes = 0;
+
+function setGitHubAssetCacheEntry(
+  key: string,
+  content: string,
+  encoding: 'utf-8' | 'base64',
+): void {
+  const byteSize = Buffer.byteLength(content, 'utf8');
+  if (byteSize < 2048 || byteSize > 8 * 1024 * 1024) return;
+  const prev = githubAssetCache.get(key);
+  if (prev) {
+    githubAssetCacheTotalBytes -= prev.byteSize;
+    githubAssetCache.delete(key);
+  }
+  githubAssetCache.set(key, { content, encoding, byteSize });
+  githubAssetCacheTotalBytes += byteSize;
+  while (
+    githubAssetCache.size > MAX_GITHUB_ASSET_CACHE_ENTRIES ||
+    githubAssetCacheTotalBytes > MAX_GITHUB_ASSET_CACHE_BYTES
+  ) {
+    const oldestKey = githubAssetCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = githubAssetCache.get(oldestKey);
+    if (evicted) githubAssetCacheTotalBytes -= evicted.byteSize;
+    githubAssetCache.delete(oldestKey);
+  }
+}
+
+function getGitHubAssetCacheEntry(
+  key: string,
+): { content: string; encoding: 'utf-8' | 'base64' } | undefined {
+  const hit = githubAssetCache.get(key);
+  if (!hit) return undefined;
+  githubAssetCache.delete(key);
+  githubAssetCache.set(key, hit);
+  return { content: hit.content, encoding: hit.encoding };
+}
 
 interface GitHubSessionPayload {
   accessToken: string;
@@ -428,6 +474,7 @@ interface IncomingDeployFile {
   isBinary?: boolean;
   dataUrl?: string;
   deferredBinary?: boolean;
+  deferredText?: boolean;
   stagedBinary?: boolean;
   assetSignature?: string;
 }
@@ -463,12 +510,62 @@ function isIgnoredDeployPath(cleanPath: string): boolean {
 
 function needsServerDeployBundle(files: IncomingDeployFile[]): boolean {
   const nonBinary = files.filter((f) => !f.isBinary);
-  if (nonBinary.some((f) => /\.(tsx|ts|jsx)$/i.test(f.path) && !/\.d\.ts$/i.test(f.path))) {
+  if (
+    nonBinary.some(
+      (f) =>
+        (/\.(tsx|jsx|vue|mts|cts|scss|less)$/i.test(f.path) ||
+          (/\.ts$/i.test(f.path) &&
+            !/\.d\.ts$/i.test(f.path) &&
+            !/(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|eslint|drizzle|jest|webpack|rollup|babel|tsup)\.config\.ts$/i.test(
+              f.path,
+            ))),
+    )
+  ) {
     return true;
   }
-  return nonBinary.some(
-    (f) => /\.html?$/i.test(f.path) && /<script\b[^>]*type=["']module["'][^>]*src=/i.test(f.content),
+  const hasPkgFramework = nonBinary.some(
+    (f) =>
+      /(^|\/)package\.json$/i.test(f.path) &&
+      /"(?:react|react-dom|vue|vite|next|@vitejs\/plugin-react|@vitejs\/plugin-vue|preact|solid-js|svelte|tailwindcss)"\s*:/i.test(
+        f.content,
+      ),
   );
+  if (hasPkgFramework && nonBinary.some((f) => /\.(m?js|jsx?|tsx?|vue)$/i.test(f.path))) {
+    return true;
+  }
+  const jsNeedsBundling = nonBinary.some((f) => {
+    if (!/\.(m?js|cjs)$/i.test(f.path)) return false;
+    return (
+      /\b(?:import|export)\b[^;]*\bfrom\s*['"](?!\.\.?\/|\/|https?:)[^'"]+['"]/.test(
+        f.content,
+      ) ||
+      /\bimport\s+(?:[^;]*\bfrom\s*)?['"][^'"]+\.(?:css|scss|less|json|svg|png|jpe?g|webp|avif|gif|glb|gltf|txt|md)['"]/.test(
+        f.content,
+      ) ||
+      /\bimport\s+[^;]*['"]@(?:\/|[^'"]+['"])/.test(f.content) ||
+      /\bimport\s*\(\s*['"](?!https?:)[^'"]+(?<!\.m?js)['"]\s*\)/.test(f.content) ||
+      /\brequire\s*\(\s*['"]/.test(f.content) ||
+      /\b(?:import|export)\b[^;]*\bfrom\s*['"]\.\.?\/[^'"?.]+['"]/.test(f.content) ||
+      (/\b(?:return|=>)\s*\(?\s*<[A-Za-z][A-Za-z0-9.]*/.test(f.content) &&
+        /(?:export\s+default|function\s+[A-Z]|react)/i.test(f.content))
+    );
+  });
+  if (jsNeedsBundling) return true;
+
+  return nonBinary.some((f) => {
+    if (!/\.html?$/i.test(f.path)) return false;
+    const matches = f.content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi);
+    for (const m of matches) {
+      const attrs = m[1] || '';
+      const body = m[2] || '';
+      if (/\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs)) {
+        if (/\bimport\s+[\s\S]*?\bfrom\s+['"](?!\.\.?\/|\/|https?:)[^'"]+['"]|\bimport\s*\(['"](?!\.\.?\/|\/|https?:)[^'"]+['"]\)/.test(body)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
 }
 
 function buildProductionHtmlFromBundle(
@@ -480,47 +577,76 @@ function buildProductionHtmlFromBundle(
     cssCode: string;
   },
   cssAssetPath: string | null,
-  jsAssetPath: string,
+  jsAssetPath: string | null,
 ): string {
   let doc =
     rawHtml ||
     '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>Deployed Site</title>\n</head>\n<body>\n  <div id="root"></div>\n</body>\n</html>';
 
+  doc = doc.replace(/<base\b[^>]*>/gi, '');
+
   if (!/<head\b/i.test(doc)) {
-    doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head></head>`);
+    if (/<html\b[^>]*>/i.test(doc)) {
+      doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head></head>`);
+    } else if (/<body\b[^>]*>/i.test(doc)) {
+      doc = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n</head>\n${doc}\n</html>`;
+    } else {
+      doc = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n</head>\n<body>\n${doc}\n</body>\n</html>`;
+    }
   }
   if (!/<body\b/i.test(doc)) {
     doc = doc.replace(/<\/head>/i, '</head>\n<body><div id="root"></div></body>');
   }
 
-  doc = doc.replace(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
+  if (jsAssetPath) {
+    doc = doc.replace(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
 
-  doc = doc.replace(
-    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
-    (full, pre: string, src: string, post: string) => {
-      if (/^(https?:)?\/\//i.test(src.trim())) return full;
-      const attrs = `${pre} ${post}`;
-      if (
-        /\btype\s*=\s*["']module["']/i.test(attrs) ||
-        /\.(tsx?|jsx|mjs)$/i.test(src) ||
-        bundle.inlinedEntrySrcs.includes(src)
-      ) {
+    doc = doc.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
+      if (/\bsrc\s*=/i.test(attrs)) return full;
+      if (/\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) && /\bimport(?:\s+|\s*\()/.test(body)) {
         return '';
       }
       return full;
-    },
-  );
+    });
 
-  doc = doc.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
-    (full, href: string) => (/^(https?:)?\/\//i.test(href.trim()) ? full : ''),
-  );
-  doc = doc.replace(
-    /<link\b[^>]*href=["']([^"']+)["'][^>]*rel=["']stylesheet["'][^>]*\/?>/gi,
-    (full, href: string) => (/^(https?:)?\/\//i.test(href.trim()) ? full : ''),
-  );
+    doc = doc.replace(
+      /<script\b([^>]*)src=(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
+      (full, pre: string, qSrc: string | undefined, uSrc: string | undefined, post: string) => {
+        const src = (qSrc || uSrc || '').trim();
+        if (/^(https?:)?\/\//i.test(src)) return full;
+        const attrs = `${pre} ${post}`;
+        if (
+          /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
+          /\.(tsx?|jsx|mjs)$/i.test(src) ||
+          bundle.inlinedEntrySrcs.includes(src)
+        ) {
+          return '';
+        }
+        return full;
+      },
+    );
+  }
 
-  const importMapTag = `<script type="importmap">\n${JSON.stringify({ imports: bundle.importMap }, null, 2)}\n</script>`;
+  if (cssAssetPath) {
+    doc = doc.replace(
+      /<link\b([^>]*)>/gi,
+      (full, attrs: string) => {
+        if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+          return full;
+        }
+        const hrefMatch =
+          attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+          attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+        const href = (hrefMatch?.[1] || '').trim();
+        if (!href || /^(https?:)?\/\//i.test(href)) return full;
+        return '';
+      },
+    );
+  }
+
+  const importMapTag = jsAssetPath
+    ? `<script type="importmap">\n${JSON.stringify({ imports: bundle.importMap }, null, 2)}\n</script>`
+    : '';
   const tailwindTag =
     bundle.usesTailwind && !/cdn\.tailwindcss\.com/i.test(doc)
       ? `<script src="https://cdn.tailwindcss.com"></script>`
@@ -528,12 +654,16 @@ function buildProductionHtmlFromBundle(
   const cssTag = cssAssetPath ? `<link rel="stylesheet" href="${cssAssetPath}" />` : '';
 
   const headInject = [importMapTag, tailwindTag, cssTag].filter(Boolean).join('\n  ');
-  doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${headInject}`);
+  if (headInject) {
+    doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${headInject}`);
+  }
 
-  const jsTag = `<script type="module" src="${jsAssetPath}"></script>`;
-  doc = /<\/body>/i.test(doc)
-    ? doc.replace(/<\/body>/i, `  ${jsTag}\n</body>`)
-    : `${doc}\n${jsTag}`;
+  if (jsAssetPath) {
+    const jsTag = `<script type="module" src="${jsAssetPath}"></script>`;
+    doc = /<\/body>/i.test(doc)
+      ? doc.replace(/<\/body>/i, `  ${jsTag}\n</body>`)
+      : `${doc}\n${jsTag}`;
+  }
 
   return doc;
 }
@@ -593,13 +723,14 @@ async function buildStaticDeployFiles(params: {
       incomingList.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html');
 
     const hasCss = Boolean(bundleRes.cssCode.trim());
+    const hasJs = Boolean(bundleRes.jsCode.trim());
     const cssPath = hasCss ? 'assets/app.bundle.css' : null;
-    const jsPath = 'assets/app.bundle.js';
+    const jsPath = hasJs ? 'assets/app.bundle.js' : null;
     const prodHtml = buildProductionHtmlFromBundle(
       htmlSource?.content || params.htmlCode,
       bundleRes,
       cssPath ? `/${cssPath}` : null,
-      `/${jsPath}`,
+      jsPath ? `/${jsPath}` : null,
     );
 
     outputFiles.push({
@@ -607,11 +738,13 @@ async function buildStaticDeployFiles(params: {
       buffer: Buffer.from(prodHtml, 'utf8'),
       contentType: 'text/html; charset=utf-8',
     });
-    outputFiles.push({
-      path: jsPath,
-      buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
-      contentType: 'application/javascript; charset=utf-8',
-    });
+    if (hasJs && jsPath) {
+      outputFiles.push({
+        path: jsPath,
+        buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
+        contentType: 'application/javascript; charset=utf-8',
+      });
+    }
     if (hasCss && cssPath) {
       outputFiles.push({
         path: cssPath,
@@ -620,10 +753,13 @@ async function buildStaticDeployFiles(params: {
       });
     }
 
-    // Preserve static assets (images, favicons, robots, fonts, extra html) excluding raw TS/JSX sources
+    // Preserve static assets (images, favicons, robots, fonts, extra html) excluding raw TS/JSX/Vue sources
     for (const f of incomingList) {
       if (f.path.toLowerCase() === 'index.html') continue;
-      if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
+      if (
+        /\.(tsx?|jsx|mts|cts|vue|scss|sass|less)$/i.test(f.path) ||
+        f.path.toLowerCase() === 'package.json'
+      ) {
         continue;
       }
       const stagedBuf = f.isBinary ? params.stagedAssets?.get(f.path.toLowerCase()) : undefined;
@@ -805,8 +941,13 @@ function validateMutationOrigin(req: express.Request): boolean {
 
 const VALID_GH_SEGMENT = /^[a-zA-Z0-9_.-]{1,100}$/;
 
-function parseRepoReference(input: string): { owner: string; repo: string } | null {
-  const trimmed = input.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
+function parseRepoReference(
+  input: string,
+): { owner: string; repo: string; branch?: string; targetDir?: string } | null {
+  const withoutHashQuery = input.trim().split('#')[0].split('?')[0];
+  const trimmed = withoutHashQuery.replace(/\.git$/i, '').replace(/\/+$/, '');
+  if (!trimmed) return null;
+
   let pathPart = trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
@@ -814,14 +955,18 @@ function parseRepoReference(input: string): { owner: string; repo: string } | nu
       if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
         return null;
       }
-      pathPart = parsed.pathname.replace(/^\/+/, '');
+      pathPart = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/i, '');
     } catch {
       return null;
     }
+  } else if (/^(?:www\.)?github\.com\//i.test(trimmed)) {
+    pathPart = trimmed.replace(/^(?:www\.)?github\.com\//i, '').replace(/\.git$/i, '');
   }
+
   const segments = pathPart.split('/').filter(Boolean);
   if (segments.length < 2) return null;
-  const [owner, repo] = segments;
+  const [owner, rawRepo, kind, branchSeg, ...rest] = segments;
+  const repo = rawRepo.replace(/\.git$/i, '');
   if (
     !VALID_GH_SEGMENT.test(owner) ||
     !VALID_GH_SEGMENT.test(repo) ||
@@ -832,7 +977,111 @@ function parseRepoReference(input: string): { owner: string; repo: string } | nu
   ) {
     return null;
   }
-  return { owner, repo };
+  const branch = kind === 'tree' && branchSeg && !branchSeg.includes('..') ? decodeURIComponent(branchSeg) : undefined;
+  const targetDir =
+    kind === 'tree' && rest.length > 0
+      ? rest.map((s) => decodeURIComponent(s)).filter((s) => s && s !== '.' && s !== '..').join('/')
+      : undefined;
+  return {
+    owner,
+    repo,
+    ...(branch ? { branch } : {}),
+    ...(targetDir ? { targetDir } : {}),
+  };
+}
+
+interface GitRemoteRefSummary {
+  defaultBranch: string;
+  headSha: string;
+  branches: Array<{ name: string; sha: string; shortSha: string; protected: boolean }>;
+}
+
+async function fetchGitRemoteRefs(
+  owner: string,
+  repo: string,
+  accessToken?: string,
+  timeoutMs = 15000,
+): Promise<GitRemoteRefSummary | null> {
+  const endpoint = `https://github.com/${owner}/${repo}.git/info/refs?service=git-upload-pack`;
+  const runRequest = async (tok?: string): Promise<Response> => {
+    const headers: Record<string, string> = {
+      'User-Agent': 'git/2.40.0',
+    };
+    if (tok) {
+      headers.Authorization = `Basic ${Buffer.from(`x-access-token:${tok}`).toString('base64')}`;
+    }
+    return fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  };
+
+  let res = await runRequest(accessToken).catch(() => null);
+  if ((!res || res.status === 401 || res.status === 403) && accessToken) {
+    res = await runRequest(undefined).catch(() => null);
+  }
+  if (!res || !res.ok) {
+    return null;
+  }
+
+  const raw = await res.text().catch(() => '');
+  if (!raw) return null;
+
+  // Parse git smart-HTTP pkt-line stream
+  const lines: string[] = [];
+  let offset = 0;
+  while (offset + 4 <= raw.length) {
+    const hexLen = raw.slice(offset, offset + 4);
+    if (!/^[0-9a-f]{4}$/i.test(hexLen)) break;
+    const pktLen = parseInt(hexLen, 16);
+    offset += 4;
+    if (pktLen === 0) continue;
+    if (pktLen < 4 || offset + pktLen - 4 > raw.length) break;
+    lines.push(raw.slice(offset, offset + pktLen - 4));
+    offset += pktLen - 4;
+  }
+
+  let defaultBranch = '';
+  let headSha = '';
+  const branches: GitRemoteRefSummary['branches'] = [];
+
+  for (const line of lines) {
+    if (line.startsWith('#')) continue;
+    const nulIdx = line.indexOf('\0');
+    const refPart = (nulIdx >= 0 ? line.slice(0, nulIdx) : line).trim();
+    const capsPart = nulIdx >= 0 ? line.slice(nulIdx + 1) : '';
+    const symMatch = capsPart.match(/\bsymref=HEAD:refs\/heads\/([^\s\0]+)/);
+    if (symMatch?.[1]) {
+      defaultBranch = symMatch[1];
+    }
+    const spaceIdx = refPart.indexOf(' ');
+    if (spaceIdx <= 0) continue;
+    const sha = refPart.slice(0, spaceIdx).trim();
+    const refName = refPart.slice(spaceIdx + 1).trim();
+    if (refName === 'HEAD') {
+      headSha = sha;
+    } else if (refName.startsWith('refs/heads/')) {
+      const name = refName.slice('refs/heads/'.length);
+      branches.push({
+        name,
+        sha,
+        shortSha: sha.slice(0, 7),
+        protected: false,
+      });
+    }
+  }
+
+  if (!defaultBranch) {
+    const matchedBySha = headSha ? branches.find((b) => b.sha === headSha)?.name : undefined;
+    defaultBranch =
+      matchedBySha ||
+      branches.find((b) => b.name === 'main')?.name ||
+      branches.find((b) => b.name === 'master')?.name ||
+      branches[0]?.name ||
+      'main';
+  }
+  if (!headSha) {
+    headSha = branches.find((b) => b.name === defaultBranch)?.sha || '';
+  }
+
+  return { defaultBranch, headSha, branches };
 }
 
 async function githubFetch(
@@ -861,12 +1110,33 @@ interface GitTreeItem {
   sha?: string;
 }
 
+const GH_IMPORT_BINARY_RE =
+  /\.(png|jpe?g|gif|webp|ico|avif|woff2?|ttf|otf|eot|glb|bin|stl|fbx|usdz|ktx2|hdr|exr|wasm|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
+const GH_IMPORT_TEXT_RE =
+  /\.(html?|css|scss|sass|less|m?js|cjs|jsx|tsx?|json|jsonc|gltf|obj|mtl|dae|svg|md|txt|xml|toml|ya?ml|env|lock|pyw?|c|cpp|cc|cxx|h|hpp|java|go|rs|php|rb|sh|sql)$/i;
+
+function scoreImportedRepoPath(p: string): number {
+  const lower = p.toLowerCase();
+  if (lower === 'index.html' || lower === 'package.json') return 0;
+  if (lower.endsWith('/index.html') || lower.endsWith('/package.json')) return 1;
+  if (/(^|\/)(main|index|app)\.(tsx?|jsx?|m?js)$/i.test(lower)) return 2;
+  if (lower.endsWith('.html') || lower.endsWith('.css') || lower.endsWith('.scss')) return 3;
+  if (/\.(tsx?|jsx?|m?js|vue)$/i.test(lower)) return 4;
+  return 5 + p.split('/').length;
+}
+
 async function extractWebsiteFilesFromRepo(
   owner: string,
   repo: string,
   accessToken?: string,
+  options?: { branch?: string; targetDir?: string; allowAnyRepoFiles?: boolean },
 ): Promise<{
   repoName: string;
+  branch: string;
+  commitSha: string;
+  shortSha: string;
+  commitMessage: string;
+  commitDate: string;
   description: string;
   htmlCode: string;
   cssCode: string;
@@ -880,146 +1150,399 @@ async function extractWebsiteFilesFromRepo(
     dataUrl?: string;
   }>;
 }> {
-  const repoRes = await githubFetch(`/repos/${owner}/${repo}`, accessToken);
-  if (!repoRes.ok) {
-    const errText = repoRes.status === 404 ? 'Repository not found or private.' : 'Unable to read GitHub repository.';
-    throw new Error(errText);
-  }
-  const repoMeta = (await repoRes.json()) as {
-    name: string;
-    description: string | null;
-    default_branch: string;
-  };
-  const branch = encodeURIComponent(repoMeta.default_branch || 'main');
+  const cleanDir = (options?.targetDir || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .filter((seg) => Boolean(seg) && seg !== '.' && seg !== '..')
+    .join('/');
+  const dirPrefix = cleanDir ? `${cleanDir}/` : '';
+  const requestedBranch = (options?.branch || '').trim();
 
-  const treeRes = await githubFetch(
-    `/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`,
-    accessToken,
-  );
-  if (!treeRes.ok) {
-    throw new Error('Could not inspect repository file tree.');
-  }
-  const treeJson = (await treeRes.json()) as { tree?: GitTreeItem[] };
-  const binaryExtRegex = /\.(png|jpe?g|gif|webp|ico|avif|woff2?|ttf|otf|eot|glb|bin|stl|fbx|usdz|ktx2|hdr|exr|wasm|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
-  const textExtRegex = /\.(html?|css|scss|sass|less|m?js|cjs|jsx|tsx?|json|jsonc|gltf|obj|mtl|dae|svg|md|txt|xml|toml|ya?ml)$/i;
+  // Discover refs without burning GitHub REST API rate-limit quota
+  const remoteRefs = await fetchGitRemoteRefs(owner, repo, accessToken).catch(() => null);
+  const resolvedBranchFromRefs = requestedBranch || remoteRefs?.defaultBranch || '';
+  let resolvedBranchName = resolvedBranchFromRefs || 'main';
+  let commitSha =
+    (resolvedBranchFromRefs
+      ? remoteRefs?.branches.find((b) => b.name === resolvedBranchFromRefs)?.sha
+      : remoteRefs?.headSha) || '';
+  let commitMessage = '';
+  let commitDate = '';
+  let repoName = repo;
+  let repoDescription = '';
 
-  const blobs = (treeJson.tree || []).filter((item) => {
-    if (item.type !== 'blob' || typeof item.size !== 'number') return false;
-    if (item.path.includes('node_modules/') || item.path.startsWith('.')) return false;
-    if (binaryExtRegex.test(item.path)) {
-      return item.size <= 8_000_000;
+  // Try single-request archive ZIP download first (0 REST API calls for public repos)
+  const downloadZipArchive = async (): Promise<Buffer | null> => {
+    const refForUrl = requestedBranch ? `refs/heads/${encodeURIComponent(requestedBranch)}` : 'HEAD';
+    const candidateRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+
+    if (accessToken) {
+      const apiRef = requestedBranch ? encodeURIComponent(requestedBranch) : '';
+      candidateRequests.push({
+        url: `https://api.github.com/repos/${owner}/${repo}/zipball/${apiRef}`,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${accessToken}`,
+          'User-Agent': 'Lostatom-Studio-App',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      });
     }
-    return item.size <= 1_500_000;
-  });
 
-  // Pick primary HTML, CSS, and JS files (prefer root or src/ or public/)
-  const htmlFile =
-    blobs.find((b) => b.path.toLowerCase() === 'index.html') ||
-    blobs.find((b) => b.path.toLowerCase().endsWith('/index.html')) ||
-    blobs.find((b) => /\.html?$/i.test(b.path));
+    if (requestedBranch) {
+      candidateRequests.push({
+        url: `https://codeload.github.com/${owner}/${repo}/zip/refs/heads/${encodeURIComponent(requestedBranch)}`,
+        headers: { 'User-Agent': 'Lostatom-Studio-App' },
+      });
+    } else {
+      candidateRequests.push({
+        url: `https://github.com/${owner}/${repo}/archive/HEAD.zip`,
+        headers: { 'User-Agent': 'Lostatom-Studio-App' },
+      });
+      if (remoteRefs?.defaultBranch) {
+        candidateRequests.push({
+          url: `https://codeload.github.com/${owner}/${repo}/zip/${encodeURIComponent(remoteRefs.defaultBranch)}`,
+          headers: { 'User-Agent': 'Lostatom-Studio-App' },
+        });
+      }
+    }
+    if (!accessToken) {
+      void refForUrl;
+    }
 
-  const cssFile =
-    blobs.find((b) => /(^|\/)styles?\.css$/i.test(b.path)) ||
-    blobs.find((b) => /\.css$/i.test(b.path));
-
-  const jsFile =
-    blobs.find((b) => /(^|\/)(script|app|main|index)\.(m?js|tsx?|jsx)$/i.test(b.path)) ||
-    blobs.find((b) => /\.(m?js|tsx?|jsx)$/i.test(b.path));
-
-  if (!htmlFile && !cssFile && !jsFile) {
-    throw new Error('No .html, .css, .js, or .tsx/.jsx website files found in that repository.');
-  }
-
-  const readBlobBase64 = async (item: GitTreeItem): Promise<string> => {
-    if (item.sha) {
-      const blobRes = await githubFetch(`/repos/${owner}/${repo}/git/blobs/${item.sha}`, accessToken);
-      if (blobRes.ok) {
-        const blobData = (await blobRes.json()) as { content?: string; encoding?: string };
-        if (blobData.content && blobData.encoding === 'base64') {
-          return blobData.content.replace(/\s+/g, '');
+    for (const reqSpec of candidateRequests) {
+      const r = await fetch(reqSpec.url, {
+        headers: reqSpec.headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000),
+      }).catch(() => null);
+      if (!r) continue;
+      if (r.ok) {
+        const finalUrlMatch = r.url.match(/\/zip\/([a-f0-9]{40})(?:[/?#]|$)/i);
+        if (!commitSha && finalUrlMatch?.[1]) {
+          commitSha = finalUrlMatch[1];
+        }
+        const contentLen = Number(r.headers.get('content-length') || '0');
+        if (contentLen > 45_000_000) {
+          return null;
+        }
+        const arrBuf = await r.arrayBuffer();
+        if (arrBuf.byteLength > 0 && arrBuf.byteLength <= 45_000_000) {
+          return Buffer.from(arrBuf);
         }
       }
     }
-    const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
-    const contentRes = await githubFetch(
-      `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${branch}`,
-      accessToken,
-    );
-    if (!contentRes.ok) return '';
-    const data = (await contentRes.json()) as { content?: string; encoding?: string };
-    if (data.content && data.encoding === 'base64') {
-      return data.content.replace(/\s+/g, '');
-    }
-    return '';
+    return null;
   };
 
-  const candidateBlobs = blobs
-    .filter(
-      (b) =>
-        textExtRegex.test(b.path) ||
-        binaryExtRegex.test(b.path) ||
-        b.path.endsWith('.htaccess') ||
-        b.path.endsWith('_headers'),
-    )
-    .sort((a, b) => {
-      const score = (p: string): number => {
-        const lower = p.toLowerCase();
-        if (lower === 'index.html' || lower === 'package.json') return 0;
-        if (/(^|\/)(main|index|app)\.(tsx?|jsx?)$/i.test(lower)) return 1;
-        if (lower.endsWith('.css') || lower.endsWith('.html')) return 2;
-        return 3 + p.split('/').length;
-      };
-      return score(a.path) - score(b.path);
-    })
-    .slice(0, 150);
+  let fetchedFiles: Array<{
+    path: string;
+    content: string;
+    isBinary?: boolean;
+    mimeType?: string;
+    dataUrl?: string;
+  }> = [];
 
-  const primarySet = new Set(
-    [htmlFile?.path, cssFile?.path, jsFile?.path].filter((p): p is string => Boolean(p)),
-  );
-  for (const p of primarySet) {
-    if (!candidateBlobs.some((b) => b.path === p)) {
-      const match = blobs.find((b) => b.path === p);
-      if (match) candidateBlobs.unshift(match);
+  const zipBuf = await downloadZipArchive();
+  if (zipBuf) {
+    try {
+      const zip = await JSZip.loadAsync(zipBuf);
+      const rawEntries = Object.values(zip.files).filter((entry) => !entry.dir);
+      const normalizedEntries: Array<{ relPath: string; entry: JSZip.JSZipObject }> = [];
+
+      for (const entry of rawEntries) {
+        const slashIdx = entry.name.indexOf('/');
+        const repoRel = slashIdx >= 0 ? entry.name.slice(slashIdx + 1) : entry.name;
+        if (!repoRel) continue;
+        if (dirPrefix && !repoRel.startsWith(dirPrefix)) continue;
+        const relPath = dirPrefix ? repoRel.slice(dirPrefix.length) : repoRel;
+        if (
+          !relPath ||
+          relPath.startsWith('.git/') ||
+          relPath.includes('/.git/') ||
+          relPath.startsWith('node_modules/') ||
+          relPath.includes('/node_modules/') ||
+          relPath.startsWith('__pycache__/') ||
+          relPath.includes('/__pycache__/') ||
+          relPath.startsWith('.venv/') ||
+          relPath.includes('/.venv/') ||
+          relPath.startsWith('venv/') ||
+          relPath.includes('/venv/')
+        ) {
+          continue;
+        }
+        const isAllowedDotFile =
+          relPath.endsWith('.htaccess') ||
+          relPath.endsWith('_headers') ||
+          relPath === '.gitignore' ||
+          relPath.endsWith('.env.example') ||
+          relPath.endsWith('/.env.example');
+        if (!options?.allowAnyRepoFiles && relPath.startsWith('.') && !isAllowedDotFile) continue;
+
+        if (
+          GH_IMPORT_TEXT_RE.test(relPath) ||
+          GH_IMPORT_BINARY_RE.test(relPath) ||
+          isAllowedDotFile ||
+          options?.allowAnyRepoFiles
+        ) {
+          normalizedEntries.push({ relPath, entry });
+        }
+      }
+
+      normalizedEntries.sort((a, b) => scoreImportedRepoPath(a.relPath) - scoreImportedRepoPath(b.relPath));
+      const selectedEntries = normalizedEntries.slice(0, 220);
+
+      for (const item of selectedEntries) {
+        const buf = await item.entry.async('nodebuffer');
+        if (GH_IMPORT_BINARY_RE.test(item.relPath)) {
+          if (buf.byteLength === 0 || buf.byteLength > 8_000_000) continue;
+          const mimeType =
+            getContentTypeForFile(item.relPath).split(';')[0] || 'application/octet-stream';
+          fetchedFiles.push({
+            path: item.relPath,
+            content: '',
+            isBinary: true,
+            mimeType,
+            dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+          });
+        } else {
+          if (buf.byteLength > 1_500_000) continue;
+          // Skip unknown binary blobs that lack a binary extension when allowAnyRepoFiles is true
+          if (!GH_IMPORT_TEXT_RE.test(item.relPath) && buf.subarray(0, 512).includes(0)) {
+            continue;
+          }
+          fetchedFiles.push({
+            path: item.relPath,
+            content: buf.toString('utf8').slice(0, 1_000_000),
+            isBinary: false,
+          });
+        }
+      }
+    } catch {
+      fetchedFiles = [];
     }
   }
 
-  const fetchedFiles = (
-    await Promise.all(
-      candidateBlobs.slice(0, 150).map(async (item) => {
-        const base64Raw = await readBlobBase64(item);
-        if (binaryExtRegex.test(item.path)) {
-          if (!base64Raw) return null;
-          const mimeType = getContentTypeForFile(item.path).split(';')[0] || 'application/octet-stream';
-          return {
-            path: item.path,
+  // Optional lightweight metadata enrichment when authenticated (never fail if rate-limited)
+  if (accessToken && fetchedFiles.length > 0) {
+    const metaRes = await githubFetch(`/repos/${owner}/${repo}`, accessToken, {}, 8000).catch(() => null);
+    if (metaRes?.ok) {
+      const meta = (await metaRes.json().catch(() => null)) as {
+        name?: string;
+        description?: string | null;
+        default_branch?: string;
+      } | null;
+      if (meta?.name) repoName = meta.name;
+      if (meta?.description) repoDescription = meta.description;
+      if (!requestedBranch && meta?.default_branch) resolvedBranchName = meta.default_branch;
+    }
+  }
+
+  // Fallback to GitHub REST API Git Trees + Blobs if archive download wasn't available
+  if (fetchedFiles.length === 0) {
+    let activeToken = accessToken;
+    let repoRes = await githubFetch(`/repos/${owner}/${repo}`, activeToken);
+    if (repoRes.status === 401 && activeToken) {
+      activeToken = undefined;
+      repoRes = await githubFetch(`/repos/${owner}/${repo}`, undefined);
+    }
+    if (!repoRes.ok) {
+      const rateRemaining = repoRes.headers.get('x-ratelimit-remaining');
+      if (repoRes.status === 404) {
+        throw new Error(
+          'Repository not found or private. Connect your GitHub account if it is a private repository.',
+        );
+      }
+      if ((repoRes.status === 403 || repoRes.status === 429) && rateRemaining === '0') {
+        throw new Error(
+          'GitHub API rate limit exceeded. Connect your GitHub account or try again in a few minutes.',
+        );
+      }
+      throw new Error(`Unable to read GitHub repository (HTTP ${repoRes.status}).`);
+    }
+    const repoMeta = (await repoRes.json()) as {
+      name: string;
+      description: string | null;
+      default_branch: string;
+    };
+    repoName = repoMeta.name;
+    repoDescription = repoMeta.description || '';
+    resolvedBranchName = requestedBranch || repoMeta.default_branch || 'main';
+    const branchEncoded = encodeURIComponent(resolvedBranchName);
+
+    const [treeRes, headCommitRes] = await Promise.all([
+      githubFetch(`/repos/${owner}/${repo}/git/trees/${branchEncoded}?recursive=1`, activeToken),
+      githubFetch(`/repos/${owner}/${repo}/commits/${branchEncoded}`, activeToken).catch(() => null),
+    ]);
+    if (!treeRes.ok) {
+      throw new Error(
+        treeRes.status === 404
+          ? `Branch "${resolvedBranchName}" not found in ${owner}/${repo}.`
+          : `Could not inspect repository file tree (HTTP ${treeRes.status}).`,
+      );
+    }
+
+    if (headCommitRes && headCommitRes.ok) {
+      const commitJson = (await headCommitRes.json().catch(() => null)) as {
+        sha?: string;
+        commit?: { message?: string; author?: { date?: string } };
+      } | null;
+      commitSha = commitJson?.sha || commitSha;
+      commitMessage = (commitJson?.commit?.message || '').split('\n')[0] || '';
+      commitDate = commitJson?.commit?.author?.date || '';
+    }
+
+    const treeJson = (await treeRes.json()) as { tree?: GitTreeItem[] };
+    const blobs = (treeJson.tree || [])
+      .filter((item) => {
+        if (item.type !== 'blob' || typeof item.size !== 'number') return false;
+        if (dirPrefix && !item.path.startsWith(dirPrefix)) return false;
+        const relPath = dirPrefix ? item.path.slice(dirPrefix.length) : item.path;
+        if (!relPath || relPath.includes('node_modules/') || relPath.startsWith('.git/')) return false;
+        if (!options?.allowAnyRepoFiles && relPath.startsWith('.')) return false;
+        if (GH_IMPORT_BINARY_RE.test(relPath)) {
+          return item.size <= 8_000_000;
+        }
+        return item.size <= 1_500_000;
+      })
+      .map((item) => ({
+        ...item,
+        relPath: dirPrefix ? item.path.slice(dirPrefix.length) : item.path,
+      }));
+
+    const readBlobBase64 = async (item: GitTreeItem): Promise<string> => {
+      if (item.sha) {
+        const blobRes = await githubFetch(`/repos/${owner}/${repo}/git/blobs/${item.sha}`, activeToken);
+        if (blobRes.ok) {
+          const blobData = (await blobRes.json()) as { content?: string; encoding?: string };
+          if (blobData.content && blobData.encoding === 'base64') {
+            return blobData.content.replace(/\s+/g, '');
+          }
+        }
+      }
+      const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
+      const contentRes = await githubFetch(
+        `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${branchEncoded}`,
+        activeToken,
+      );
+      if (!contentRes.ok) return '';
+      const data = (await contentRes.json()) as { content?: string; encoding?: string };
+      if (data.content && data.encoding === 'base64') {
+        return data.content.replace(/\s+/g, '');
+      }
+      return '';
+    };
+
+    const itemsToFetch = blobs
+      .filter(
+        (b) =>
+          GH_IMPORT_TEXT_RE.test(b.relPath) ||
+          GH_IMPORT_BINARY_RE.test(b.relPath) ||
+          b.relPath.endsWith('.htaccess') ||
+          b.relPath.endsWith('_headers') ||
+          b.relPath === '.gitignore' ||
+          options?.allowAnyRepoFiles,
+      )
+      .sort((a, b) => scoreImportedRepoPath(a.relPath) - scoreImportedRepoPath(b.relPath))
+      .slice(0, 150);
+
+    const fetchedFilesRaw: Array<{
+      path: string;
+      content: string;
+      isBinary?: boolean;
+      mimeType?: string;
+      dataUrl?: string;
+    } | null> = new Array(itemsToFetch.length).fill(null);
+
+    const IMPORT_CONCURRENCY = 10;
+    let nextBlobIdx = 0;
+    const runImportWorker = async () => {
+      while (true) {
+        const idx = nextBlobIdx++;
+        if (idx >= itemsToFetch.length) break;
+        const item = itemsToFetch[idx];
+        let base64Raw = '';
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            base64Raw = await readBlobBase64(item);
+            break;
+          } catch {
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 450));
+            }
+          }
+        }
+        if (GH_IMPORT_BINARY_RE.test(item.relPath)) {
+          if (!base64Raw) continue;
+          const mimeType =
+            getContentTypeForFile(item.relPath).split(';')[0] || 'application/octet-stream';
+          fetchedFilesRaw[idx] = {
+            path: item.relPath,
             content: '',
             isBinary: true,
             mimeType,
             dataUrl: `data:${mimeType};base64,${base64Raw}`,
           };
+        } else {
+          fetchedFilesRaw[idx] = {
+            path: item.relPath,
+            content: base64Raw ? Buffer.from(base64Raw, 'base64').toString('utf8').slice(0, 1000000) : '',
+            isBinary: false,
+          };
         }
-        return {
-          path: item.path,
-          content: base64Raw ? Buffer.from(base64Raw, 'base64').toString('utf8').slice(0, 1000000) : '',
-          isBinary: false,
-        };
-      }),
-    )
-  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(IMPORT_CONCURRENCY, Math.max(1, itemsToFetch.length)) }, () =>
+        runImportWorker(),
+      ),
+    );
 
-  const htmlRaw = (htmlFile ? fetchedFiles.find((f) => f.path === htmlFile.path)?.content : '') || '';
-  const cssRaw = (cssFile ? fetchedFiles.find((f) => f.path === cssFile.path)?.content : '') || '';
-  const jsRaw = (jsFile ? fetchedFiles.find((f) => f.path === jsFile.path)?.content : '') || '';
+    fetchedFiles = fetchedFilesRaw.filter(
+      (entry): entry is NonNullable<typeof entry> => entry !== null,
+    );
+  }
 
+  if (fetchedFiles.length === 0) {
+    throw new Error('Repository is empty or no importable files were found.');
+  }
+
+  const htmlFile =
+    fetchedFiles.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html') ||
+    fetchedFiles.find((f) => !f.isBinary && f.path.toLowerCase().endsWith('/index.html')) ||
+    fetchedFiles.find((f) => !f.isBinary && /\.html?$/i.test(f.path));
+
+  const cssFile =
+    fetchedFiles.find((f) => !f.isBinary && /(^|\/)styles?\.css$/i.test(f.path)) ||
+    fetchedFiles.find((f) => !f.isBinary && /\.css$/i.test(f.path));
+
+  const jsFile =
+    fetchedFiles.find(
+      (f) => !f.isBinary && /(^|\/)(script|app|main|index)\.(m?js|tsx?|jsx)$/i.test(f.path),
+    ) || fetchedFiles.find((f) => !f.isBinary && /\.(m?js|tsx?|jsx)$/i.test(f.path));
+
+  if (!options?.allowAnyRepoFiles && !htmlFile && !cssFile && !jsFile) {
+    throw new Error('No .html, .css, .js, or .tsx/.jsx website files found in that repository.');
+  }
+
+  const htmlRaw = htmlFile?.content || '';
+  const cssRaw = cssFile?.content || '';
+  const jsRaw = jsFile?.content || '';
   const detectedFiles = fetchedFiles.map((f) => f.path);
 
   const fallbackHtml =
     htmlRaw ||
-    `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <title>${repoMeta.name}</title>\n</head>\n<body>\n  <main style="padding:40px;font-family:system-ui,sans-serif">\n    <h1>${repoMeta.name}</h1>\n    <p>Imported from GitHub (${owner}/${repo}).</p>\n  </main>\n</body>\n</html>`;
+    `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <title>${repoName}</title>\n</head>\n<body>\n  <main style="padding:40px;font-family:system-ui,sans-serif">\n    <h1>${repoName}</h1>\n    <p>Imported from GitHub (${owner}/${repo}).</p>\n  </main>\n</body>\n</html>`;
 
   return {
-    repoName: repoMeta.name,
-    description: repoMeta.description || `Website project imported from ${owner}/${repo}.`,
+    repoName,
+    branch: resolvedBranchName,
+    commitSha,
+    shortSha: commitSha ? commitSha.slice(0, 7) : '',
+    commitMessage,
+    commitDate,
+    description: repoDescription || `Website project imported from ${owner}/${repo}.`,
     htmlCode: fallbackHtml.slice(0, 200000),
     cssCode: cssRaw.slice(0, 100000),
     jsCode: jsRaw.slice(0, 100000),
@@ -1032,6 +1555,151 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
+
+  // Lightweight HTTP gzip compression for JSON & static text payloads
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (
+      req.method === 'HEAD' ||
+      !/\bgzip\b/i.test(acceptEnc) ||
+      req.path.startsWith('/api/local-run/session/') ||
+      req.path === '/api/local-run/terminal/exec' ||
+      req.path === '/api/ai/audit'
+    ) {
+      next();
+      return;
+    }
+
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const chunks: Buffer[] = [];
+    let streamingBypass = false;
+
+    const shouldCompressType = (): boolean => {
+      const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+      if (!ct) return true;
+      if (
+        ct.includes('text/event-stream') ||
+        ct.includes('application/x-ndjson') ||
+        ct.startsWith('image/') ||
+        ct.startsWith('video/') ||
+        ct.startsWith('audio/') ||
+        ct.includes('application/zip') ||
+        ct.includes('application/wasm')
+      ) {
+        return false;
+      }
+      return (
+        ct.includes('json') ||
+        ct.includes('text/') ||
+        ct.includes('javascript') ||
+        ct.includes('svg') ||
+        ct.includes('xml')
+      );
+    };
+
+    const flushRawBuffer = (combined: Buffer) => {
+      if (combined.length > 0) {
+        origWrite(combined);
+      }
+      origEnd();
+    };
+
+    res.write = ((chunk: unknown, encoding?: unknown, cb?: unknown): boolean => {
+      if (streamingBypass || res.headersSent) {
+        return origWrite(
+          chunk as Parameters<typeof origWrite>[0],
+          encoding as Parameters<typeof origWrite>[1],
+          cb as Parameters<typeof origWrite>[2],
+        );
+      }
+      if (!shouldCompressType() || res.getHeader('Content-Encoding')) {
+        streamingBypass = true;
+        if (chunks.length > 0) {
+          origWrite(Buffer.concat(chunks));
+          chunks.length = 0;
+        }
+        return origWrite(
+          chunk as Parameters<typeof origWrite>[0],
+          encoding as Parameters<typeof origWrite>[1],
+          cb as Parameters<typeof origWrite>[2],
+        );
+      }
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(
+          Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(
+                String(chunk),
+                typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8',
+              ),
+        );
+      }
+      if (typeof encoding === 'function') (encoding as () => void)();
+      else if (typeof cb === 'function') (cb as () => void)();
+      return true;
+    }) as typeof res.write;
+
+    res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown): typeof res => {
+      if (streamingBypass || res.headersSent) {
+        return origEnd(
+          chunk as Parameters<typeof origEnd>[0],
+          encoding as Parameters<typeof origEnd>[1],
+          cb as Parameters<typeof origEnd>[2],
+        );
+      }
+      if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+        chunks.push(
+          Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(
+                String(chunk),
+                typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8',
+              ),
+        );
+      }
+      const total = Buffer.concat(chunks);
+      chunks.length = 0;
+
+      if (
+        total.length < 1024 ||
+        !shouldCompressType() ||
+        res.getHeader('Content-Encoding')
+      ) {
+        if (total.length > 0 && !res.getHeader('Content-Length')) {
+          res.setHeader('Content-Length', total.length);
+        }
+        flushRawBuffer(total);
+        if (typeof chunk === 'function') (chunk as () => void)();
+        else if (typeof encoding === 'function') (encoding as () => void)();
+        else if (typeof cb === 'function') (cb as () => void)();
+        return res;
+      }
+
+      zlib.gzip(total, { level: 1 }, (err, compressed) => {
+        if (err || compressed.length >= total.length) {
+          if (!res.headersSent) {
+            res.setHeader('Content-Length', total.length);
+          }
+          flushRawBuffer(total);
+        } else {
+          res.removeHeader('Content-Length');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', compressed.length);
+          origWrite(compressed);
+          origEnd();
+        }
+        if (typeof chunk === 'function') (chunk as () => void)();
+        else if (typeof encoding === 'function') (encoding as () => void)();
+        else if (typeof cb === 'function') (cb as () => void)();
+      });
+      return res;
+    }) as typeof res.end;
+
+    next();
+  });
+
   app.use('/api/preview/bundle', express.json({ limit: '50mb' }));
   app.use('/api/local-run', express.json({ limit: '50mb' }));
   app.use('/api/github', express.json({ limit: '50mb' }));
@@ -1078,13 +1746,26 @@ async function startServer() {
   });
 
   // 0b. Local Node.js HTTP File Server & Script Runner
+  interface LocalPreviewFileEntry {
+    buffer: Buffer;
+    contentType: string;
+    etag: string;
+  }
   interface LocalPreviewSession {
-    files: Map<string, { buffer: Buffer; contentType: string }>;
+    files: Map<string, LocalPreviewFileEntry>;
     assetSignatures: Map<string, string>;
+    textContents: Map<string, string>;
+    textSignatures: Map<string, string>;
     pendingChunks: Map<string, Buffer[]>;
     entryHtmlPath: string;
     updatedAt: number;
   }
+  const makeLocalAssetEtag = (buffer: Buffer, signature?: string): string => {
+    if (signature) {
+      return `"${buffer.byteLength.toString(36)}-${signature.replace(/[^a-zA-Z0-9:_-]/g, '')}"`;
+    }
+    return `"${buffer.byteLength.toString(36)}-${crypto.createHash('md5').update(buffer).digest('hex').slice(0, 12)}"`;
+  };
   const localPreviewSessions = new Map<string, LocalPreviewSession>();
   const LOCAL_PREVIEW_TTL_MS = 2 * 60 * 60 * 1000;
   const MAX_LOCAL_PREVIEW_SESSIONS = 24;
@@ -1119,27 +1800,6 @@ async function startServer() {
       return;
     }
 
-    const incomingList: IncomingDeployFile[] = [];
-    for (const item of rawFiles) {
-      if (!item || typeof item.path !== 'string') continue;
-      const cleanPath = sanitizeDeployRelativePath(item.path);
-      if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
-      incomingList.push({
-        path: cleanPath,
-        content: typeof item.content === 'string' ? item.content.slice(0, 1500000) : '',
-        isBinary: Boolean(item.isBinary),
-        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 210000000) : undefined,
-        deferredBinary: Boolean(item.deferredBinary),
-        assetSignature:
-          typeof item.assetSignature === 'string' ? item.assetSignature.slice(0, 200) : undefined,
-      });
-    }
-
-    if (incomingList.length === 0) {
-      res.status(400).json({ error: 'No servable files found in workspace.' });
-      return;
-    }
-
     const requestedToken =
       typeof req.body?.token === 'string' && /^[a-f0-9]{24}$/.test(req.body.token)
         ? req.body.token
@@ -1148,13 +1808,88 @@ async function startServer() {
       typeof req.body?.entryPath === 'string' ? sanitizeDeployRelativePath(req.body.entryPath) : '';
     const existingSession = requestedToken ? localPreviewSessions.get(requestedToken) : undefined;
 
+    const incomingList: IncomingDeployFile[] = [];
+    const nextTextContents = new Map<string, string>();
+    const nextTextSignatures = new Map<string, string>();
+    const missingTextPaths: string[] = [];
+
+    for (const item of rawFiles) {
+      if (!item || typeof item.path !== 'string') continue;
+      const cleanPath = sanitizeDeployRelativePath(item.path);
+      if (!cleanPath || isIgnoredDeployPath(cleanPath)) continue;
+      const key = cleanPath.toLowerCase();
+      const isBinary = Boolean(item.isBinary);
+      const sig =
+        typeof item.assetSignature === 'string' ? item.assetSignature.slice(0, 200) : undefined;
+      let content = typeof item.content === 'string' ? item.content.slice(0, 1500000) : '';
+
+      if (!isBinary && item.deferredText) {
+        const cachedText = existingSession?.textContents.get(key);
+        const cachedSig = existingSession?.textSignatures.get(key);
+        if (cachedText !== undefined && sig && cachedSig === sig) {
+          content = cachedText;
+        } else {
+          missingTextPaths.push(cleanPath);
+        }
+      }
+
+      if (!isBinary) {
+        nextTextContents.set(key, content);
+        if (sig) nextTextSignatures.set(key, sig);
+      }
+
+      incomingList.push({
+        path: cleanPath,
+        content,
+        isBinary,
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 210000000) : undefined,
+        deferredBinary: Boolean(item.deferredBinary),
+        deferredText: Boolean(item.deferredText),
+        assetSignature: sig,
+      });
+    }
+
+    if (missingTextPaths.length > 0) {
+      res.json({
+        token: requestedToken || crypto.randomBytes(12).toString('hex'),
+        previewUrl: `/local-preview/${requestedToken || ''}/`,
+        fileCount: incomingList.length,
+        entryHtmlPath: requestedEntry || 'index.html',
+        missingBinaryPaths: [],
+        missingTextPaths,
+      });
+      return;
+    }
+
+    if (incomingList.length === 0) {
+      res.status(400).json({ error: 'No servable files found in workspace.' });
+      return;
+    }
+
     try {
-      const fileMap = new Map<string, { buffer: Buffer; contentType: string }>();
+      const fileMap = new Map<string, LocalPreviewFileEntry>();
       const nextSignatures = new Map<string, string>();
       const missingBinaryPaths: string[] = [];
       let entryHtmlPath = 'index.html';
 
       let buildError: string | undefined;
+
+      const makeTextEntry = (f: IncomingDeployFile): LocalPreviewFileEntry => {
+        const key = f.path.toLowerCase();
+        if (f.deferredText) {
+          const cachedFile = existingSession?.files.get(key);
+          const cachedSig = existingSession?.textSignatures.get(key);
+          if (cachedFile && f.assetSignature && cachedSig === f.assetSignature) {
+            return cachedFile;
+          }
+        }
+        const buffer = Buffer.from(f.content, 'utf8');
+        return {
+          buffer,
+          contentType: getContentTypeForFile(f.path),
+          etag: makeLocalAssetEtag(buffer, f.assetSignature),
+        };
+      };
 
       const handleBinaryEntry = (f: IncomingDeployFile) => {
         const key = f.path.toLowerCase();
@@ -1171,10 +1906,15 @@ async function startServer() {
         }
         if (f.dataUrl && f.dataUrl.includes(',')) {
           const base64Part = f.dataUrl.split(',')[1] || '';
+          const buffer = Buffer.from(base64Part, 'base64');
           fileMap.set(key, {
-            buffer: Buffer.from(base64Part, 'base64'),
+            buffer,
             contentType: getContentTypeForFile(f.path),
+            etag: makeLocalAssetEtag(buffer, f.assetSignature),
           });
+          if (f.assetSignature) {
+            nextSignatures.set(key, f.assetSignature);
+          }
         }
       };
 
@@ -1204,12 +1944,14 @@ async function startServer() {
             'index.html';
           entryHtmlPath = fallbackHtmlTarget;
 
+          const errBuffer = Buffer.from(
+            `<!doctype html><html><head><meta charset="utf-8"><title>Build Error</title></head><body style="margin:0;padding:24px;background:#fef2f2;font-family:system-ui,sans-serif;color:#18181b"><div style="max-width:760px;margin:0 auto"><h2 style="margin:0 0 12px;font-size:15px;color:#991b1b">Preview Build Error</h2>${errCards}</div></body></html>`,
+            'utf8',
+          );
           fileMap.set(entryHtmlPath, {
-            buffer: Buffer.from(
-              `<!doctype html><html><head><meta charset="utf-8"><title>Build Error</title></head><body style="margin:0;padding:24px;background:#fef2f2;font-family:system-ui,sans-serif;color:#18181b"><div style="max-width:760px;margin:0 auto"><h2 style="margin:0 0 12px;font-size:15px;color:#991b1b">Preview Build Error</h2>${errCards}</div></body></html>`,
-              'utf8',
-            ),
+            buffer: errBuffer,
             contentType: 'text/html; charset=utf-8',
+            etag: makeLocalAssetEtag(errBuffer),
           });
         } else {
           const targetHtmlKey = (bundleRes.bundledFromHtml || 'index.html').toLowerCase();
@@ -1219,42 +1961,161 @@ async function startServer() {
             ) || incomingList.find((f) => !f.isBinary && f.path.toLowerCase() === 'index.html');
 
           const hasCss = Boolean(bundleRes.cssCode.trim());
+          const hasJs = Boolean(bundleRes.jsCode.trim());
           const cssPath = hasCss ? 'assets/app.bundle.css' : null;
-          const jsPath = 'assets/app.bundle.js';
+          const jsPath = hasJs ? 'assets/app.bundle.js' : null;
           const prodHtml = buildProductionHtmlFromBundle(
             htmlSource?.content || '',
             bundleRes,
             cssPath ? `/${cssPath}` : null,
-            `/${jsPath}`,
+            jsPath ? `/${jsPath}` : null,
           );
 
+          const htmlBuf = Buffer.from(prodHtml, 'utf8');
           fileMap.set(targetHtmlKey, {
-            buffer: Buffer.from(prodHtml, 'utf8'),
+            buffer: htmlBuf,
             contentType: 'text/html; charset=utf-8',
+            etag: makeLocalAssetEtag(htmlBuf),
           });
-          fileMap.set(jsPath, {
-            buffer: Buffer.from(bundleRes.jsCode, 'utf8'),
-            contentType: 'application/javascript; charset=utf-8',
-          });
+          if (hasJs && jsPath) {
+            const jsBuf = Buffer.from(bundleRes.jsCode, 'utf8');
+            fileMap.set(jsPath, {
+              buffer: jsBuf,
+              contentType: 'application/javascript; charset=utf-8',
+              etag: makeLocalAssetEtag(jsBuf),
+            });
+          }
           if (hasCss && cssPath) {
+            const cssBuf = Buffer.from(bundleRes.cssCode, 'utf8');
             fileMap.set(cssPath, {
-              buffer: Buffer.from(bundleRes.cssCode, 'utf8'),
+              buffer: cssBuf,
               contentType: 'text/css; charset=utf-8',
+              etag: makeLocalAssetEtag(cssBuf),
             });
           }
 
+          const extraCssFiles = incomingList.filter((f) => !f.isBinary && /\.css$/i.test(f.path));
+          let secondaryPageIdx = 0;
+
           for (const f of incomingList) {
             if (f.path.toLowerCase() === targetHtmlKey) continue;
-            if (/\.(tsx?|jsx|scss|sass|less)$/i.test(f.path) || f.path.toLowerCase() === 'package.json') {
+            if (
+              /\.(tsx?|jsx|mts|cts|vue|scss|sass|less)$/i.test(f.path) ||
+              f.path.toLowerCase() === 'package.json'
+            ) {
               continue;
             }
             if (f.isBinary) {
               handleBinaryEntry(f);
+            } else if (/\.html?$/i.test(f.path)) {
+              const pageHtml = f.content;
+              const pageNeedsOwnBundle = (() => {
+                const scriptMatches = pageHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi);
+                for (const m of scriptMatches) {
+                  const attrs = m[1] || '';
+                  const body = m[2] || '';
+                  const srcM = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']|\bsrc\s*=\s*([^\s>]+)/i);
+                  const src = (srcM?.[1] || srcM?.[2] || '').trim();
+                  if (src && /\.(?:tsx?|jsx|mts|vue)$/i.test(src)) return true;
+                  if (
+                    /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) &&
+                    ((src && !/^(?:https?:)?\/\//i.test(src)) ||
+                      /\bimport(?:\s+|\s*\()/.test(body))
+                  ) {
+                    return true;
+                  }
+                }
+                const linkMatches = pageHtml.matchAll(/<link\b([^>]*)>/gi);
+                for (const m of linkMatches) {
+                  const attrs = m[1] || '';
+                  const hrefM = attrs.match(/\bhref\s*=\s*["']([^"']+)["']|\bhref\s*=\s*([^\s>]+)/i);
+                  const href = (hrefM?.[1] || hrefM?.[2] || '').trim();
+                  if (href && /\.(?:scss|sass|less)$/i.test(href)) return true;
+                }
+                return false;
+              })();
+
+              let handledSecondary = false;
+              if (pageNeedsOwnBundle) {
+                const subRes = await bundleWorkspaceForPreview(incomingList, f.path);
+                if (subRes.ok) {
+                  secondaryPageIdx += 1;
+                  const subHasJs = Boolean(subRes.jsCode.trim());
+                  const subHasCss = Boolean(subRes.cssCode.trim());
+                  const subJsPath = subHasJs ? `assets/page-${secondaryPageIdx}.bundle.js` : null;
+                  const subCssPath = subHasCss ? `assets/page-${secondaryPageIdx}.bundle.css` : null;
+                  const subProdHtml = buildProductionHtmlFromBundle(
+                    pageHtml,
+                    subRes,
+                    subCssPath ? `/${subCssPath}` : null,
+                    subJsPath ? `/${subJsPath}` : null,
+                  );
+                  const subHtmlBuf = Buffer.from(subProdHtml, 'utf8');
+                  fileMap.set(f.path.toLowerCase(), {
+                    buffer: subHtmlBuf,
+                    contentType: 'text/html; charset=utf-8',
+                    etag: makeLocalAssetEtag(subHtmlBuf),
+                  });
+                  if (subHasJs && subJsPath) {
+                    const subJsBuf = Buffer.from(subRes.jsCode, 'utf8');
+                    fileMap.set(subJsPath, {
+                      buffer: subJsBuf,
+                      contentType: 'application/javascript; charset=utf-8',
+                      etag: makeLocalAssetEtag(subJsBuf),
+                    });
+                  }
+                  if (subHasCss && subCssPath) {
+                    const subCssBuf = Buffer.from(subRes.cssCode, 'utf8');
+                    fileMap.set(subCssPath, {
+                      buffer: subCssBuf,
+                      contentType: 'text/css; charset=utf-8',
+                      etag: makeLocalAssetEtag(subCssBuf),
+                    });
+                  }
+                  handledSecondary = true;
+                }
+              }
+
+              if (!handledSecondary) {
+                let updatedPage = pageHtml;
+                if (hasCss && cssPath) {
+                  updatedPage = updatedPage.replace(
+                    /(<link\b[^>]*\bhref\s*=\s*["'])([^"']+\.(?:scss|sass|less)(?:\?[^"']*)?)(["'][^>]*>)/gi,
+                    `$1/${cssPath}$3`,
+                  );
+                }
+                const hasLinkedCss = /<link\b[^>]*\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(
+                  updatedPage,
+                );
+                if (!hasLinkedCss) {
+                  const autoCssTag =
+                    hasCss && cssPath
+                      ? `<link rel="stylesheet" href="/${cssPath}" />`
+                      : extraCssFiles.map((cf) => `<link rel="stylesheet" href="/${cf.path}" />`).join('\n  ');
+                  if (autoCssTag) {
+                    updatedPage = /<\/head>/i.test(updatedPage)
+                      ? updatedPage.replace(/<\/head>/i, `  ${autoCssTag}\n</head>`)
+                      : `<head>${autoCssTag}</head>\n${updatedPage}`;
+                  }
+                }
+                if (bundleRes.usesTailwind && !/cdn\.tailwindcss\.com/i.test(updatedPage)) {
+                  updatedPage = /<\/head>/i.test(updatedPage)
+                    ? updatedPage.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n</head>')
+                    : updatedPage;
+                }
+                if (updatedPage !== pageHtml) {
+                  const buf = Buffer.from(updatedPage, 'utf8');
+                  fileMap.set(f.path.toLowerCase(), {
+                    buffer: buf,
+                    contentType: 'text/html; charset=utf-8',
+                    etag: makeLocalAssetEtag(buf),
+                  });
+                } else {
+                  fileMap.set(f.path.toLowerCase(), makeTextEntry(f));
+                }
+              }
             } else {
-              fileMap.set(f.path.toLowerCase(), {
-                buffer: Buffer.from(f.content, 'utf8'),
-                contentType: getContentTypeForFile(f.path),
-              });
+              fileMap.set(f.path.toLowerCase(), makeTextEntry(f));
             }
           }
 
@@ -1269,12 +2130,85 @@ async function startServer() {
           if (f.isBinary) {
             handleBinaryEntry(f);
           } else {
-            fileMap.set(f.path.toLowerCase(), {
-              buffer: Buffer.from(f.content, 'utf8'),
-              contentType: getContentTypeForFile(f.path),
-            });
+            fileMap.set(f.path.toLowerCase(), makeTextEntry(f));
           }
         }
+
+        const cssFiles = incomingList.filter((f) => !f.isBinary && /\.css$/i.test(f.path));
+        const jsFiles = incomingList.filter(
+          (f) =>
+            !f.isBinary &&
+            /\.(m?js)$/i.test(f.path) &&
+            !/(^|\/)(vite|tailwind|postcss|vitest|playwright|next|eslint)\.config\./i.test(f.path),
+        );
+        const primaryJsFile =
+          jsFiles.find((f) => /(^|\/)(script|app|main|index)\.m?js$/i.test(f.path)) || jsFiles[0];
+
+        const ensureHtmlAutoLinks = (rawDoc: string): string => {
+          let doc = rawDoc;
+          if (!/<head\b/i.test(doc)) {
+            if (/<html\b[^>]*>/i.test(doc)) {
+              doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head></head>`);
+            } else if (/<body\b[^>]*>/i.test(doc)) {
+              doc = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n</head>\n${doc}\n</html>`;
+            } else {
+              doc = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n</head>\n<body>\n${doc}\n</body>\n</html>`;
+            }
+          }
+          if (!/<body\b/i.test(doc)) {
+            doc = doc.replace(/<\/head>/i, '</head>\n<body></body>');
+          }
+
+          const hasLinkedLocalCss = (() => {
+            const links = doc.matchAll(/<link\b([^>]*)>/gi);
+            for (const m of links) {
+              const attrs = m[1] || '';
+              if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) continue;
+              const hrefM = attrs.match(/\bhref\s*=\s*["']([^"']+)["']|\bhref\s*=\s*([^\s/>]+)/i);
+              const href = (hrefM?.[1] || hrefM?.[2] || '').trim();
+              if (href && !/^(https?:)?\/\//i.test(href)) return true;
+            }
+            return false;
+          })();
+
+          if (!hasLinkedLocalCss && cssFiles.length > 0) {
+            const linkTags = cssFiles
+              .map((cf) => `<link rel="stylesheet" href="/${cf.path}" />`)
+              .join('\n  ');
+            doc = /<\/head>/i.test(doc)
+              ? doc.replace(/<\/head>/i, `  ${linkTags}\n</head>`)
+              : `<head>${linkTags}</head>\n${doc}`;
+          }
+
+          const hasLinkedLocalJs = (() => {
+            const scripts = doc.matchAll(/<script\b([^>]*)>/gi);
+            for (const m of scripts) {
+              const attrs = m[1] || '';
+              const srcM = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']|\bsrc\s*=\s*([^\s>]+)/i);
+              const src = (srcM?.[1] || srcM?.[2] || '').trim();
+              if (src && !/^(https?:)?\/\//i.test(src)) return true;
+            }
+            return false;
+          })();
+
+          if (!hasLinkedLocalJs && primaryJsFile) {
+            const isMod = /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(primaryJsFile.content);
+            const scriptTag = isMod
+              ? `<script type="module" src="/${primaryJsFile.path}"></script>`
+              : `<script src="/${primaryJsFile.path}"></script>`;
+            doc = /<\/body>/i.test(doc)
+              ? doc.replace(/<\/body>/i, `  ${scriptTag}\n</body>`)
+              : `${doc}\n${scriptTag}`;
+          }
+
+          const cssHasTailwind = cssFiles.some((f) =>
+            /@import\s+['"]tailwindcss|@tailwind\s+|@theme\b/i.test(f.content),
+          );
+          if (cssHasTailwind && !/cdn\.tailwindcss\.com/i.test(doc)) {
+            doc = doc.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n</head>');
+          }
+          return doc;
+        };
 
         if (requestedEntry && fileMap.has(requestedEntry.toLowerCase()) && /\.html?$/i.test(requestedEntry)) {
           entryHtmlPath = requestedEntry.toLowerCase();
@@ -1284,17 +2218,44 @@ async function startServer() {
           const firstHtml = incomingList.find((f) => !f.isBinary && /\.html?$/i.test(f.path));
           if (firstHtml) {
             entryHtmlPath = firstHtml.path.toLowerCase();
+          } else if (cssFiles.length > 0 || jsFiles.length > 0) {
+            const indexDoc = ensureHtmlAutoLinks(
+              '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>Workspace Preview</title>\n</head>\n<body>\n  <div id="root"></div>\n  <div id="app"></div>\n</body>\n</html>',
+            );
+            const idxBuf = Buffer.from(indexDoc, 'utf8');
+            fileMap.set('index.html', {
+              buffer: idxBuf,
+              contentType: 'text/html; charset=utf-8',
+              etag: makeLocalAssetEtag(idxBuf),
+            });
+            entryHtmlPath = 'index.html';
           } else {
             const summaryItems = incomingList
               .slice(0, 40)
               .map((f) => `<li><a href="./${encodeURI(f.path)}">${f.path.replace(/</g, '&lt;')}</a></li>`)
               .join('');
             const indexDoc = `<!doctype html><html><head><meta charset="utf-8" /><title>Local Node.js Files</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#18181b}a{color:#1d4ed8}</style></head><body><h2>Local Node.js File Server</h2><p>Files served over HTTP:</p><ul>${summaryItems}</ul></body></html>`;
+            const idxBuf = Buffer.from(indexDoc, 'utf8');
             fileMap.set('index.html', {
-              buffer: Buffer.from(indexDoc, 'utf8'),
+              buffer: idxBuf,
               contentType: 'text/html; charset=utf-8',
+              etag: makeLocalAssetEtag(idxBuf),
             });
             entryHtmlPath = 'index.html';
+          }
+        }
+
+        for (const f of incomingList) {
+          if (f.isBinary || !/\.html?$/i.test(f.path)) continue;
+          const key = f.path.toLowerCase();
+          const enhanced = ensureHtmlAutoLinks(f.content);
+          if (enhanced !== f.content) {
+            const buf = Buffer.from(enhanced, 'utf8');
+            fileMap.set(key, {
+              buffer: buf,
+              contentType: 'text/html; charset=utf-8',
+              etag: makeLocalAssetEtag(buf),
+            });
           }
         }
       }
@@ -1304,6 +2265,8 @@ async function startServer() {
       localPreviewSessions.set(token, {
         files: fileMap,
         assetSignatures: nextSignatures,
+        textContents: nextTextContents,
+        textSignatures: nextTextSignatures,
         pendingChunks: new Map(),
         entryHtmlPath,
         updatedAt: Date.now(),
@@ -1389,6 +2352,7 @@ async function startServer() {
         session.files.set(key, {
           buffer: merged,
           contentType: getContentTypeForFile(cleanPath),
+          etag: makeLocalAssetEtag(merged, signature),
         });
         if (signature) {
           session.assetSignatures.set(key, signature);
@@ -1413,7 +2377,12 @@ async function startServer() {
     }
     session.updatedAt = Date.now();
 
-    const rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
+    let rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
+    try {
+      rawRel = decodeURIComponent(rawRel);
+    } catch {
+      // keep rawRel if malformed percent encoding
+    }
     const cleanRel = sanitizeDeployRelativePath(rawRel).toLowerCase();
     const entryDir = session.entryHtmlPath.includes('/')
       ? session.entryHtmlPath.slice(0, session.entryHtmlPath.lastIndexOf('/') + 1)
@@ -1424,9 +2393,13 @@ async function startServer() {
     const refMarker = `/local-preview/${token}/`;
     const refIdx = referer.indexOf(refMarker);
     if (refIdx >= 0) {
-      const refRel = sanitizeDeployRelativePath(
-        referer.slice(refIdx + refMarker.length).split('?')[0].split('#')[0],
-      ).toLowerCase();
+      let refRaw = referer.slice(refIdx + refMarker.length).split('?')[0].split('#')[0];
+      try {
+        refRaw = decodeURIComponent(refRaw);
+      } catch {
+        // ignore
+      }
+      const refRel = sanitizeDeployRelativePath(refRaw).toLowerCase();
       if (refRel.includes('/')) {
         refererDir = refRel.slice(0, refRel.lastIndexOf('/') + 1);
       }
@@ -1434,22 +2407,50 @@ async function startServer() {
 
     const buildCandidates = (rel: string): string[] => [
       rel,
+      `public/${rel}`,
       `${rel}.html`,
+      `public/${rel}.html`,
       `${rel}.htm`,
+      `${rel}.js`,
+      `${rel}.mjs`,
+      `${rel}.css`,
       `${rel}/index.html`,
+      `public/${rel}/index.html`,
       `${rel}/index.htm`,
+      `${rel}/index.js`,
+      `${rel}/index.mjs`,
     ];
 
     const candidates: string[] = [];
+    const strippedForms: string[] = [];
     if (!cleanRel) {
       candidates.push(session.entryHtmlPath, 'index.html', 'index.htm');
     } else {
       candidates.push(...buildCandidates(cleanRel));
-      if (refererDir) candidates.push(...buildCandidates(`${refererDir}${cleanRel}`));
-      if (entryDir) candidates.push(...buildCandidates(`${entryDir}${cleanRel}`));
+      if (refererDir) {
+        candidates.push(...buildCandidates(`${refererDir}${cleanRel}`));
+        if (cleanRel.startsWith(refererDir)) {
+          const s = cleanRel.slice(refererDir.length);
+          if (s) {
+            strippedForms.push(s);
+            candidates.push(...buildCandidates(s));
+            if (entryDir) candidates.push(...buildCandidates(`${entryDir}${s}`));
+          }
+        }
+      }
+      if (entryDir) {
+        candidates.push(...buildCandidates(`${entryDir}${cleanRel}`));
+        if (cleanRel.startsWith(entryDir)) {
+          const s = cleanRel.slice(entryDir.length);
+          if (s) {
+            strippedForms.push(s);
+            candidates.push(...buildCandidates(s));
+          }
+        }
+      }
     }
 
-    let matched: { buffer: Buffer; contentType: string } | undefined;
+    let matched: LocalPreviewFileEntry | undefined;
     for (const candidate of candidates) {
       const hit = session.files.get(candidate);
       if (hit) {
@@ -1460,16 +2461,32 @@ async function startServer() {
 
     // Suffix fallback across nested workspace folders (e.g. Frontend/about.html)
     if (!matched && cleanRel) {
-      const suffixCandidates = buildCandidates(cleanRel);
-      for (const suffix of suffixCandidates) {
-        const dotSlashSuffix = `/${suffix}`;
-        for (const [fileKey, fileVal] of session.files.entries()) {
-          if (fileKey === suffix || fileKey.endsWith(dotSlashSuffix)) {
-            matched = fileVal;
-            break;
+      const suffixRoots = [cleanRel, ...strippedForms];
+      const baseName = cleanRel.split('/').pop() || '';
+      if (baseName && baseName.includes('.') && !suffixRoots.includes(baseName)) {
+        suffixRoots.push(baseName);
+      }
+      for (const rootForm of suffixRoots) {
+        const suffixCandidates = buildCandidates(rootForm);
+        for (const suffix of suffixCandidates) {
+          const dotSlashSuffix = `/${suffix}`;
+          for (const [fileKey, fileVal] of session.files.entries()) {
+            if (fileKey === suffix || fileKey.endsWith(dotSlashSuffix)) {
+              matched = fileVal;
+              break;
+            }
           }
+          if (matched) break;
         }
         if (matched) break;
+      }
+    }
+
+    // SPA client-side route fallback (e.g. /dashboard, /pricing without file extension)
+    if (!matched && cleanRel && !cleanRel.split('/').pop()?.includes('.')) {
+      const accept = req.get('accept') || '';
+      if (!accept || accept.includes('text/html') || accept.includes('*/*')) {
+        matched = session.files.get(session.entryHtmlPath) || session.files.get('index.html');
       }
     }
 
@@ -1478,34 +2495,100 @@ async function startServer() {
       return;
     }
 
-    res.setHeader('Cache-Control', 'no-store');
+    const previewPrefix = `/local-preview/${token}/`;
+    const rewriteRootRelativeLocation = (code: string): string =>
+      code.replace(
+        /(\b(?:(?:window|document|self)\s*\.\s*)?location(?:\s*\.\s*(?:href|pathname|assign|replace))?\s*(?:=|\()\s*)(['"])\/(?!\/|local-preview\/|api\/)([^'"]*)\2/g,
+        `$1$2${previewPrefix}$3$2`,
+      );
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Access-Control-Allow-Origin', '*');
     if (matched.contentType.startsWith('text/html')) {
-      res.setHeader(
-        'Content-Security-Policy',
-        'sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox',
-      );
+      res.setHeader('Cache-Control', 'no-store');
       const bridgeScript =
-        '<script>(function(){if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>';
+        `<script>(function(){var tok=${JSON.stringify(token)};var pre="/local-preview/"+tok;function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"){var a=[].slice.call(arguments);a[1]=rw(u);return origOpen.apply(this,a)}}catch(e){}return origOpen.apply(this,arguments)}}function patchEl(el){if(!el||el.nodeType!==1||!el.getAttribute)return;var tag=el.tagName?el.tagName.toUpperCase():"";if(tag==="IMG"||tag==="VIDEO"||tag==="AUDIO"||tag==="SOURCE"||tag==="SCRIPT"||tag==="IFRAME"){var s=el.getAttribute("src");var ns=rw(s);if(ns!==s)el.setAttribute("src",ns)}if(tag==="VIDEO"){var p=el.getAttribute("poster");var np=rw(p);if(np!==p)el.setAttribute("poster",np)}if(tag==="LINK"||tag==="A"){var h=el.getAttribute("href");var nh=rw(h);if(nh!==h)el.setAttribute("href",nh)}if(tag==="FORM"){var act=el.getAttribute("action");var nact=rw(act);if(nact!==act)el.setAttribute("action",nact)}}function walk(n){if(!n||n.nodeType!==1)return;patchEl(n);if(n.querySelectorAll){var q=n.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src],script[src],iframe[src],link[href],a[href],form[action]");for(var i=0;i<q.length;i++)patchEl(q[i])}}if(typeof MutationObserver!=="undefined"){var startObs=function(){walk(document.documentElement);try{var obs=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.type==="attributes"){patchEl(m.target)}else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++)walk(m.addedNodes[j])}}});obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","poster","href","action"]})}catch(e){}};if(document.readyState==="loading"){window.addEventListener("DOMContentLoaded",startObs)}else{startObs()}}window.addEventListener("click",function(e){if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;var n=e.target;var el=n&&n.nodeType===1?n:(n&&n.parentElement?n.parentElement:null);if(!el||!el.closest)return;var a=el.closest("a[href]");if(!a||a.hasAttribute("download"))return;var href=(a.getAttribute("href")||"").trim();if(href.charAt(0)==="/"&&href.charAt(1)!=="/"&&href.indexOf("/local-preview/")!==0&&href.indexOf("/api/")!==0){e.preventDefault();window.location.assign(pre+href)}},false);window.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;if(!f||!f.getAttribute)return;var act=(f.getAttribute("action")||"").trim();if(act.charAt(0)==="/"&&act.charAt(1)!=="/"&&act.indexOf("/local-preview/")!==0&&act.indexOf("/api/")!==0){f.setAttribute("action",pre+act)}},false);if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>`;
       let htmlStr = matched.buffer
         .toString('utf8')
+        .replace(/<base\b[^>]*>/gi, '')
         .replace(
-          /(\b(?:href|src|action|poster)\s*=\s*["'])\/(?!\/|local-preview\/)([^"']*)(["'])/gi,
+          /(\b(?:href|src|action|poster|data-src)\s*=\s*["'])\/(?!\/|local-preview\/)([^"']*)(["'])/gi,
           `$1/local-preview/${token}/$2$3`,
+        )
+        .replace(
+          /(\bsrcset\s*=\s*["'])([^"']+)(["'])/gi,
+          (_full, pre: string, list: string, post: string) => {
+            const rwList = list
+              .split(',')
+              .map((part) => {
+                const tr = part.trimStart();
+                const lead = part.slice(0, part.length - tr.length);
+                if (tr.startsWith('/') && !tr.startsWith('//') && !tr.startsWith('/local-preview/')) {
+                  return `${lead}/local-preview/${token}/${tr.slice(1)}`;
+                }
+                return part;
+              })
+              .join(',');
+            return `${pre}${rwList}${post}`;
+          },
+        )
+        .replace(
+          /url\(\s*(['"]?)\/(?!\/|local-preview\/)([^)'"]*)\1\s*\)/gi,
+          `url($1/local-preview/${token}/$2$1)`,
         );
+      htmlStr = rewriteRootRelativeLocation(htmlStr);
       if (/<head\b[^>]*>/i.test(htmlStr)) {
         htmlStr = htmlStr.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridgeScript}`);
       } else {
-        htmlStr = `${bridgeScript}\n${htmlStr}`;
+        htmlStr = `<!doctype html><html lang="en"><head><meta charset="utf-8" />${bridgeScript}</head><body>${htmlStr}</body></html>`;
       }
       res.type(matched.contentType).send(htmlStr);
+      return;
+    }
+
+    res.setHeader('ETag', matched.etag);
+    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    if (req.headers['if-none-match'] === matched.etag) {
+      res.status(304).end();
+      return;
+    }
+
+    if (matched.contentType.startsWith('text/css')) {
+      const cssStr = matched.buffer
+        .toString('utf8')
+        .replace(
+          /url\(\s*(['"]?)\/(?!\/|local-preview\/)([^)'"]*)\1\s*\)/gi,
+          `url($1/local-preview/${token}/$2$1)`,
+        );
+      res.type(matched.contentType).send(cssStr);
+      return;
+    }
+    if (matched.contentType.startsWith('application/javascript')) {
+      const jsStr = rewriteRootRelativeLocation(
+        matched.buffer
+          .toString('utf8')
+          .replace(
+            /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])\/(?!\/|local-preview\/)([^'"]+)\2/g,
+            `$1$2/local-preview/${token}/$3$2`,
+          ),
+      );
+      res.type(matched.contentType).send(jsStr);
       return;
     }
     res.type(matched.contentType).send(matched.buffer);
   };
 
-  app.get('/local-preview/:token', serveLocalPreviewAsset);
+  app.get('/local-preview/:token', (req, res) => {
+    const token = typeof req.params.token === 'string' ? req.params.token : '';
+    const pathPart = (req.originalUrl || '').split('?')[0];
+    if (!pathPart.endsWith('/')) {
+      const qsIndex = (req.originalUrl || '').indexOf('?');
+      const qs = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
+      res.redirect(302, `/local-preview/${encodeURIComponent(token)}/${qs}`);
+      return;
+    }
+    serveLocalPreviewAsset(req, res);
+  });
   app.get('/local-preview/:token/*', serveLocalPreviewAsset);
 
   interface JavaToolchain {
@@ -4015,6 +5098,11 @@ async function startServer() {
         parsed.owner,
         parsed.repo,
         session?.accessToken,
+        {
+          branch: parsed.branch,
+          targetDir: parsed.targetDir,
+          allowAnyRepoFiles: true,
+        },
       );
       res.json(imported);
     } catch (err) {
@@ -4024,7 +5112,7 @@ async function startServer() {
     }
   });
 
-  // 7. Push project files (original or modified Workbench build) to a GitHub repository
+  // 7. Push project files (original or modified Workbench build) to a GitHub repository (single atomic commit)
   app.post('/api/github/push', async (req, res) => {
     if (!validateMutationOrigin(req)) {
       res.status(403).json({ error: 'Invalid request origin.' });
@@ -4054,8 +5142,9 @@ async function startServer() {
     }
 
     try {
-      // Check if repo exists under user's account; if not, create it
       let targetRepoUrl = `https://github.com/${session.login}/${rawName}`;
+      let defaultBranch = 'main';
+      let createdNewRepo = false;
       const checkRes = await githubFetch(`/repos/${session.login}/${rawName}`, session.accessToken);
       if (checkRes.status === 404) {
         const createRes = await githubFetch('/user/repos', session.accessToken, {
@@ -4078,15 +5167,21 @@ async function startServer() {
           }
           throw new Error(msg);
         }
-        const created = (await createRes.json()) as { html_url: string };
+        const created = (await createRes.json()) as { html_url: string; default_branch?: string };
         targetRepoUrl = created.html_url;
-        // Brief wait for GitHub auto_init commit propagation
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        defaultBranch = created.default_branch || 'main';
+        createdNewRepo = true;
       } else if (!checkRes.ok) {
         throw new Error('Unable to access target GitHub repository.');
+      } else {
+        const repoMeta = (await checkRes.json().catch(() => ({}))) as {
+          html_url?: string;
+          default_branch?: string;
+        };
+        if (repoMeta.html_url) targetRepoUrl = repoMeta.html_url;
+        if (repoMeta.default_branch) defaultBranch = repoMeta.default_branch;
       }
 
-      // Prepare export index.html linking styles.css and script.js
       let exportHtml = htmlCode;
       if (cssCode.trim() && !/styles\.css/i.test(exportHtml)) {
         exportHtml = /<\/head>/i.test(exportHtml)
@@ -4109,34 +5204,125 @@ async function startServer() {
       if (cssCode.trim()) filesToCommit.push({ path: 'styles.css', content: cssCode });
       if (jsCode.trim()) filesToCommit.push({ path: 'script.js', content: jsCode });
 
-      for (const file of filesToCommit) {
-        const encodedPath = file.path.split('/').map(encodeURIComponent).join('/');
-        const existingRes = await githubFetch(
-          `/repos/${session.login}/${rawName}/contents/${encodedPath}`,
+      // Atomic commit via Git Trees API
+      let baseCommitSha: string | null = null;
+      const retryDelays = createdNewRepo ? [0, 250, 500] : [0];
+      for (const delayMs of retryDelays) {
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const refRes = await githubFetch(
+          `/repos/${session.login}/${rawName}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
           session.accessToken,
         );
-        let sha: string | undefined;
-        if (existingRes.ok) {
-          const existingJson = (await existingRes.json()) as { sha?: string };
-          sha = existingJson.sha;
+        if (refRes.ok) {
+          const refData = (await refRes.json()) as { object?: { sha?: string } };
+          baseCommitSha = refData.object?.sha || null;
+          if (baseCommitSha) break;
         }
+      }
 
+      let remaining = filesToCommit;
+      if (!baseCommitSha && filesToCommit.length > 0) {
+        const bootstrap = filesToCommit[0];
         const putRes = await githubFetch(
-          `/repos/${session.login}/${rawName}/contents/${encodedPath}`,
+          `/repos/${session.login}/${rawName}/contents/${encodeURIComponent(bootstrap.path)}`,
           session.accessToken,
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              message: `Update ${file.path} from Lostatom`,
-              content: Buffer.from(file.content, 'utf8').toString('base64'),
-              ...(sha ? { sha } : {}),
+              message: `Push ${title} from Lostatom`,
+              content: Buffer.from(bootstrap.content, 'utf8').toString('base64'),
             }),
           },
         );
-        if (!putRes.ok) {
-          const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || `Failed to commit ${file.path}.`);
+        if (putRes.ok) {
+          const putJson = (await putRes.json()) as { commit?: { sha?: string } };
+          baseCommitSha = putJson.commit?.sha || null;
+          remaining = filesToCommit.slice(1);
+        } else {
+          const fallbackRef = await githubFetch(
+            `/repos/${session.login}/${rawName}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+            session.accessToken,
+          );
+          if (fallbackRef.ok) {
+            const refData = (await fallbackRef.json()) as { object?: { sha?: string } };
+            baseCommitSha = refData.object?.sha || null;
+          }
+        }
+      }
+
+      if (!baseCommitSha) {
+        throw new Error('Could not initialize target branch on GitHub repository.');
+      }
+
+      if (remaining.length > 0) {
+        const baseCommitRes = await githubFetch(
+          `/repos/${session.login}/${rawName}/git/commits/${baseCommitSha}`,
+          session.accessToken,
+        );
+        if (!baseCommitRes.ok) {
+          throw new Error('Could not read base commit on GitHub.');
+        }
+        const baseCommitJson = (await baseCommitRes.json()) as { tree?: { sha?: string } };
+        const baseTreeSha = baseCommitJson.tree?.sha;
+        if (!baseTreeSha) {
+          throw new Error('Could not read repository tree.');
+        }
+
+        const treeRes = await githubFetch(
+          `/repos/${session.login}/${rawName}/git/trees`,
+          session.accessToken,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              base_tree: baseTreeSha,
+              tree: remaining.map((f) => ({
+                path: f.path,
+                mode: '100644',
+                type: 'blob',
+                content: f.content,
+              })),
+            }),
+          },
+        );
+        if (!treeRes.ok) {
+          const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
+          throw new Error(errBody.message || 'Failed to build GitHub file tree.');
+        }
+        const treeData = (await treeRes.json()) as { sha: string };
+
+        const commitRes = await githubFetch(
+          `/repos/${session.login}/${rawName}/git/commits`,
+          session.accessToken,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: `Push ${title} from Lostatom`,
+              tree: treeData.sha,
+              parents: [baseCommitSha],
+            }),
+          },
+        );
+        if (!commitRes.ok) {
+          const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
+          throw new Error(errBody.message || 'Failed to create Git commit.');
+        }
+        const commitData = (await commitRes.json()) as { sha: string };
+
+        const updateRefRes = await githubFetch(
+          `/repos/${session.login}/${rawName}/git/refs/heads/${encodeURIComponent(defaultBranch)}`,
+          session.accessToken,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sha: commitData.sha, force: false }),
+          },
+        );
+        if (!updateRefRes.ok) {
+          const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
+          throw new Error(errBody.message || `Failed to update branch ${defaultBranch}.`);
         }
       }
 
@@ -4180,18 +5366,51 @@ async function startServer() {
     const htmlCode = typeof req.body?.htmlCode === 'string' ? req.body.htmlCode.slice(0, 200000) : '';
     const cssCode = typeof req.body?.cssCode === 'string' ? req.body.cssCode.slice(0, 100000) : '';
     const jsCode = typeof req.body?.jsCode === 'string' ? req.body.jsCode.slice(0, 100000) : '';
-    const rawFiles = Array.isArray(req.body?.files)
-      ? (req.body.files as Array<{ path?: unknown; content?: unknown; encoding?: unknown }>)
+
+    interface IncomingSyncFile {
+      path: string;
+      content: string;
+      encoding: 'utf-8' | 'base64';
+      hashOnly?: boolean;
+      gitSha1?: string;
+    }
+
+    const rawFiles: IncomingSyncFile[] = Array.isArray(req.body?.files)
+      ? (req.body.files as Array<{
+          path?: unknown;
+          content?: unknown;
+          encoding?: unknown;
+          hashOnly?: unknown;
+          gitSha1?: unknown;
+        }>)
           .filter(
-            (f): f is { path: string; content: string; encoding?: unknown } =>
-              typeof f?.path === 'string' && typeof f?.content === 'string',
+            (f): f is {
+              path: string;
+              content?: unknown;
+              encoding?: unknown;
+              hashOnly?: unknown;
+              gitSha1?: unknown;
+            } =>
+              typeof f?.path === 'string' &&
+              (typeof f?.content === 'string' ||
+                (Boolean(f?.hashOnly) && typeof f?.gitSha1 === 'string' && /^[a-f0-9]{40}$/i.test(f.gitSha1))),
           )
-          .map((f) => {
+          .map((f): IncomingSyncFile => {
             const encoding: 'utf-8' | 'base64' = f.encoding === 'base64' ? 'base64' : 'utf-8';
+            const cleanPath = f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            if (Boolean(f.hashOnly) && typeof f.gitSha1 === 'string') {
+              return {
+                path: cleanPath,
+                content: '',
+                encoding,
+                hashOnly: true,
+                gitSha1: f.gitSha1.toLowerCase(),
+              };
+            }
             const maxLen = encoding === 'base64' ? 4_000_000 : 1_500_000;
             return {
-              path: f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
-              content: f.content.slice(0, maxLen),
+              path: cleanPath,
+              content: typeof f.content === 'string' ? f.content.slice(0, maxLen) : '',
               encoding,
             };
           })
@@ -4233,6 +5452,8 @@ async function startServer() {
       let repoUrl = '';
       let defaultBranch = 'main';
       let createdNewRepo = false;
+      let prefetchedBranchRefRes: Response | null = null;
+      let prefetchedPagesRes: Response | null = null;
 
       if (mode === 'new') {
         if (
@@ -4298,7 +5519,25 @@ async function startServer() {
         owner = parsed.owner;
         repo = parsed.repo;
 
-        const repoRes = await githubFetch(`/repos/${owner}/${repo}`, session.accessToken);
+        // Prefetch repo metadata, target branch ref, and Pages status concurrently when branch is known
+        const shouldPrefetchPages = enableGitHubPages && (!cleanDir || cleanDir === 'docs');
+        const [repoRes, refResMaybe, pagesResMaybe] = await Promise.all([
+          githubFetch(`/repos/${owner}/${repo}`, session.accessToken),
+          rawBranch
+            ? githubFetch(
+                `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(rawBranch)}`,
+                session.accessToken,
+              ).catch(() => null)
+            : Promise.resolve(null),
+          shouldPrefetchPages
+            ? githubFetch(`/repos/${owner}/${repo}/pages`, session.accessToken, {}, 8000).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+        ]);
+        prefetchedBranchRefRes = refResMaybe;
+        prefetchedPagesRes = pagesResMaybe;
+
         if (!repoRes.ok) {
           throw new Error(
             repoRes.status === 404
@@ -4322,16 +5561,14 @@ async function startServer() {
       const commitMessage = rawCommitMessage || `Sync ${title} updates from Lostatom`;
 
       const prefix = cleanDir ? `${cleanDir}/` : '';
-      let filesToSync: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }> = [];
+      let filesToSync: Array<IncomingSyncFile> = [];
 
       if (rawFiles.length > 0) {
         filesToSync = rawFiles.map((f) => ({
+          ...f,
           path: `${prefix}${f.path}`,
-          content: f.content,
-          encoding: f.encoding,
         }));
       } else {
-        // Link styles.css and script.js into index.html if needed
         let exportHtml = htmlCode;
         if (cssCode.trim() && !/styles\.css/i.test(exportHtml)) {
           exportHtml = /<\/head>/i.test(exportHtml)
@@ -4369,23 +5606,50 @@ async function startServer() {
         });
       }
 
-      // Try atomic Git Trees + Commit flow against targetBranch or defaultBranch
-      // When a repository was just created with auto_init: true, retry briefly for GitHub's async initial commit.
+      // Compute/cache SHA-1 for incoming full files > 2KB
+      const computeLocalSha1 = (file: IncomingSyncFile): string => {
+        if (file.gitSha1) return file.gitSha1;
+        const rawBuf =
+          file.encoding === 'base64'
+            ? Buffer.from(file.content, 'base64')
+            : Buffer.from(file.content, 'utf8');
+        const sha = crypto
+          .createHash('sha1')
+          .update(`blob ${rawBuf.length}\0`)
+          .update(rawBuf)
+          .digest('hex');
+        if (!file.hashOnly && file.content.length >= 2048) {
+          setGitHubAssetCacheEntry(`${session.login}:${sha}`, file.content, file.encoding);
+        }
+        return sha;
+      };
+
+      // Pre-compute local SHAs for full files immediately
+      for (const f of filesToSync) {
+        if (!f.hashOnly && !f.gitSha1 && f.content.length >= 2048) {
+          f.gitSha1 = computeLocalSha1(f);
+        }
+      }
+
+      // When createdNewRepo with auto_init: true, retry briefly for GitHub's async initial commit.
       let branchExists = false;
       let baseCommitSha: string | null = null;
-      const retryDelays = createdNewRepo ? [0, 400, 700] : [0];
+      const retryDelays = createdNewRepo ? [0, 300, 600] : [0];
 
       for (const delayMs of retryDelays) {
         if (delayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
 
-        const targetRefRes = await githubFetch(
-          `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(targetBranch)}`,
-          session.accessToken,
-        );
+        const targetRefRes =
+          delayMs === 0 && prefetchedBranchRefRes
+            ? prefetchedBranchRefRes
+            : await githubFetch(
+                `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(targetBranch)}`,
+                session.accessToken,
+              );
 
-        if (targetRefRes.ok) {
+        if (targetRefRes && targetRefRes.ok) {
           const refData = (await targetRefRes.json()) as { object?: { sha?: string } };
           baseCommitSha = refData.object?.sha || null;
           branchExists = Boolean(baseCommitSha);
@@ -4403,13 +5667,32 @@ async function startServer() {
         }
       }
 
+      // If hashOnly files exist and branch isn't ready yet or any can't be resolved from cache, check now
+      if (!baseCommitSha) {
+        const missingFullPaths: string[] = [];
+        for (const f of filesToSync) {
+          if (f.hashOnly && f.gitSha1) {
+            const cached = getGitHubAssetCacheEntry(`${session.login}:${f.gitSha1}`);
+            if (cached) {
+              f.content = cached.content;
+              f.encoding = cached.encoding;
+              f.hashOnly = false;
+            } else {
+              missingFullPaths.push(f.path);
+            }
+          }
+        }
+        if (missingFullPaths.length > 0) {
+          res.json({ needsFiles: missingFullPaths });
+          return;
+        }
+      }
+
       let commitSha = '';
       let remainingFiles = filesToSync;
       let changedFilePaths: string[] = [];
       let alreadyUpToDate = false;
 
-      // If the repository is completely empty (no commits yet), seed ONE bootstrap file via Contents API
-      // so GitHub initializes the Git database, then push all remaining files in a single atomic tree commit.
       if (!baseCommitSha && filesToSync.length > 0) {
         const bootstrapFile =
           filesToSync.find((f) => f.path.toLowerCase() === 'readme.md') ||
@@ -4445,7 +5728,6 @@ async function startServer() {
             remainingFiles = filesToSync.filter((f) => f !== bootstrapFile);
           }
         } else if (putRes.status === 422 || putRes.status === 409) {
-          // auto_init may have finished just before PUT; re-read default branch ref
           const defaultRefRes = await githubFetch(
             `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
             session.accessToken,
@@ -4520,18 +5802,31 @@ async function startServer() {
               filesToUpload = remainingFiles.filter((file) => {
                 const remoteSha = remoteShaByPath.get(file.path);
                 if (!remoteSha) return true;
-                const rawBuf =
-                  file.encoding === 'base64'
-                    ? Buffer.from(file.content, 'base64')
-                    : Buffer.from(file.content, 'utf8');
-                const localSha = crypto
-                  .createHash('sha1')
-                  .update(`blob ${rawBuf.length}\0`)
-                  .update(rawBuf)
-                  .digest('hex');
+                const localSha = computeLocalSha1(file);
                 return localSha !== remoteSha;
               });
             }
+          }
+        }
+
+        // Resolve any changed hashOnly files from server LRU cache, or request just those missing files
+        if (filesToUpload.length > 0) {
+          const needsFiles: string[] = [];
+          for (const f of filesToUpload) {
+            if (f.hashOnly && f.gitSha1) {
+              const cached = getGitHubAssetCacheEntry(`${session.login}:${f.gitSha1}`);
+              if (cached) {
+                f.content = cached.content;
+                f.encoding = cached.encoding;
+                f.hashOnly = false;
+              } else {
+                needsFiles.push(f.path);
+              }
+            }
+          }
+          if (needsFiles.length > 0) {
+            res.json({ needsFiles });
+            return;
           }
         }
 
@@ -4542,11 +5837,11 @@ async function startServer() {
             | { path: string; mode: '100644'; type: 'blob'; sha: string }
             | { path: string; mode: '100644'; type: 'blob'; content: string };
 
-          let inlineByteBudget = 750_000;
+          let inlineByteBudget = 2_000_000;
           const filesNeedingBlob: Array<{ index: number; file: (typeof filesToUpload)[number] }> = [];
           const treeEntries: Array<TreeEntry | null> = filesToUpload.map((file, index) => {
             const byteLen = Buffer.byteLength(file.content, 'utf8');
-            if (file.encoding === 'base64' || byteLen > 65_536 || byteLen > inlineByteBudget) {
+            if (file.encoding === 'base64' || byteLen > 120_000 || byteLen > inlineByteBudget) {
               filesNeedingBlob.push({ index, file });
               return null;
             }
@@ -4559,7 +5854,7 @@ async function startServer() {
             };
           });
 
-          const BLOB_CONCURRENCY = 8;
+          const BLOB_CONCURRENCY = 12;
           for (let i = 0; i < filesNeedingBlob.length; i += BLOB_CONCURRENCY) {
             const batch = filesNeedingBlob.slice(i, i + BLOB_CONCURRENCY);
             await Promise.all(
@@ -4686,12 +5981,11 @@ async function startServer() {
       let pagesUrl: string | undefined;
       if (enableGitHubPages && (!cleanDir || cleanDir === 'docs')) {
         const pagesPath = cleanDir === 'docs' ? '/docs' : '/';
-        const existingPagesRes = await githubFetch(
-          `/repos/${owner}/${repo}/pages`,
-          session.accessToken,
-          {},
-          8000,
-        ).catch(() => null);
+        const existingPagesRes =
+          prefetchedPagesRes ??
+          (await githubFetch(`/repos/${owner}/${repo}/pages`, session.accessToken, {}, 8000).catch(
+            () => null,
+          ));
         if (existingPagesRes && existingPagesRes.ok) {
           const existingPages = (await existingPagesRes.json().catch(() => ({}))) as {
             html_url?: string;
@@ -4739,6 +6033,871 @@ async function startServer() {
           : err instanceof Error
             ? err.message
             : 'Unable to sync modifications to GitHub.',
+      });
+    }
+  });
+
+  const isValidGitBranchName = (branchName: string): boolean =>
+    Boolean(branchName) &&
+    /^[a-zA-Z0-9._/-]{1,80}$/.test(branchName) &&
+    !branchName.includes('..') &&
+    !branchName.startsWith('/') &&
+    !branchName.endsWith('/') &&
+    !branchName.endsWith('.lock');
+
+  // 9. List branches for a GitHub repository
+  app.get('/api/github/branches', async (req, res) => {
+    const repoInput = typeof req.query?.repo === 'string' ? req.query.repo : '';
+    const parsed = parseRepoReference(repoInput);
+    if (!parsed) {
+      res.status(400).json({ error: 'Specify a valid repository (owner/repo).' });
+      return;
+    }
+
+    const session = getSessionFromReq(req);
+    try {
+      const remoteRefs = await fetchGitRemoteRefs(parsed.owner, parsed.repo, session?.accessToken);
+      if (remoteRefs && remoteRefs.branches.length > 0 && !session?.accessToken) {
+        res.json({
+          repoFullName: `${parsed.owner}/${parsed.repo}`,
+          defaultBranch: remoteRefs.defaultBranch,
+          branches: remoteRefs.branches,
+        });
+        return;
+      }
+
+      const [repoRes, branchesRes] = await Promise.all([
+        githubFetch(`/repos/${parsed.owner}/${parsed.repo}`, session?.accessToken),
+        githubFetch(
+          `/repos/${parsed.owner}/${parsed.repo}/branches?per_page=100`,
+          session?.accessToken,
+        ),
+      ]);
+      if (!repoRes.ok) {
+        if (remoteRefs) {
+          res.json({
+            repoFullName: `${parsed.owner}/${parsed.repo}`,
+            defaultBranch: remoteRefs.defaultBranch,
+            branches: remoteRefs.branches,
+          });
+          return;
+        }
+        res.status(repoRes.status === 404 ? 404 : 400).json({
+          error:
+            repoRes.status === 404
+              ? 'Repository not found or missing access permissions.'
+              : 'Unable to read repository branches.',
+        });
+        return;
+      }
+
+      const repoMeta = (await repoRes.json()) as { default_branch?: string };
+      const defaultBranch = repoMeta.default_branch || remoteRefs?.defaultBranch || 'main';
+      const rawBranches = branchesRes.ok
+        ? ((await branchesRes.json()) as Array<{
+            name: string;
+            protected?: boolean;
+            commit?: { sha?: string };
+          }>)
+        : [];
+
+      const branches =
+        rawBranches.length > 0
+          ? rawBranches.map((b) => ({
+              name: b.name,
+              sha: b.commit?.sha || '',
+              shortSha: (b.commit?.sha || '').slice(0, 7),
+              protected: Boolean(b.protected),
+            }))
+          : remoteRefs?.branches || [];
+
+      res.json({
+        repoFullName: `${parsed.owner}/${parsed.repo}`,
+        defaultBranch,
+        branches,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load GitHub branches.' });
+    }
+  });
+
+  // 10. Create a new branch from an existing branch in GitHub
+  app.post('/api/github/branch', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const session = getSessionFromReq(req);
+    if (!session) {
+      res.status(401).json({ error: 'Connect your GitHub account first to create branches.' });
+      return;
+    }
+
+    const parsed = parseRepoReference(
+      typeof req.body?.repoFullName === 'string' ? req.body.repoFullName : '',
+    );
+    const branchName = typeof req.body?.branchName === 'string' ? req.body.branchName.trim() : '';
+    const fromBranchInput =
+      typeof req.body?.fromBranch === 'string' ? req.body.fromBranch.trim() : '';
+
+    if (!parsed) {
+      res.status(400).json({ error: 'Valid repository (owner/repo) is required.' });
+      return;
+    }
+    if (!isValidGitBranchName(branchName)) {
+      res.status(400).json({ error: 'Enter a valid Git branch name.' });
+      return;
+    }
+    if (fromBranchInput && !isValidGitBranchName(fromBranchInput)) {
+      res.status(400).json({ error: 'Invalid source branch name.' });
+      return;
+    }
+
+    try {
+      let sourceBranch = fromBranchInput;
+      if (!sourceBranch) {
+        const repoRes = await githubFetch(
+          `/repos/${parsed.owner}/${parsed.repo}`,
+          session.accessToken,
+        );
+        if (!repoRes.ok) throw new Error('Unable to read target repository.');
+        const repoMeta = (await repoRes.json()) as { default_branch?: string };
+        sourceBranch = repoMeta.default_branch || 'main';
+      }
+
+      const refRes = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}/git/ref/heads/${encodeURIComponent(sourceBranch)}`,
+        session.accessToken,
+      );
+      if (!refRes.ok) {
+        throw new Error(`Base branch "${sourceBranch}" does not exist on GitHub yet.`);
+      }
+      const refData = (await refRes.json()) as { object?: { sha?: string } };
+      const baseSha = refData.object?.sha;
+      if (!baseSha) {
+        throw new Error('Could not resolve base branch commit SHA.');
+      }
+
+      const createRefRes = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}/git/refs`,
+        session.accessToken,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ref: `refs/heads/${branchName}`,
+            sha: baseSha,
+          }),
+        },
+      );
+      if (!createRefRes.ok) {
+        const errBody = (await createRefRes.json().catch(() => ({}))) as { message?: string };
+        throw new Error(errBody.message || `Could not create branch "${branchName}".`);
+      }
+
+      res.json({
+        repoFullName: `${parsed.owner}/${parsed.repo}`,
+        branch: branchName,
+        sha: baseSha,
+        shortSha: baseSha.slice(0, 7),
+        fromBranch: sourceBranch,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to create branch on GitHub.',
+      });
+    }
+  });
+
+  // 11. Pull files from a specific GitHub repository branch into workspace
+  app.post('/api/github/pull', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const parsed = parseRepoReference(
+      typeof req.body?.repoFullName === 'string'
+        ? req.body.repoFullName
+        : typeof req.body?.repo === 'string'
+          ? req.body.repo
+          : '',
+    );
+    if (!parsed) {
+      res.status(400).json({ error: 'Valid GitHub repository (owner/repo) is required.' });
+      return;
+    }
+
+    const branch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const targetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir.trim() : '';
+
+    if (branch && !isValidGitBranchName(branch)) {
+      res.status(400).json({ error: 'Invalid Git branch name.' });
+      return;
+    }
+    if (targetDir.includes('..')) {
+      res.status(400).json({ error: 'Subfolder path cannot contain "..".' });
+      return;
+    }
+
+    const session = getSessionFromReq(req);
+    try {
+      const pulled = await extractWebsiteFilesFromRepo(
+        parsed.owner,
+        parsed.repo,
+        session?.accessToken,
+        { branch: branch || undefined, targetDir: targetDir || undefined, allowAnyRepoFiles: true },
+      );
+      res.json({
+        repoFullName: `${parsed.owner}/${parsed.repo}`,
+        branch: pulled.branch,
+        commitSha: pulled.commitSha,
+        shortSha: pulled.shortSha,
+        commitMessage: pulled.commitMessage,
+        commitDate: pulled.commitDate,
+        files: pulled.files,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to pull commits from GitHub.',
+      });
+    }
+  });
+
+  // 12. Compute pre-push diff between workspace files and remote GitHub branch
+  app.post('/api/github/diff', async (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const parsed = parseRepoReference(
+      typeof req.body?.repoFullName === 'string' ? req.body.repoFullName : '',
+    );
+    if (!parsed) {
+      res.status(400).json({ error: 'Select a valid repository (owner/repo) to compare.' });
+      return;
+    }
+    const branchInput = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const targetDirRaw = typeof req.body?.targetDir === 'string' ? req.body.targetDir.trim() : '';
+    if (branchInput && !isValidGitBranchName(branchInput)) {
+      res.status(400).json({ error: 'Invalid Git branch name.' });
+      return;
+    }
+    if (targetDirRaw.includes('..')) {
+      res.status(400).json({ error: 'Target subfolder cannot contain "..".' });
+      return;
+    }
+
+    const cleanDir = targetDirRaw
+      .replace(/^\/+|\/+$/g, '')
+      .split('/')
+      .filter((seg: string) => Boolean(seg) && seg !== '.' && seg !== '..')
+      .join('/');
+    const prefix = cleanDir ? `${cleanDir}/` : '';
+
+    const incomingFiles: Array<{
+      path: string;
+      content: string;
+      encoding: 'utf-8' | 'base64';
+      gitSha1?: string;
+    }> = Array.isArray(req.body?.files)
+      ? (req.body.files as Array<{ path?: unknown; content?: unknown; encoding?: unknown; gitSha1?: unknown }>)
+          .filter((f): f is { path: string; content?: unknown; encoding?: unknown; gitSha1?: unknown } => typeof f?.path === 'string')
+          .map((f) => {
+            const encoding: 'utf-8' | 'base64' = f.encoding === 'base64' ? 'base64' : 'utf-8';
+            const cleanPath = f.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            const maxLen = encoding === 'base64' ? 4_000_000 : 1_200_000;
+            return {
+              path: cleanPath,
+              content: typeof f.content === 'string' ? f.content.slice(0, maxLen) : '',
+              encoding,
+              gitSha1:
+                typeof f.gitSha1 === 'string' && /^[a-f0-9]{40}$/i.test(f.gitSha1)
+                  ? f.gitSha1.toLowerCase()
+                  : undefined,
+            };
+          })
+          .filter((f) => f.path && !f.path.includes('..') && !f.path.startsWith('.git/'))
+          .slice(0, 200)
+      : [];
+
+    const session = getSessionFromReq(req);
+    try {
+      const repoRes = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}`,
+        session?.accessToken,
+      );
+      if (!repoRes.ok) {
+        res.status(repoRes.status === 404 ? 404 : 400).json({
+          error:
+            repoRes.status === 404
+              ? 'Repository not found or requires authentication.'
+              : 'Unable to read target repository.',
+        });
+        return;
+      }
+      const repoMeta = (await repoRes.json()) as { default_branch?: string };
+      const targetBranch = branchInput || repoMeta.default_branch || 'main';
+
+      const refRes = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}/git/ref/heads/${encodeURIComponent(targetBranch)}`,
+        session?.accessToken,
+      );
+
+      if (!refRes.ok) {
+        // New branch or empty repository: all local files will be added
+        const entries = incomingFiles.map((f) => ({
+          path: f.path,
+          status: 'added' as const,
+          isBinary: f.encoding === 'base64',
+          localContent: f.encoding === 'utf-8' ? f.content : '',
+          remoteContent: '',
+        }));
+        res.json({
+          repoFullName: `${parsed.owner}/${parsed.repo}`,
+          branch: targetBranch,
+          baseSha: '',
+          shortSha: '',
+          existsOnRemote: false,
+          entries,
+        });
+        return;
+      }
+
+      const refData = (await refRes.json()) as { object?: { sha?: string } };
+      const baseSha = refData.object?.sha || '';
+      const commitRes = await githubFetch(
+        `/repos/${parsed.owner}/${parsed.repo}/git/commits/${baseSha}`,
+        session?.accessToken,
+      );
+      const commitJson = commitRes.ok
+        ? ((await commitRes.json()) as { tree?: { sha?: string } })
+        : {};
+      const baseTreeSha = commitJson.tree?.sha || '';
+
+      const treeRes = baseTreeSha
+        ? await githubFetch(
+            `/repos/${parsed.owner}/${parsed.repo}/git/trees/${baseTreeSha}?recursive=1`,
+            session?.accessToken,
+          )
+        : null;
+      const treeJson =
+        treeRes && treeRes.ok
+          ? ((await treeRes.json()) as { tree?: GitTreeItem[] })
+          : { tree: [] as GitTreeItem[] };
+
+      const remoteByRelPath = new Map<string, GitTreeItem>();
+      for (const item of treeJson.tree || []) {
+        if (item.type !== 'blob' || !item.path) continue;
+        if (prefix && !item.path.startsWith(prefix)) continue;
+        const rel = prefix ? item.path.slice(prefix.length) : item.path;
+        if (!rel || rel.startsWith('.git/') || rel.includes('node_modules/')) continue;
+        remoteByRelPath.set(rel, item);
+      }
+
+      const computeSha1 = (f: (typeof incomingFiles)[number]): string => {
+        if (f.gitSha1) return f.gitSha1;
+        const buf =
+          f.encoding === 'base64'
+            ? Buffer.from(f.content, 'base64')
+            : Buffer.from(f.content, 'utf8');
+        return crypto
+          .createHash('sha1')
+          .update(`blob ${buf.length}\0`)
+          .update(buf)
+          .digest('hex');
+      };
+
+      const binaryExtRegex =
+        /\.(png|jpe?g|gif|webp|ico|avif|woff2?|ttf|otf|eot|glb|bin|stl|fbx|usdz|ktx2|hdr|exr|wasm|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
+
+      interface DiffEntry {
+        path: string;
+        status: 'added' | 'modified' | 'remote_only' | 'unchanged';
+        isBinary: boolean;
+        localContent: string;
+        remoteContent: string;
+      }
+
+      const entries: DiffEntry[] = [];
+      const remoteFetchQueue: Array<{ idx: number; sha: string; isBinary: boolean }> = [];
+      const seenPaths = new Set<string>();
+
+      for (const f of incomingFiles) {
+        seenPaths.add(f.path);
+        const remoteItem = remoteByRelPath.get(f.path);
+        const isBinary = f.encoding === 'base64' || binaryExtRegex.test(f.path);
+        if (!remoteItem) {
+          entries.push({
+            path: f.path,
+            status: 'added',
+            isBinary,
+            localContent: isBinary ? '' : f.content,
+            remoteContent: '',
+          });
+          continue;
+        }
+        const localSha = computeSha1(f);
+        if (remoteItem.sha && localSha === remoteItem.sha) {
+          entries.push({
+            path: f.path,
+            status: 'unchanged',
+            isBinary,
+            localContent: '',
+            remoteContent: '',
+          });
+          continue;
+        }
+        const idx = entries.length;
+        entries.push({
+          path: f.path,
+          status: 'modified',
+          isBinary,
+          localContent: isBinary ? '' : f.content,
+          remoteContent: '',
+        });
+        if (!isBinary && remoteItem.sha && remoteFetchQueue.length < 40) {
+          remoteFetchQueue.push({ idx, sha: remoteItem.sha, isBinary });
+        }
+      }
+
+      // Track remote-only files not present in local workspace
+      for (const [relPath, remoteItem] of remoteByRelPath.entries()) {
+        if (seenPaths.has(relPath)) continue;
+        const isBinary = binaryExtRegex.test(relPath);
+        entries.push({
+          path: relPath,
+          status: 'remote_only',
+          isBinary,
+          localContent: '',
+          remoteContent: '',
+        });
+        if (
+          !isBinary &&
+          remoteItem.sha &&
+          typeof remoteItem.size === 'number' &&
+          remoteItem.size <= 350_000 &&
+          remoteFetchQueue.length < 45
+        ) {
+          remoteFetchQueue.push({ idx: entries.length - 1, sha: remoteItem.sha, isBinary: false });
+        }
+      }
+
+      // Fetch remote text contents concurrently for changed/remote-only text files only
+      let cursor = 0;
+      const runDiffFetchWorker = async () => {
+        while (cursor < remoteFetchQueue.length) {
+          const task = remoteFetchQueue[cursor++];
+          try {
+            const blobRes = await githubFetch(
+              `/repos/${parsed.owner}/${parsed.repo}/git/blobs/${task.sha}`,
+              session?.accessToken,
+            );
+            if (!blobRes.ok) continue;
+            const blobData = (await blobRes.json()) as { content?: string; encoding?: string };
+            if (blobData.content && blobData.encoding === 'base64') {
+              entries[task.idx].remoteContent = Buffer.from(
+                blobData.content.replace(/\s+/g, ''),
+                'base64',
+              )
+                .toString('utf8')
+                .slice(0, 600_000);
+            }
+          } catch {
+            // Skip unreadable blob cleanly
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(8, Math.max(1, remoteFetchQueue.length)) }, () =>
+          runDiffFetchWorker(),
+        ),
+      );
+
+      res.json({
+        repoFullName: `${parsed.owner}/${parsed.repo}`,
+        branch: targetBranch,
+        baseSha,
+        shortSha: baseSha.slice(0, 7),
+        existsOnRemote: true,
+        entries,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to compute repository diff.',
+      });
+    }
+  });
+
+  // ============================================================================
+  // NPM Package Registry Search & Bundle Size Lookup
+  // ============================================================================
+  const NPM_PACKAGE_NAME_REGEX =
+    /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
+  const NPM_VERSION_REGEX = /^[a-z0-9._+-]{1,40}$/i;
+
+  const npmSearchCache = new Map<string, { expiresAt: number; payload: unknown }>();
+  const npmSizeCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+  app.get('/api/npm/search', async (req, res) => {
+    const rawQuery = typeof req.query?.q === 'string' ? req.query.q.trim() : '';
+    if (!rawQuery || rawQuery.length > 120) {
+      res.status(400).json({ error: 'Enter a valid npm search query (1-120 characters).' });
+      return;
+    }
+
+    const cacheKey = rawQuery.toLowerCase();
+    const cached = npmSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    try {
+      const upstream = await fetch(
+        `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(rawQuery)}&size=25&popularity=0.75&quality=0.15&maintenance=0.1`,
+        {
+          headers: { Accept: 'application/json', 'User-Agent': 'Lostatom-IDE' },
+          signal: AbortSignal.timeout(7000),
+        },
+      );
+      if (!upstream.ok) {
+        res.status(502).json({ error: 'npm registry search is temporarily unavailable.' });
+        return;
+      }
+      const data = (await upstream.json()) as {
+        objects?: Array<{
+          package?: {
+            name?: string;
+            version?: string;
+            description?: string;
+            date?: string;
+            links?: { npm?: string; homepage?: string; repository?: string };
+            publisher?: { username?: string };
+          };
+          score?: { final?: number; detail?: { popularity?: number } };
+        }>;
+      };
+
+      const qLower = rawQuery.toLowerCase();
+      const packages = (data.objects || [])
+        .map((obj) => {
+          const pkg = obj.package;
+          if (!pkg?.name || !pkg?.version) return null;
+          const nameLower = pkg.name.toLowerCase();
+          const rankBoost =
+            nameLower === qLower
+              ? 10
+              : nameLower.startsWith(qLower)
+                ? 3
+                : nameLower.includes(qLower)
+                  ? 1
+                  : 0;
+          return {
+            name: pkg.name,
+            version: pkg.version,
+            description: pkg.description || '',
+            date: pkg.date || '',
+            publisherName: pkg.publisher?.username || '',
+            npmUrl: pkg.links?.npm || `https://www.npmjs.com/package/${pkg.name}`,
+            homepage: pkg.links?.homepage || '',
+            popularity: Math.round((obj.score?.detail?.popularity || 0) * 100),
+            _sortScore: rankBoost + (obj.score?.final || 0),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => b._sortScore - a._sortScore)
+        .map(({ _sortScore: _ignored, ...rest }) => rest);
+
+      const payload = { packages };
+      npmSearchCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60 * 1000, payload });
+      if (npmSearchCache.size > 100) {
+        const oldestKey = npmSearchCache.keys().next().value;
+        if (oldestKey) npmSearchCache.delete(oldestKey);
+      }
+      res.json(payload);
+    } catch {
+      res.status(504).json({ error: 'Timed out contacting npm registry.' });
+    }
+  });
+
+  app.get('/api/npm/size', async (req, res) => {
+    const rawName = typeof req.query?.name === 'string' ? req.query.name.trim() : '';
+    const rawVersion = typeof req.query?.version === 'string' ? req.query.version.trim() : '';
+
+    if (
+      !rawName ||
+      rawName.length > 120 ||
+      rawName.includes('..') ||
+      !NPM_PACKAGE_NAME_REGEX.test(rawName)
+    ) {
+      res.status(400).json({ error: 'Invalid npm package name.' });
+      return;
+    }
+    if (rawVersion && (rawVersion.includes('..') || !NPM_VERSION_REGEX.test(rawVersion))) {
+      res.status(400).json({ error: 'Invalid package version.' });
+      return;
+    }
+
+    const pkgSpec = rawVersion ? `${rawName}@${rawVersion}` : rawName;
+    const cacheKey = pkgSpec.toLowerCase();
+    const cached = npmSizeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const encodedName = encodeURIComponent(rawName);
+    const versionSegment = rawVersion ? encodeURIComponent(rawVersion) : 'latest';
+
+    try {
+      const [bundleRes, registryRes, downloadsRes] = await Promise.all([
+        fetch(
+          `https://bundlephobia.com/api/size?package=${encodeURIComponent(pkgSpec)}`,
+          {
+            headers: { Accept: 'application/json', 'User-Agent': 'Lostatom-IDE' },
+            signal: AbortSignal.timeout(7000),
+          },
+        ).catch(() => null),
+        fetch(`https://registry.npmjs.org/${encodedName}/${versionSegment}`, {
+          headers: { Accept: 'application/json', 'User-Agent': 'Lostatom-IDE' },
+          signal: AbortSignal.timeout(5500),
+        }).catch(() => null),
+        fetch(`https://api.npmjs.org/downloads/point/last-month/${encodedName}`, {
+          headers: { Accept: 'application/json', 'User-Agent': 'Lostatom-IDE' },
+          signal: AbortSignal.timeout(4500),
+        }).catch(() => null),
+      ]);
+
+      const regMeta =
+        registryRes && registryRes.ok
+          ? ((await registryRes.json().catch(() => null)) as {
+              name?: string;
+              version?: string;
+              description?: string;
+              license?: string | { type?: string };
+              types?: string;
+              typings?: string;
+              module?: string;
+              dependencies?: Record<string, string>;
+              dist?: { unpackedSize?: number };
+            } | null)
+          : null;
+
+      const bundleData =
+        bundleRes && bundleRes.ok
+          ? ((await bundleRes.json().catch(() => null)) as {
+              name?: string;
+              version?: string;
+              description?: string;
+              size?: number;
+              gzip?: number;
+              dependencyCount?: number;
+              hasJSModule?: boolean | string;
+              hasSideEffects?: boolean;
+            } | null)
+          : null;
+
+      const downloadsData =
+        downloadsRes && downloadsRes.ok
+          ? ((await downloadsRes.json().catch(() => null)) as {
+              downloads?: number;
+            } | null)
+          : null;
+
+      if (!bundleData && !regMeta) {
+        res.status(404).json({ error: `Package "${pkgSpec}" metadata could not be loaded.` });
+        return;
+      }
+
+      const regDepsCount = regMeta?.dependencies ? Object.keys(regMeta.dependencies).length : 0;
+      const hasTypes = Boolean(
+        regMeta?.types ||
+          regMeta?.typings ||
+          rawName.startsWith('@types/'),
+      );
+      const licenseText =
+        typeof regMeta?.license === 'string'
+          ? regMeta.license
+          : regMeta?.license?.type || '';
+
+      const payload = {
+        ok: true,
+        name: bundleData?.name || regMeta?.name || rawName,
+        version: bundleData?.version || regMeta?.version || rawVersion || 'latest',
+        description: bundleData?.description || regMeta?.description || '',
+        size: typeof bundleData?.size === 'number' ? bundleData.size : null,
+        gzip: typeof bundleData?.gzip === 'number' ? bundleData.gzip : null,
+        unpackedSize:
+          typeof regMeta?.dist?.unpackedSize === 'number' ? regMeta.dist.unpackedSize : null,
+        downloads:
+          typeof downloadsData?.downloads === 'number' ? downloadsData.downloads : null,
+        dependencyCount:
+          typeof bundleData?.dependencyCount === 'number'
+            ? bundleData.dependencyCount
+            : regDepsCount,
+        hasJSModule: Boolean(bundleData?.hasJSModule || regMeta?.module),
+        hasTypes,
+        license: licenseText,
+        source: bundleData ? 'bundlephobia' : 'registry',
+      };
+
+      npmSizeCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      if (npmSizeCache.size > 150) {
+        const oldestKey = npmSizeCache.keys().next().value;
+        if (oldestKey) npmSizeCache.delete(oldestKey);
+      }
+      res.json(payload);
+    } catch {
+      res.status(504).json({ error: 'Timed out checking package bundle size.' });
+    }
+  });
+
+  const npmBundleCache = new Map<
+    string,
+    { expiresAt: number; payload: { ok: true; name: string; version: string; filename: string; code: string; sizeBytes: number; sourceUrl: string } }
+  >();
+
+  app.get('/api/npm/bundle', async (req, res) => {
+    const rawName = typeof req.query?.name === 'string' ? req.query.name.trim() : '';
+    const rawVersion = typeof req.query?.version === 'string' ? req.query.version.trim() : '';
+
+    if (
+      !rawName ||
+      rawName.length > 120 ||
+      rawName.includes('..') ||
+      !NPM_PACKAGE_NAME_REGEX.test(rawName)
+    ) {
+      res.status(400).json({ error: 'Invalid npm package name.' });
+      return;
+    }
+    if (rawVersion && (rawVersion.includes('..') || !NPM_VERSION_REGEX.test(rawVersion))) {
+      res.status(400).json({ error: 'Invalid package version.' });
+      return;
+    }
+
+    const pkgSpec = rawVersion ? `${rawName}@${rawVersion}` : rawName;
+    const cacheKey = pkgSpec.toLowerCase();
+    const cached = npmBundleCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const safeFileBase =
+      rawName
+        .replace(/^@/, '')
+        .replace(/\//g, '-')
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'module';
+    const filename = `${safeFileBase}.mjs`;
+    const MAX_BUNDLE_BYTES = 6 * 1024 * 1024;
+
+    const readTextBounded = async (upstream: Response): Promise<string> => {
+      const lenHeader = Number(upstream.headers.get('content-length') || 0);
+      if (Number.isFinite(lenHeader) && lenHeader > MAX_BUNDLE_BYTES) {
+        throw new Error('Module bundle exceeds 6 MB download limit.');
+      }
+      const text = await upstream.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_BUNDLE_BYTES) {
+        throw new Error('Module bundle exceeds 6 MB download limit.');
+      }
+      return text;
+    };
+
+    const rewriteRootRelativeImports = (source: string, origin: string): string =>
+      source.replace(
+        /(\b(?:from|import)\s*(?:\*\s*from\s*)?|\bimport\s*\(\s*)(["'])\/([^"'\n]+)\2/g,
+        (_m, prefix: string, quote: string, relPath: string) =>
+          `${prefix}${quote}${origin}/${relPath}${quote}`,
+      );
+
+    try {
+      const encodedSpec = rawVersion
+        ? `${rawName.split('/').map(encodeURIComponent).join('/')}@${encodeURIComponent(rawVersion)}`
+        : rawName.split('/').map(encodeURIComponent).join('/');
+
+      let finalCode = '';
+      let sourceUrl = `https://esm.sh/${encodedSpec}?standalone&target=es2022`;
+      let resolvedVersion = rawVersion || 'latest';
+
+      // Primary: esm.sh standalone ESM bundle
+      try {
+        const esmRes = await fetch(sourceUrl, {
+          headers: { Accept: 'application/javascript, text/javascript, */*', 'User-Agent': 'Lostatom-IDE' },
+          signal: AbortSignal.timeout(14000),
+        });
+        if (esmRes.ok) {
+          let code = await readTextBounded(esmRes);
+          // esm.sh often returns a tiny entry shim like: export * from "/nanoid@5.0.9/es2022/nanoid.mjs";
+          const entryOnlyMatch =
+            code.length < 900
+              ? code.match(/export\s+\*\s+from\s+["'](\/[^"']+\.mjs(?:\?[^"']*)?)["']\s*;?/)
+              : null;
+          if (entryOnlyMatch?.[1]) {
+            const innerPath = entryOnlyMatch[1];
+            const innerUrl = `https://esm.sh${innerPath}${innerPath.includes('?') ? '&' : '?'}standalone&target=es2022`;
+            const verMatch = innerPath.match(/@([0-9]+\.[0-9]+\.[0-9]+[^/]*)\//);
+            if (verMatch?.[1]) resolvedVersion = verMatch[1];
+            const innerRes = await fetch(innerUrl, {
+              headers: { Accept: 'application/javascript, text/javascript, */*', 'User-Agent': 'Lostatom-IDE' },
+              signal: AbortSignal.timeout(14000),
+            });
+            if (innerRes.ok) {
+              code = await readTextBounded(innerRes);
+              sourceUrl = innerUrl;
+            }
+          }
+          if (code.trim()) {
+            finalCode = rewriteRootRelativeImports(code, 'https://esm.sh');
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('6 MB')) {
+          res.status(413).json({ error: err.message });
+          return;
+        }
+      }
+
+      // Fallback: jsDelivr +esm
+      if (!finalCode) {
+        const jsdUrl = `https://cdn.jsdelivr.net/npm/${encodedSpec}/+esm`;
+        const jsdRes = await fetch(jsdUrl, {
+          headers: { Accept: 'application/javascript, text/javascript, */*', 'User-Agent': 'Lostatom-IDE' },
+          signal: AbortSignal.timeout(14000),
+        });
+        if (jsdRes.ok) {
+          const code = await readTextBounded(jsdRes);
+          if (code.trim()) {
+            finalCode = rewriteRootRelativeImports(code, 'https://cdn.jsdelivr.net');
+            sourceUrl = jsdUrl;
+          }
+        }
+      }
+
+      if (!finalCode) {
+        res.status(404).json({ error: `Could not download ESM bundle for "${pkgSpec}".` });
+        return;
+      }
+
+      const payload = {
+        ok: true as const,
+        name: rawName,
+        version: resolvedVersion,
+        filename,
+        code: finalCode,
+        sizeBytes: Buffer.byteLength(finalCode, 'utf8'),
+        sourceUrl,
+      };
+      npmBundleCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      if (npmBundleCache.size > 40) {
+        const oldestKey = npmBundleCache.keys().next().value;
+        if (oldestKey) npmBundleCache.delete(oldestKey);
+      }
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch standalone module bundle.',
       });
     }
   });
@@ -6216,6 +8375,62 @@ async function startServer() {
     }
   });
 
+  const LINUX_IMAGE_SOURCES: Record<string, string> = {
+    'buildroot-bzimage.bin': 'https://i.copy.sh/buildroot-bzimage.bin',
+    'buildroot-bzimage68.bin': 'https://i.copy.sh/buildroot-bzimage68.bin',
+    'linux4.iso': 'https://i.copy.sh/linux4.iso',
+  };
+  const linuxImageDownloads = new Map<string, Promise<string>>();
+
+  app.get('/api/linux/image/:imageId', async (req, res) => {
+    const imageId = String(req.params.imageId || '').trim();
+    const upstreamUrl = LINUX_IMAGE_SOURCES[imageId];
+    if (!upstreamUrl) {
+      res.status(404).json({ error: 'Unknown Linux image.' });
+      return;
+    }
+
+    try {
+      const cacheDir = path.join(os.tmpdir(), 'lostatom-v86-images');
+      const cachedPath = path.join(cacheDir, imageId);
+      if (!fs.existsSync(cachedPath)) {
+        let inflight = linuxImageDownloads.get(imageId);
+        if (!inflight) {
+          inflight = (async () => {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            const upstream = await fetch(upstreamUrl, {
+              headers: { 'User-Agent': 'LostAtom-Linux-Runner/1.0' },
+              signal: AbortSignal.timeout(120000),
+            });
+            if (!upstream.ok) {
+              throw new Error(`Upstream image fetch failed (${upstream.status})`);
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            if (buf.byteLength < 1024 * 1024) {
+              throw new Error('Downloaded Linux image appears incomplete.');
+            }
+            const tmpPath = `${cachedPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+            fs.writeFileSync(tmpPath, buf);
+            fs.renameSync(tmpPath, cachedPath);
+            return cachedPath;
+          })().finally(() => {
+            linuxImageDownloads.delete(imageId);
+          });
+          linuxImageDownloads.set(imageId, inflight);
+        }
+        await inflight;
+      }
+
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(cachedPath);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch Linux OS image.',
+      });
+    }
+  });
+
   app.use(
     '/api',
     (
@@ -6252,8 +8467,19 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders(res, filePath) {
+            if (filePath.endsWith(`${path.sep}index.html`)) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+            }
+          },
+        }),
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
@@ -6261,6 +8487,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    warmUpServerBundler();
   });
 }
 

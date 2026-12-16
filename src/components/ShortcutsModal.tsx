@@ -120,6 +120,11 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
         category: 'Navigation & Panels',
         items: [
           {
+            label: 'Command Terminal',
+            description: 'Run any workspace feature, file action, Git, or npm command',
+            combos: [{ keys: [modKey, 'K'] }, { keys: [modKey, 'Shift', 'P'] }],
+          },
+          {
             label: 'Keyboard shortcuts',
             description: 'Show or hide this command reference anywhere',
             combos: [{ keys: [modKey, '/'] }],

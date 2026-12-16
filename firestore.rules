@@ -363,6 +363,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation helper: WorkspaceMessage (Real-Time Team Chat)
+    function isValidWorkspaceMessage(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'senderUid', 'senderName', 'senderColor',
+          'body', 'filePath', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'senderUid', 'senderName', 'senderColor',
+          'body', 'filePath', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId is string && isValidId(data.workspaceId)
+        && data.senderUid is string && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.senderColor is string && data.senderColor.size() >= 4 && data.senderColor.size() <= 16
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1500
+        && data.filePath is string && data.filePath.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation helper: CommunityPost
     function isValidCommunityPost(data) {
       return data.keys().hasAll([
@@ -862,6 +882,46 @@ service cloud.firestore {
           && isValidId(workspaceId)
           && isValidId(todoId)
           && canEditWorkspace(workspaceId);
+      }
+
+      // Real-Time Team Text Chat inside Collaborative Workspace
+      match /messages/{messageId} {
+        allow get: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(messageId)
+          && canReadWorkspace(workspaceId);
+        allow list: if isVerified()
+          && resource.data.workspaceId == workspaceId
+          && canReadWorkspace(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(messageId)
+          && isValidWorkspaceMessage(incoming())
+          && incoming().workspaceId == workspaceId
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && canReadWorkspace(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(messageId)
+          && isValidWorkspaceMessage(incoming())
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().senderUid == existing().senderUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && canReadWorkspace(workspaceId)
+          && existing().senderUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(messageId)
+          && canReadWorkspace(workspaceId)
+          && (
+            isAdmin() ||
+            existing().senderUid == request.auth.uid ||
+            isWorkspaceOwner(workspaceId)
+          );
       }
     }
 

@@ -18,6 +18,8 @@ export interface KeyboardShortcutHandlers {
   onFindInFiles?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Shift + H */
   onCodeSwap?: () => boolean | void;
+  /** Triggered on Cmd/Ctrl + K or Cmd/Ctrl + Shift + P */
+  onToggleCommandTerminal?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Z (outside inputs) */
   onUndo?: () => boolean | void;
   /** Triggered on Cmd/Ctrl + Shift + Z or Cmd/Ctrl + Y (outside inputs) */
@@ -56,6 +58,14 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
       if (isMod && e.shiftKey) {
         const lowerKey = e.key.toLowerCase();
+        if (lowerKey === 'p' && current.onToggleCommandTerminal) {
+          const handled = current.onToggleCommandTerminal();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
         if (lowerKey === 'f' && current.onFindInFiles) {
           const handled = current.onFindInFiles();
           if (handled !== false) {
@@ -114,6 +124,15 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers): void {
 
         if (lowerKey === 'b' && current.onToggleLibrary) {
           const handled = current.onToggleLibrary();
+          if (handled !== false) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
+
+        if (lowerKey === 'k' && current.onToggleCommandTerminal) {
+          const handled = current.onToggleCommandTerminal();
           if (handled !== false) {
             e.preventDefault();
             e.stopPropagation();

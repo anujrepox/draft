@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useDeferredValue, useMemo, useRef } from 'react';
 import {
   Eye,
   EyeOff,
@@ -349,7 +349,7 @@ function formatRelativeAgo(tsMs: number): string {
   return `${hrs}h ago`;
 }
 
-export const CodeEditor: React.FC<CodeEditorProps> = ({
+const CodeEditorInner: React.FC<CodeEditorProps> = ({
   value,
   onChange,
   fileName,
@@ -490,9 +490,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const activeLanguage: CodeLanguage =
     overrideLang === 'auto' ? detected.language : overrideLang;
 
+  const deferredValueForSymbols = useDeferredValue(value);
   const documentSymbols = useMemo(
-    () => (autoSuggestEnabled && !readOnly ? extractDocumentSymbols(value) : []),
-    [value, autoSuggestEnabled, readOnly],
+    () =>
+      autoSuggestEnabled && !readOnly && deferredValueForSymbols.length <= 120_000
+        ? extractDocumentSymbols(deferredValueForSymbols)
+        : [],
+    [deferredValueForSymbols, autoSuggestEnabled, readOnly],
   );
 
   const refreshCompletions = (
@@ -558,19 +562,24 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return { ...BASE_TOKEN_CLASSES, ...overrides };
   }, [activeLanguage, colorTemplate]);
 
+  const isHugeFile = value.length > 160_000;
   const tokens = useMemo(
-    () => tokenizeCode(value, activeLanguage),
-    [value, activeLanguage],
+    () => (isHugeFile ? [] : tokenizeCode(value, activeLanguage)),
+    [value, activeLanguage, isHugeFile],
   );
 
   const renderedTokenNodes = useMemo(
     () =>
-      tokens.map((token, idx) => (
-        <span key={idx} className={tokenClasses[token.type]}>
-          {token.value}
-        </span>
-      )),
-    [tokens, tokenClasses],
+      isHugeFile ? (
+        <span className={tokenClasses.plain}>{value}</span>
+      ) : (
+        tokens.map((token, idx) => (
+          <span key={idx} className={tokenClasses[token.type]}>
+            {token.value}
+          </span>
+        ))
+      ),
+    [isHugeFile, value, tokens, tokenClasses],
   );
 
   const linesArray = useMemo(() => (value ? value.split('\n') : ['']), [value]);
@@ -1718,4 +1727,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     </div>
   );
 };
+
+export const CodeEditor = React.memo(CodeEditorInner);
 
