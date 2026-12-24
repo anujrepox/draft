@@ -47,6 +47,8 @@ export interface PreviewBundleError {
   text: string;
 }
 
+export type TailwindDarkModeStrategy = 'media' | 'class' | 'data-theme';
+
 export interface PreviewBundleSuccess {
   ok: true;
   entryPoint: string;
@@ -55,8 +57,61 @@ export interface PreviewBundleSuccess {
   cssCode: string;
   importMap: Record<string, string>;
   usesTailwind: boolean;
+  tailwindDarkMode?: TailwindDarkModeStrategy;
   inlinedEntrySrcs: string[];
   warnings: string[];
+}
+
+export function detectTailwindDarkMode(
+  files: Array<{ path: string; content: string; isBinary?: boolean }>,
+): TailwindDarkModeStrategy {
+  let hasClassToggle = false;
+  for (const f of files) {
+    if (f.isBinary || !f.content) continue;
+    const lower = f.path.toLowerCase();
+    if (/\.(css|scss|less)$/.test(lower)) {
+      const customDarkMatch = f.content.match(/@custom-variant\s+dark\b([^;]*);/i);
+      if (customDarkMatch) {
+        if (/data-theme/i.test(customDarkMatch[1])) return 'data-theme';
+        return 'class';
+      }
+      if (/\[data-theme\s*=\s*['"]?dark['"]?\]/i.test(f.content)) {
+        hasClassToggle = true;
+      }
+    }
+    if (/tailwind\.config\.(?:js|cjs|mjs|ts)$/i.test(lower)) {
+      if (/\bdarkMode\s*:\s*\[[^\]]*data-theme/i.test(f.content)) {
+        return 'data-theme';
+      }
+      if (
+        /\bdarkMode\s*:\s*(?:['"](?:class|selector)['"]|\[\s*['"](?:class|selector|variant)['"])/i.test(
+          f.content,
+        )
+      ) {
+        return 'class';
+      }
+    }
+    if (/\.(html?|js|jsx|ts|tsx|mjs|cjs|vue|svelte)$/i.test(lower)) {
+      if (
+        /classList\.(?:add|remove|toggle)\s*\(\s*['"]dark['"]/.test(f.content) ||
+        /classList\.contains\s*\(\s*['"]dark['"]\s*\)/.test(f.content) ||
+        /<html\b[^>]*\bclass\s*=\s*["'][^"']*\bdark\b/i.test(f.content)
+      ) {
+        hasClassToggle = true;
+      }
+    }
+  }
+  return hasClassToggle ? 'class' : 'media';
+}
+
+export function buildTailwindCdnTag(darkMode: TailwindDarkModeStrategy = 'media'): string {
+  if (darkMode === 'data-theme') {
+    return `<script src="https://cdn.tailwindcss.com"></script>\n  <script>window.tailwind = window.tailwind || {}; window.tailwind.config = Object.assign({}, window.tailwind.config || {}, { darkMode: ['selector', '[data-theme="dark"]'] });</script>`;
+  }
+  if (darkMode === 'class') {
+    return `<script src="https://cdn.tailwindcss.com"></script>\n  <script>window.tailwind = window.tailwind || {}; window.tailwind.config = Object.assign({}, window.tailwind.config || {}, { darkMode: 'selector' });</script>`;
+  }
+  return `<script src="https://cdn.tailwindcss.com"></script>`;
 }
 
 export interface PreviewBundleFailure {
@@ -514,11 +569,24 @@ function findVirtualFile(
       }
     }
   } else {
-    // Support bare local module imports under baseUrl, src/, or public/
+    // Support bare local module imports under baseUrl, importerTop, src/, or public/
     const stripped = sanitizeVirtualPath(cleanSpec);
     if (stripped) {
       for (const bu of aliasConfig?.baseUrls || []) {
         candidateBases.push(sanitizeVirtualPath(`${bu}/${stripped}`));
+      }
+      const importerTop = baseFilePath.includes('/') ? baseFilePath.split('/')[0] : '';
+      if (
+        importerTop &&
+        importerTop.toLowerCase() !== 'src' &&
+        importerTop.toLowerCase() !== 'public' &&
+        !stripped.toLowerCase().startsWith(`${importerTop.toLowerCase()}/`)
+      ) {
+        candidateBases.push(
+          `${importerTop}/${stripped}`,
+          `${importerTop}/src/${stripped}`,
+          `${importerTop}/public/${stripped}`,
+        );
       }
       candidateBases.push(stripped, `src/${stripped}`, `public/${stripped}`);
     }
@@ -1006,6 +1074,32 @@ function pickCodeEntry(
   const htmlScriptSrcs: string[] = [];
   const htmlMatchedFiles: VirtualBundleFile[] = [];
 
+  const ESM_IMPORT_EXPORT_RE =
+    /(?:^|[;\n\r])\s*(?:import|export)\s+(?:type\s+)?(?:[*{\w$]|['"(])|\bimport\s*\(\s*['"]/m;
+
+  const isFrameworkAppCandidate = (f: VirtualBundleFile): boolean => {
+    if (f.isBinary) return false;
+    if (/\.(tsx|jsx|vue)$/i.test(f.path)) return true;
+    if (/(^|\/)(?:App|main|index)\.(ts|js|mjs)$/i.test(f.path)) {
+      return /\bfrom\s+['"](?:react|react-dom|vue)(?:\/[^'"]*)?['"]/.test(f.content);
+    }
+    return false;
+  };
+
+  const shouldWrapFileAsAppDefault = (f: VirtualBundleFile): boolean => {
+    if (/\.(tsx|jsx|vue)$/i.test(f.path)) {
+      return !/(?:createRoot|hydrateRoot|ReactDOM\.render|createApp)\s*\(/.test(f.content);
+    }
+    if (/(^|\/)App\.(ts|js)$/i.test(f.path)) {
+      return (
+        (/\bfrom\s+['"](?:react|vue)['"]/.test(f.content) ||
+          /export\s+default\s+function\b/.test(f.content)) &&
+        !/(?:createRoot|hydrateRoot|ReactDOM\.render|createApp)\s*\(/.test(f.content)
+      );
+    }
+    return false;
+  };
+
   if (requestedEntryPath && /\.(tsx?|jsx|mts|cts|mjs|js|vue)$/i.test(requestedEntryPath)) {
     const reqClean = sanitizeVirtualPath(requestedEntryPath);
     const reqHit =
@@ -1015,7 +1109,7 @@ function pickCodeEntry(
       return {
         entryFile: reqHit,
         extraEntryFiles: [],
-        wrapAsAppDefault: !isMainStyle,
+        wrapAsAppDefault: !isMainStyle && shouldWrapFileAsAppDefault(reqHit),
         htmlScriptSrcs,
       };
     }
@@ -1024,6 +1118,9 @@ function pickCodeEntry(
   if (htmlFile) {
     const scriptTags = htmlFile.content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi);
     let inlineHtmlModuleCode = '';
+    const classicMatchedFiles: VirtualBundleFile[] = [];
+    let hasClassicLocalScript = false;
+
     for (const tagMatch of scriptTags) {
       const attrs = tagMatch[1] || '';
       const body = (tagMatch[2] || '').trim();
@@ -1033,15 +1130,15 @@ function pickCodeEntry(
       const src = (srcMatch?.[1] || '').trim();
       const isModule = /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs);
       const isCompiledExt = /\.(?:tsx?|jsx|mts|vue)$/i.test(src);
-      if (!isModule && !isCompiledExt) continue;
+
       if (!src) {
         if (isModule && body && /\bimport(?:\s+|\s*\()/.test(body)) {
           inlineHtmlModuleCode += `${body}\n`;
         }
         continue;
       }
-      if (/^(https?:)?\/\//i.test(src)) continue;
-      if (!htmlScriptSrcs.includes(src)) htmlScriptSrcs.push(src);
+      if (/^(?:https?:)?\/\//i.test(src)) continue;
+
       const found = findVirtualFile(
         fileMap,
         lowerMap,
@@ -1050,6 +1147,17 @@ function pickCodeEntry(
         src,
         aliasConfig,
       );
+      const scriptUsesEsm = Boolean(found && !found.isBinary && ESM_IMPORT_EXPORT_RE.test(found.content));
+
+      if (!isModule && !isCompiledExt && !scriptUsesEsm) {
+        hasClassicLocalScript = true;
+        if (found && !found.isBinary && !classicMatchedFiles.some((f) => f.path === found.path)) {
+          classicMatchedFiles.push(found);
+        }
+        continue;
+      }
+
+      if (!htmlScriptSrcs.includes(src)) htmlScriptSrcs.push(src);
       if (found && !found.isBinary && !htmlMatchedFiles.some((f) => f.path === found.path)) {
         htmlMatchedFiles.push(found);
       }
@@ -1064,7 +1172,8 @@ function pickCodeEntry(
         wrapAsAppDefault:
           htmlMatchedFiles.length === 1 &&
           !inlineHtmlModuleCode.trim() &&
-          /(^|\/)App\.(tsx|jsx|ts|js|vue)$/i.test(first.path),
+          /(^|\/)App\.(tsx|jsx|ts|js|vue)$/i.test(first.path) &&
+          shouldWrapFileAsAppDefault(first),
         htmlScriptSrcs,
       };
     }
@@ -1079,31 +1188,23 @@ function pickCodeEntry(
       };
     }
 
-    // Standalone classic HTML page (e.g. extension/sidepanel.html with local classic <script src="sidepanel.js">)
-    // should render directly with its own CSS/JS instead of pulling unrelated root app TSX sources.
-    const hasRootMount = /\bid\s*=\s*["'](?:root|app|__next)["']/i.test(htmlFile.content);
-    let hasClassicLocalScript = false;
-    if (!hasRootMount) {
-      const classicMatches = htmlFile.content.matchAll(/<script\b([^>]*)>/gi);
-      for (const m of classicMatches) {
-        const attrs = m[1] || '';
-        const srcM =
-          attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i) ||
-          attrs.match(/\bsrc\s*=\s*([^\s>]+)/i);
-        const src = (srcM?.[1] || '').trim();
-        if (src && !/^(?:https?:)?\/\//i.test(src)) {
-          hasClassicLocalScript = true;
-          break;
-        }
-      }
-    }
+    // Classic HTML page with explicit local classic <script src="..."> tags:
+    // render directly with its own classic scripts & CSS unless it's a root/CRA shell loading helper scripts alongside a framework app.
     if (hasClassicLocalScript) {
-      return {
-        entryFile: undefined,
-        extraEntryFiles: [],
-        wrapAsAppDefault: false,
-        htmlScriptSrcs,
-      };
+      const hasRootMount = /\bid\s*=\s*["'](?:root|app|__next)["']/i.test(htmlFile.content);
+      const hasFrameworkApp = Array.from(fileMap.values()).some(isFrameworkAppCandidate);
+      const isIndexHtml = /(?:^|\/)index\.html?$/i.test(htmlFile.path);
+      const classicOwnsMainEntry = classicMatchedFiles.some((f) =>
+        /(?:^|\/)(?:main|index|app|script)\.(?:m?js|cjs)$/i.test(f.path),
+      );
+      if (!hasRootMount || !hasFrameworkApp || !isIndexHtml || classicOwnsMainEntry) {
+        return {
+          entryFile: undefined,
+          extraEntryFiles: [],
+          wrapAsAppDefault: false,
+          htmlScriptSrcs,
+        };
+      }
     }
   }
 
@@ -1123,6 +1224,7 @@ function pickCodeEntry(
     'src/main.js',
     'src/index.js',
     'main.js',
+    'index.js',
   ];
 
   for (const p of preferredPaths) {
@@ -1166,6 +1268,29 @@ function pickCodeEntry(
     const subMatch = suffixMap.get(p.toLowerCase());
     if (subMatch && !subMatch.isBinary) {
       return { entryFile: subMatch, extraEntryFiles: [], wrapAsAppDefault: true, htmlScriptSrcs };
+    }
+  }
+
+  const secondaryScriptPaths = [
+    'src/app.ts',
+    'app.ts',
+    'src/app.js',
+    'app.js',
+    'src/script.ts',
+    'script.ts',
+    'src/script.js',
+    'script.js',
+  ];
+  for (const p of secondaryScriptPaths) {
+    const exact = fileMap.get(p) || fileMap.get(lowerMap.get(p.toLowerCase()) || '');
+    if (exact && !exact.isBinary) {
+      return { entryFile: exact, extraEntryFiles: [], wrapAsAppDefault: false, htmlScriptSrcs };
+    }
+  }
+  for (const p of secondaryScriptPaths) {
+    const subMatch = suffixMap.get(p.toLowerCase());
+    if (subMatch && !subMatch.isBinary) {
+      return { entryFile: subMatch, extraEntryFiles: [], wrapAsAppDefault: false, htmlScriptSrcs };
     }
   }
 
@@ -1273,12 +1398,20 @@ export async function bundleWorkspaceWithEsbuild(
   let usesTailwind = Boolean(
     pkgDeps.tailwindcss || pkgDeps['@tailwindcss/vite'] || pkgDeps['@tailwindcss/postcss'],
   );
+  const tailwindDarkMode = detectTailwindDarkMode(rawFiles);
   for (const f of fileMap.values()) {
     if (f.isBinary) continue;
-    if (/\.(tsx|jsx|vue|html?)$/i.test(f.path) && /\bclass(?:Name)?\s*=/.test(f.content)) {
-      if (/\b(?:flex|grid|px-|py-|bg-|text-|rounded|border|items-|justify-)/.test(f.content)) {
-        usesTailwind = true;
-      }
+    if (/\.html?$/i.test(f.path) && /cdn\.tailwindcss\.com/i.test(f.content)) {
+      usesTailwind = true;
+    }
+    if (
+      /\.(tsx|jsx|vue|html?)$/i.test(f.path) &&
+      /\bclass(?:Name)?\s*=/.test(f.content) &&
+      /\b(?:px-\d|py-\d|gap-\d|items-center|justify-between|rounded-(?:md|lg|xl|full)|text-(?:xs|sm|base|lg|xl|2xl)|bg-(?:white|black|slate|zinc|gray|neutral|blue|indigo|emerald|red)-\d{2,3}|dark:)/.test(
+        f.content,
+      )
+    ) {
+      usesTailwind = true;
     }
     if (
       /\.(css|scss|less)$/i.test(f.path) &&
@@ -1333,7 +1466,7 @@ export async function bundleWorkspaceWithEsbuild(
         return `url(${quote || '"'}${target.dataUrl}${quote || '"'})`;
       }
       if (/\.svg$/i.test(target.path) && target.content) {
-        return `url("${`data:image/svg+xml;utf8,${encodeURIComponent(target.content)}`}")`;
+        return `url("${`data:image/svg+xml;utf8,${encodeURIComponent(target.content).replace(/'/g, '%27')}`}")`;
       }
       if (target.isBinary) {
         return `url(${quote || '"'}/${target.path}${quote || '"'})`;
@@ -1416,6 +1549,7 @@ export async function bundleWorkspaceWithEsbuild(
       cssCode: collectHtmlAndFallbackCss(''),
       importMap: buildBaseImportMap(),
       usesTailwind,
+      tailwindDarkMode,
       inlinedEntrySrcs: htmlScriptSrcs,
       warnings: [],
     };
@@ -1468,9 +1602,13 @@ export async function bundleWorkspaceWithEsbuild(
         const isRootResolve =
           args.kind === 'entry-point' ||
           !args.importer ||
-          args.importer === VIRTUAL_WRAPPER_PATH ||
-          args.importer === VIRTUAL_INLINE_ENTRY_PATH;
-        const importerPath = isRootResolve ? '' : args.importer;
+          args.importer === VIRTUAL_WRAPPER_PATH;
+        const importerPath =
+          args.importer === VIRTUAL_INLINE_ENTRY_PATH
+            ? htmlFile?.path || ''
+            : isRootResolve
+              ? ''
+              : args.importer;
 
         const trimmedPath = args.path.trim();
         if (
@@ -1514,7 +1652,7 @@ export async function bundleWorkspaceWithEsbuild(
             }
             if (/\.svg$/i.test(localHit.path) && localHit.content) {
               return {
-                path: `data:image/svg+xml;utf8,${encodeURIComponent(localHit.content)}`,
+                path: `data:image/svg+xml;utf8,${encodeURIComponent(localHit.content).replace(/'/g, '%27')}`,
                 external: true,
               };
             }
@@ -2179,7 +2317,7 @@ if (RootComponent && mountNode && !mountNode.hasChildNodes()) {
         if (lower.endsWith('.svg')) {
           const uri = file.dataUrl
             ? file.dataUrl
-            : `data:image/svg+xml;utf8,${encodeURIComponent(file.content)}`;
+            : `data:image/svg+xml;utf8,${encodeURIComponent(file.content).replace(/'/g, '%27')}`;
           const contents = `
 import React from 'react';
 const svgUri = ${JSON.stringify(uri)};
@@ -2353,6 +2491,7 @@ export default svgUri;
       cssCode: combinedCss,
       importMap,
       usesTailwind,
+      tailwindDarkMode,
       inlinedEntrySrcs: htmlScriptSrcs,
       warnings: [...stubbedNodeWarnings, ...result.warnings.map((w) => w.text)],
     };

@@ -16,7 +16,13 @@ import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { build as esbuildBuild } from 'esbuild';
 import JSZip from 'jszip';
-import { bundleWorkspaceForPreview, warmUpServerBundler } from './serverPreviewBundler.ts';
+import {
+  buildTailwindCdnTag,
+  bundleWorkspaceForPreview,
+  detectTailwindDarkMode,
+  warmUpServerBundler,
+  type TailwindDarkModeStrategy,
+} from './serverPreviewBundler.ts';
 import {
   collectWorkspaceSyncChanges,
   executeTerminalCommandStep,
@@ -30,6 +36,7 @@ import {
   type WorkspaceSyncFileInput,
 } from './serverTerminal.ts';
 import { AuditHttpError, runWorkspaceAiAudit, runWorkspacePreScan } from './serverAudit.ts';
+import { registerOtpRoutes } from './serverOtp.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -573,6 +580,7 @@ function buildProductionHtmlFromBundle(
   bundle: {
     importMap: Record<string, string>;
     usesTailwind: boolean;
+    tailwindDarkMode?: TailwindDarkModeStrategy;
     inlinedEntrySrcs: string[];
     cssCode: string;
   },
@@ -598,36 +606,38 @@ function buildProductionHtmlFromBundle(
     doc = doc.replace(/<\/head>/i, '</head>\n<body><div id="root"></div></body>');
   }
 
-  if (jsAssetPath) {
-    doc = doc.replace(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
+  const normalizeScriptRef = (val: string) =>
+    val.trim().split('#')[0].split('?')[0].replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+  const inlinedSrcSet = new Set(bundle.inlinedEntrySrcs.map(normalizeScriptRef));
 
-    doc = doc.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
-      if (/\bsrc\s*=/i.test(attrs)) return full;
-      if (/\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) && /\bimport(?:\s+|\s*\()/.test(body)) {
+  doc = doc.replace(/<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
+
+  doc = doc.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
+    if (/\bsrc\s*=/i.test(attrs)) return full;
+    if (/\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) && /\bimport(?:\s+|\s*\()/.test(body)) {
+      return '';
+    }
+    return full;
+  });
+
+  doc = doc.replace(
+    /<script\b([^>]*)src\s*=\s*(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
+    (full, pre: string, qSrc: string | undefined, uSrc: string | undefined, post: string) => {
+      const src = (qSrc || uSrc || '').trim();
+      if (/^(https?:)?\/\//i.test(src)) return full;
+      const attrs = `${pre} ${post}`;
+      if (
+        /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
+        /\.(tsx?|jsx|mjs)$/i.test(src) ||
+        inlinedSrcSet.has(normalizeScriptRef(src))
+      ) {
         return '';
       }
       return full;
-    });
+    },
+  );
 
-    doc = doc.replace(
-      /<script\b([^>]*)src=(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
-      (full, pre: string, qSrc: string | undefined, uSrc: string | undefined, post: string) => {
-        const src = (qSrc || uSrc || '').trim();
-        if (/^(https?:)?\/\//i.test(src)) return full;
-        const attrs = `${pre} ${post}`;
-        if (
-          /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
-          /\.(tsx?|jsx|mjs)$/i.test(src) ||
-          bundle.inlinedEntrySrcs.includes(src)
-        ) {
-          return '';
-        }
-        return full;
-      },
-    );
-  }
-
-  if (cssAssetPath) {
+  if (cssAssetPath || bundle.usesTailwind) {
     doc = doc.replace(
       /<link\b([^>]*)>/gi,
       (full, attrs: string) => {
@@ -649,7 +659,7 @@ function buildProductionHtmlFromBundle(
     : '';
   const tailwindTag =
     bundle.usesTailwind && !/cdn\.tailwindcss\.com/i.test(doc)
-      ? `<script src="https://cdn.tailwindcss.com"></script>`
+      ? buildTailwindCdnTag(bundle.tailwindDarkMode)
       : '';
   const cssTag = cssAssetPath ? `<link rel="stylesheet" href="${cssAssetPath}" />` : '';
 
@@ -2099,8 +2109,9 @@ async function startServer() {
                   }
                 }
                 if (bundleRes.usesTailwind && !/cdn\.tailwindcss\.com/i.test(updatedPage)) {
+                  const twTag = buildTailwindCdnTag(bundleRes.tailwindDarkMode);
                   updatedPage = /<\/head>/i.test(updatedPage)
-                    ? updatedPage.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n</head>')
+                    ? updatedPage.replace(/<\/head>/i, `  ${twTag}\n</head>`)
                     : updatedPage;
                 }
                 if (updatedPage !== pageHtml) {
@@ -2205,7 +2216,8 @@ async function startServer() {
             /@import\s+['"]tailwindcss|@tailwind\s+|@theme\b/i.test(f.content),
           );
           if (cssHasTailwind && !/cdn\.tailwindcss\.com/i.test(doc)) {
-            doc = doc.replace(/<\/head>/i, '  <script src="https://cdn.tailwindcss.com"></script>\n</head>');
+            const twTag = buildTailwindCdnTag(detectTailwindDarkMode(incomingList));
+            doc = doc.replace(/<\/head>/i, `  ${twTag}\n</head>`);
           }
           return doc;
         };
@@ -2507,7 +2519,7 @@ async function startServer() {
     if (matched.contentType.startsWith('text/html')) {
       res.setHeader('Cache-Control', 'no-store');
       const bridgeScript =
-        `<script>(function(){var tok=${JSON.stringify(token)};var pre="/local-preview/"+tok;function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"){var a=[].slice.call(arguments);a[1]=rw(u);return origOpen.apply(this,a)}}catch(e){}return origOpen.apply(this,arguments)}}function patchEl(el){if(!el||el.nodeType!==1||!el.getAttribute)return;var tag=el.tagName?el.tagName.toUpperCase():"";if(tag==="IMG"||tag==="VIDEO"||tag==="AUDIO"||tag==="SOURCE"||tag==="SCRIPT"||tag==="IFRAME"){var s=el.getAttribute("src");var ns=rw(s);if(ns!==s)el.setAttribute("src",ns)}if(tag==="VIDEO"){var p=el.getAttribute("poster");var np=rw(p);if(np!==p)el.setAttribute("poster",np)}if(tag==="LINK"||tag==="A"){var h=el.getAttribute("href");var nh=rw(h);if(nh!==h)el.setAttribute("href",nh)}if(tag==="FORM"){var act=el.getAttribute("action");var nact=rw(act);if(nact!==act)el.setAttribute("action",nact)}}function walk(n){if(!n||n.nodeType!==1)return;patchEl(n);if(n.querySelectorAll){var q=n.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src],script[src],iframe[src],link[href],a[href],form[action]");for(var i=0;i<q.length;i++)patchEl(q[i])}}if(typeof MutationObserver!=="undefined"){var startObs=function(){walk(document.documentElement);try{var obs=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.type==="attributes"){patchEl(m.target)}else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++)walk(m.addedNodes[j])}}});obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","poster","href","action"]})}catch(e){}};if(document.readyState==="loading"){window.addEventListener("DOMContentLoaded",startObs)}else{startObs()}}window.addEventListener("click",function(e){if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;var n=e.target;var el=n&&n.nodeType===1?n:(n&&n.parentElement?n.parentElement:null);if(!el||!el.closest)return;var a=el.closest("a[href]");if(!a||a.hasAttribute("download"))return;var href=(a.getAttribute("href")||"").trim();if(href.charAt(0)==="/"&&href.charAt(1)!=="/"&&href.indexOf("/local-preview/")!==0&&href.indexOf("/api/")!==0){e.preventDefault();window.location.assign(pre+href)}},false);window.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;if(!f||!f.getAttribute)return;var act=(f.getAttribute("action")||"").trim();if(act.charAt(0)==="/"&&act.charAt(1)!=="/"&&act.indexOf("/local-preview/")!==0&&act.indexOf("/api/")!==0){f.setAttribute("action",pre+act)}},false);if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>`;
+        `<script>(function(){var tok=${JSON.stringify(token)};var pre="/local-preview/"+tok;function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"){var a=[].slice.call(arguments);a[1]=rw(u);return origOpen.apply(this,a)}}catch(e){}return origOpen.apply(this,arguments)}}if(typeof HTMLImageElement!=="undefined"&&HTMLImageElement.prototype){var imgDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");if(imgDesc&&imgDesc.set&&imgDesc.get){Object.defineProperty(HTMLImageElement.prototype,"src",{configurable:true,enumerable:true,get:function(){return imgDesc.get.call(this)},set:function(v){imgDesc.set.call(this,typeof v==="string"?rw(v):v)}})}}function patchEl(el){if(!el||el.nodeType!==1||!el.getAttribute)return;var tag=el.tagName?el.tagName.toUpperCase():"";if(tag==="IMG"||tag==="VIDEO"||tag==="AUDIO"||tag==="SOURCE"||tag==="SCRIPT"||tag==="IFRAME"){var s=el.getAttribute("src");var ns=rw(s);if(ns!==s)el.setAttribute("src",ns)}if(tag==="VIDEO"){var p=el.getAttribute("poster");var np=rw(p);if(np!==p)el.setAttribute("poster",np)}if(tag==="LINK"||tag==="A"){var h=el.getAttribute("href");var nh=rw(h);if(nh!==h)el.setAttribute("href",nh)}if(tag==="FORM"){var act=el.getAttribute("action");var nact=rw(act);if(nact!==act)el.setAttribute("action",nact)}}function walk(n){if(!n||n.nodeType!==1)return;patchEl(n);if(n.querySelectorAll){var q=n.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src],script[src],iframe[src],link[href],a[href],form[action]");for(var i=0;i<q.length;i++)patchEl(q[i])}}if(typeof MutationObserver!=="undefined"){var startObs=function(){walk(document.documentElement);try{var obs=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.type==="attributes"){patchEl(m.target)}else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++)walk(m.addedNodes[j])}}});obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","poster","href","action"]})}catch(e){}};if(document.readyState==="loading"){window.addEventListener("DOMContentLoaded",startObs)}else{startObs()}}window.addEventListener("click",function(e){if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;var n=e.target;var el=n&&n.nodeType===1?n:(n&&n.parentElement?n.parentElement:null);if(!el||!el.closest)return;var a=el.closest("a[href]");if(!a||a.hasAttribute("download"))return;var href=(a.getAttribute("href")||"").trim();if(href.charAt(0)==="/"&&href.charAt(1)!=="/"&&href.indexOf("/local-preview/")!==0&&href.indexOf("/api/")!==0){e.preventDefault();window.location.assign(pre+href)}},false);window.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;if(!f||!f.getAttribute)return;var act=(f.getAttribute("action")||"").trim();if(act.charAt(0)==="/"&&act.charAt(1)!=="/"&&act.indexOf("/local-preview/")!==0&&act.indexOf("/api/")!==0){f.setAttribute("action",pre+act)}},false);if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>`;
       let htmlStr = matched.buffer
         .toString('utf8')
         .replace(/<base\b[^>]*>/gi, '')
@@ -4959,6 +4971,47 @@ async function startServer() {
     res.json({ connected: true, user: record.user });
   });
 
+  function isFineGrainedToken(token: string): boolean {
+    return token.startsWith('github_pat_');
+  }
+
+  function formatGitHubWriteError(params: {
+    action: 'create_repo' | 'write_files' | 'access_repo';
+    status: number;
+    message: string;
+    token: string;
+    target?: string;
+  }): string {
+    const { action, status, message, token, target } = params;
+    const fineGrained = isFineGrainedToken(token);
+    if (/workflow/i.test(message)) {
+      return fineGrained
+        ? 'Your fine-grained GitHub token is missing "Workflows: Read and write" permission to push .github/workflows/ files. Update the token or reconnect with a Classic token (repo + workflow checked).'
+        : 'Your Classic GitHub token is missing the "workflow" scope to push .github/workflows/ files. Create a Classic token with "repo" and "workflow" checked and reconnect.';
+    }
+    const isPermErr =
+      status === 403 ||
+      status === 404 ||
+      /resource not accessible|not found|permission|forbidden|insufficient/i.test(message);
+    if (!isPermErr) {
+      return message;
+    }
+    if (action === 'create_repo') {
+      return fineGrained
+        ? 'Fine-grained GitHub token cannot create repositories. Enable "Administration: Read and write" and "Contents: Read and write" on your token (or reconnect with a Classic token that has "repo" checked, or create the repo on GitHub first).'
+        : 'GitHub denied repository creation. Reconnect with a Classic Personal Access Token that has the "repo" scope checked (or create the repo on GitHub first and select Existing Repository).';
+    }
+    if (action === 'write_files') {
+      const repoLabel = target ? ` to ${target}` : '';
+      return fineGrained
+        ? `GitHub denied writing files${repoLabel}. Make sure your fine-grained token grants access to this repository with "Contents: Read and write" (and "Workflows: Read and write" if pushing GitHub Actions), or reconnect with a Classic token with "repo" checked.`
+        : `GitHub denied writing files${repoLabel}. Make sure your Classic token has the "repo" scope checked (and "workflow" if pushing .github/workflows/), and that you have write access to this repository.`;
+    }
+    return fineGrained
+      ? 'Repository not found or not selected in your fine-grained GitHub token. Grant this repository access with "Contents: Read and write", or reconnect with a Classic token with "repo" checked.'
+      : 'Repository not found or missing access permissions. Make sure your Classic token has the "repo" scope checked.';
+  }
+
   // 3c. Connect GitHub via Personal Access Token (works immediately without OAuth App setup)
   app.post('/api/github/token', async (req, res) => {
     if (!validateMutationOrigin(req)) {
@@ -4992,9 +5045,38 @@ async function startServer() {
         if (!scopes.includes('repo') && !scopes.includes('public_repo')) {
           res.status(400).json({
             error:
-              "Your GitHub token is missing the 'repo' scope. Create a classic token with 'repo' checked so Lostatom can create and push repositories.",
+              "Your Classic GitHub token is missing the 'repo' scope. Click 'Create classic token' above to create one with 'repo', 'read:user', and 'workflow' checked.",
           });
           return;
+        }
+      } else {
+        // Fine-grained PAT (github_pat_...): GitHub omits x-oauth-scopes, so verify repo access explicitly.
+        const probeRes = await githubFetch(
+          '/user/repos?per_page=10&sort=updated&affiliation=owner,collaborator',
+          token,
+        );
+        if (probeRes.status === 403) {
+          res.status(400).json({
+            error:
+              'Your fine-grained GitHub token does not allow repository access. Enable "Contents: Read and write" (plus "Administration: Read and write" to create new repos), or use a Classic token with "repo" checked.',
+          });
+          return;
+        }
+        if (probeRes.ok) {
+          const probeRepos = (await probeRes.json().catch(() => [])) as Array<{
+            permissions?: { push?: boolean };
+          }>;
+          if (
+            Array.isArray(probeRepos) &&
+            probeRepos.length > 0 &&
+            probeRepos.every((r) => r.permissions && r.permissions.push === false)
+          ) {
+            res.status(400).json({
+              error:
+                'Your fine-grained GitHub token is read-only. Enable "Contents: Read and write" on your token (or reconnect with a Classic token with "repo" checked) so you can push code.',
+            });
+            return;
+          }
         }
       }
 
@@ -5160,19 +5242,30 @@ async function startServer() {
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || 'Could not create GitHub repository.';
-          if (createRes.status === 404 || createRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
-            throw new Error(
-              "GitHub denied repository creation. Reconnect GitHub with a Classic Personal Access Token that has the 'repo' scope (or create the repo on GitHub first).",
-            );
-          }
-          throw new Error(msg);
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'create_repo',
+              status: createRes.status,
+              message: msg,
+              token: session.accessToken,
+            }),
+          );
         }
         const created = (await createRes.json()) as { html_url: string; default_branch?: string };
         targetRepoUrl = created.html_url;
         defaultBranch = created.default_branch || 'main';
         createdNewRepo = true;
       } else if (!checkRes.ok) {
-        throw new Error('Unable to access target GitHub repository.');
+        const errBody = (await checkRes.json().catch(() => ({}))) as { message?: string };
+        throw new Error(
+          formatGitHubWriteError({
+            action: 'access_repo',
+            status: checkRes.status,
+            message: errBody.message || 'Unable to access target GitHub repository.',
+            token: session.accessToken,
+            target: `${session.login}/${rawName}`,
+          }),
+        );
       } else {
         const repoMeta = (await checkRes.json().catch(() => ({}))) as {
           html_url?: string;
@@ -5237,8 +5330,20 @@ async function startServer() {
         );
         if (putRes.ok) {
           const putJson = (await putRes.json()) as { commit?: { sha?: string } };
-          baseCommitSha = putJson.commit?.sha || null;
+          const seedSha = putJson.commit?.sha || null;
+          baseCommitSha = seedSha;
           remaining = filesToCommit.slice(1);
+        } else if (putRes.status === 403 || putRes.status === 404) {
+          const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'write_files',
+              status: putRes.status,
+              message: errBody.message || `Failed to write ${bootstrap.path}.`,
+              token: session.accessToken,
+              target: `${session.login}/${rawName}`,
+            }),
+          );
         } else {
           const fallbackRef = await githubFetch(
             `/repos/${session.login}/${rawName}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
@@ -5288,7 +5393,15 @@ async function startServer() {
         );
         if (!treeRes.ok) {
           const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Failed to build GitHub file tree.');
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'write_files',
+              status: treeRes.status,
+              message: errBody.message || 'Failed to build GitHub file tree.',
+              token: session.accessToken,
+              target: `${session.login}/${rawName}`,
+            }),
+          );
         }
         const treeData = (await treeRes.json()) as { sha: string };
 
@@ -5307,7 +5420,15 @@ async function startServer() {
         );
         if (!commitRes.ok) {
           const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || 'Failed to create Git commit.');
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'write_files',
+              status: commitRes.status,
+              message: errBody.message || 'Failed to create Git commit.',
+              token: session.accessToken,
+              target: `${session.login}/${rawName}`,
+            }),
+          );
         }
         const commitData = (await commitRes.json()) as { sha: string };
 
@@ -5322,7 +5443,15 @@ async function startServer() {
         );
         if (!updateRefRes.ok) {
           const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(errBody.message || `Failed to update branch ${defaultBranch}.`);
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'write_files',
+              status: updateRefRes.status,
+              message: errBody.message || `Failed to update branch ${defaultBranch}.`,
+              token: session.accessToken,
+              target: `${session.login}/${rawName}`,
+            }),
+          );
         }
       }
 
@@ -5493,12 +5622,14 @@ async function startServer() {
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || 'Could not create GitHub repository.';
-          if (createRes.status === 404 || createRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
-            throw new Error(
-              "GitHub denied repository creation (token lacks repo permission). Update your connection using a Classic Personal Access Token with the 'repo' scope, or create the repository on GitHub first and choose 'Existing Repository'.",
-            );
-          }
-          throw new Error(msg);
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'create_repo',
+              status: createRes.status,
+              message: msg,
+              token: session.accessToken,
+            }),
+          );
         }
 
         const created = (await createRes.json()) as {
@@ -5539,10 +5670,15 @@ async function startServer() {
         prefetchedPagesRes = pagesResMaybe;
 
         if (!repoRes.ok) {
+          const errBody = (await repoRes.json().catch(() => ({}))) as { message?: string };
           throw new Error(
-            repoRes.status === 404
-              ? 'Repository not found or missing permissions.'
-              : 'Unable to access the selected GitHub repository.',
+            formatGitHubWriteError({
+              action: 'access_repo',
+              status: repoRes.status,
+              message: errBody.message || 'Unable to access the selected GitHub repository.',
+              token: session.accessToken,
+              target: `${owner}/${repo}`,
+            }),
           );
         }
         const repoMeta = (await repoRes.json()) as {
@@ -5740,12 +5876,15 @@ async function startServer() {
         } else {
           const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || `Failed to commit ${bootstrapFile.path}.`;
-          if (putRes.status === 404 || putRes.status === 403 || /not found|resource not accessible/i.test(msg)) {
-            throw new Error(
-              `GitHub could not write "${bootstrapFile.path}" to ${owner}/${repo} (${msg}). Make sure your GitHub token has repository write permission ('repo' scope on classic PAT, or Contents: Read & write on fine-grained PAT).`,
-            );
-          }
-          throw new Error(msg);
+          throw new Error(
+            formatGitHubWriteError({
+              action: 'write_files',
+              status: putRes.status,
+              message: msg,
+              token: session.accessToken,
+              target: `${owner}/${repo}`,
+            }),
+          );
         }
 
         if (!baseCommitSha) {
@@ -5874,7 +6013,15 @@ async function startServer() {
                 );
                 if (!blobRes.ok) {
                   const errBody = (await blobRes.json().catch(() => ({}))) as { message?: string };
-                  throw new Error(errBody.message || `Failed to upload ${file.path} to GitHub.`);
+                  throw new Error(
+                    formatGitHubWriteError({
+                      action: 'write_files',
+                      status: blobRes.status,
+                      message: errBody.message || `Failed to upload ${file.path} to GitHub.`,
+                      token: session.accessToken,
+                      target: `${owner}/${repo}`,
+                    }),
+                  );
                 }
                 const blobJson = (await blobRes.json()) as { sha?: string };
                 if (!blobJson.sha) {
@@ -5905,7 +6052,15 @@ async function startServer() {
           );
           if (!treeRes.ok) {
             const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errBody.message || 'Failed to build GitHub file tree.');
+            throw new Error(
+              formatGitHubWriteError({
+                action: 'write_files',
+                status: treeRes.status,
+                message: errBody.message || 'Failed to build GitHub file tree.',
+                token: session.accessToken,
+                target: `${owner}/${repo}`,
+              }),
+            );
           }
           const treeData = (await treeRes.json()) as { sha: string };
 
@@ -5924,7 +6079,15 @@ async function startServer() {
           );
           if (!commitRes.ok) {
             const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errBody.message || 'Failed to create Git commit.');
+            throw new Error(
+              formatGitHubWriteError({
+                action: 'write_files',
+                status: commitRes.status,
+                message: errBody.message || 'Failed to create Git commit.',
+                token: session.accessToken,
+                target: `${owner}/${repo}`,
+              }),
+            );
           }
           const commitData = (await commitRes.json()) as { sha: string };
           commitSha = commitData.sha;
@@ -5948,7 +6111,15 @@ async function startServer() {
             );
             if (!updateRefRes.ok) {
               const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
-              throw new Error(errBody.message || `Failed to update branch ${targetBranch}.`);
+              throw new Error(
+                formatGitHubWriteError({
+                  action: 'write_files',
+                  status: updateRefRes.status,
+                  message: errBody.message || `Failed to update branch ${targetBranch}.`,
+                  token: session.accessToken,
+                  target: `${owner}/${repo}`,
+                }),
+              );
             }
           }
         } else {
@@ -5966,7 +6137,15 @@ async function startServer() {
           );
           if (!createRefRes.ok) {
             const errBody = (await createRefRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(errBody.message || `Failed to create branch ${targetBranch}.`);
+            throw new Error(
+              formatGitHubWriteError({
+                action: 'write_files',
+                status: createRefRes.status,
+                message: errBody.message || `Failed to create branch ${targetBranch}.`,
+                token: session.accessToken,
+                target: `${owner}/${repo}`,
+              }),
+            );
           }
         }
       } else if (!baseCommitSha) {
@@ -8429,6 +8608,13 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Unable to fetch Linux OS image.',
       });
     }
+  });
+
+  registerOtpRoutes(app, {
+    sessionKey: SESSION_KEY,
+    getNamedSession,
+    encryptObject,
+    setNamedCookie,
   });
 
   app.use(

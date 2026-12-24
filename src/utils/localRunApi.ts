@@ -31,8 +31,26 @@ export class LocalServerUnavailableError extends Error {
   }
 }
 
+const LOCAL_SERVER_REQUIRED_ASSET_RE =
+  /\.(?:wasm|glb|gltf|mp4|webm|mov|mp3|wav|ogg|m4a|pdf)$/i;
+
+let localServerHostUnavailable = false;
+
+export function isLocalServerHostUnavailable(): boolean {
+  return localServerHostUnavailable;
+}
+
 export function shouldAutoStartLocalServerForFiles(files: WorkspaceFile[]): boolean {
-  return files.length > 0;
+  if (localServerHostUnavailable || files.length === 0) return false;
+  return true;
+}
+
+export function shouldPreferLocalServerForLargeAssets(files: WorkspaceFile[]): boolean {
+  return files.some((f) => {
+    if (!f.isBinary) return false;
+    if (LOCAL_SERVER_REQUIRED_ASSET_RE.test(f.path)) return true;
+    return Boolean(f.dataUrl && f.dataUrl.length > 128 * 1024);
+  });
 }
 
 export type ExecutableLanguage = 'node' | 'typescript' | 'python' | 'c' | 'cpp' | 'java';
@@ -400,13 +418,13 @@ runpy.run_path(__dl_entry_path, run_name='__main__')
   }
 }
 
-const INITIAL_INLINE_BINARY_THRESHOLD = 512_000;
-const REPEAT_INLINE_BINARY_THRESHOLD = 8_192;
+const INITIAL_INLINE_BINARY_THRESHOLD = 48_000;
+const REPEAT_INLINE_BINARY_THRESHOLD = 2_048;
 const CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_CONCURRENT_ASSET_UPLOADS = 4;
-const LOCAL_SERVE_TIMEOUT_MS = 15_000;
+const LOCAL_SERVE_TIMEOUT_MS = 10_000;
 const CHUNK_UPLOAD_TIMEOUT_MS = 20_000;
-const EARLY_READY_WAIT_MS = 600;
+const EARLY_READY_WAIT_MS = 150;
 
 const WEB_RENDERABLE_BINARY_RE =
   /\.(png|jpe?g|gif|webp|svg|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mov|mp3|wav|m4a|aac|flac|glb|gltf|bin|hdr|exr|wasm)$/i;
@@ -510,6 +528,7 @@ export async function serveWorkspaceLocally(params: {
   knownSignatures?: Map<string, string>;
   onServerReady?: (res: LocalServeResponse) => void;
   onAssetsSynced?: () => void;
+  retriedMissingText?: boolean;
 }): Promise<LocalServeResponse> {
   const deferredFilesByKey = new Map<string, { file: WorkspaceFile; signature: string }>();
   const currentSignatures = new Map<string, string>();
@@ -552,7 +571,7 @@ export async function serveWorkspaceLocally(params: {
 
     const sig = computeFastSignature(f.content);
     currentSignatures.set(key, sig);
-    if (params.token && f.content.length > 2048 && params.knownSignatures?.get(key) === sig) {
+    if (params.token && f.content.length > 256 && params.knownSignatures?.get(key) === sig) {
       return {
         path: f.path,
         content: '',
@@ -592,6 +611,7 @@ export async function serveWorkspaceLocally(params: {
     if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
       throw err;
     }
+    localServerHostUnavailable = true;
     throw new LocalServerUnavailableError();
   } finally {
     serveReq.cleanup();
@@ -599,6 +619,7 @@ export async function serveWorkspaceLocally(params: {
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+    localServerHostUnavailable = true;
     throw new LocalServerUnavailableError();
   }
 
@@ -613,14 +634,18 @@ export async function serveWorkspaceLocally(params: {
   // If server lost any deferred text files (e.g. after server restart), fall back to full sync once
   if (Array.isArray(data.missingTextPaths) && data.missingTextPaths.length > 0) {
     params.knownSignatures?.clear();
+    if (params.retriedMissingText) {
+      throw new Error('Local Node.js file server could not sync workspace files.');
+    }
     return serveWorkspaceLocally({
       files: params.files,
       entryPath: params.entryPath,
-      token: data.token,
+      token: undefined,
       signal: params.signal,
       knownSignatures: params.knownSignatures,
       onServerReady: params.onServerReady,
       onAssetsSynced: params.onAssetsSynced,
+      retriedMissingText: true,
     });
   }
 

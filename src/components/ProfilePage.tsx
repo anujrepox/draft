@@ -62,6 +62,7 @@ import {
 } from '../utils/zipDownload';
 import { SavedWorkHistoryItem, readSavedWorkHistory } from './LibraryDrawer';
 import { GitHubLogo, ProviderLogo } from './ProviderLogos';
+import { EmailVerifyCard } from './EmailVerifyCard';
 
 interface ProfilePageProps {
   user: User | null;
@@ -936,6 +937,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </button>
                 </div>
               </div>
+
+              <EmailVerifyCard
+                defaultEmail={user.email}
+                surfaceShell={surfaceShell}
+                surfaceSubtle={surfaceSubtle}
+                onNotify={onNotify}
+              />
 
               {/* Recent Repositories / Workspaces Preview */}
               <div className={`border rounded-xl p-6 ${surfaceShell}`}>

@@ -1,7 +1,9 @@
 import {
+  buildTailwindCdnTag,
   bundleWorkspaceWithEsbuild,
   sanitizeVirtualPath,
   type PreviewBundleResult,
+  type TailwindDarkModeStrategy,
   type VirtualBundleFile,
   type VirtualEsbuildLike,
 } from './virtualPreviewBundler';
@@ -14,7 +16,36 @@ import {
 } from './zipDownload';
 import type { WorkspaceFile } from '../types';
 
+const CLIENT_BUNDLE_CACHE_MAX = 24;
+const clientBundleCache = new Map<string, PreviewBundleResult>();
+
+function hashQuickStr(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${(h >>> 0).toString(36)}:${input.length}`;
+}
+
+function computeClientBundleCacheKey(
+  files: WorkspaceFile[],
+  requestedEntryPath?: string | null,
+): string {
+  const parts: string[] = [requestedEntryPath || ''];
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const f of sorted) {
+    if (f.isBinary) {
+      parts.push(`B:${f.path}:${f.dataUrl ? f.dataUrl.length : 0}`);
+    } else {
+      parts.push(`T:${f.path}:${hashQuickStr(f.content)}`);
+    }
+  }
+  return hashQuickStr(parts.join('\n'));
+}
+
 let esbuildInitPromise: Promise<VirtualEsbuildLike> | null = null;
+let esbuildFailedInBrowser = false;
 
 export async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
   if (!esbuildInitPromise) {
@@ -23,12 +54,16 @@ export async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
       const esbuild = (esbuildMod.default ?? esbuildMod) as {
         initialize: (opts: { wasmURL: string; worker?: boolean }) => Promise<void>;
         build: VirtualEsbuildLike['build'];
+        transform?: (input: string, opts?: Record<string, unknown>) => Promise<unknown>;
       };
 
       let localWasmUrl = '';
       try {
         const wasmModule = await import('esbuild-wasm/esbuild.wasm?url');
         localWasmUrl = wasmModule.default;
+        if (localWasmUrl && typeof window !== 'undefined' && window.location?.origin) {
+          localWasmUrl = new URL(localWasmUrl, window.location.origin).href;
+        }
       } catch {
         localWasmUrl = '';
       }
@@ -47,18 +82,36 @@ export async function getBrowserEsbuild(): Promise<VirtualEsbuildLike> {
       for (const opts of attempts) {
         try {
           await esbuild.initialize(opts);
+          esbuildFailedInBrowser = false;
           return esbuild;
         } catch (err) {
           lastErr = err;
         }
       }
+      esbuildFailedInBrowser = true;
       throw lastErr instanceof Error ? lastErr : new Error('Failed to initialize browser bundler.');
     })().catch((err) => {
       esbuildInitPromise = null;
+      esbuildFailedInBrowser = true;
       throw err;
     });
   }
   return esbuildInitPromise;
+}
+
+export function warmUpBrowserEsbuild(): void {
+  if (typeof window === 'undefined' || esbuildFailedInBrowser) return;
+  void getBrowserEsbuild()
+    .then((esbuild) => {
+      const candidate = esbuild as unknown as {
+        transform?: (input: string, opts?: Record<string, unknown>) => Promise<unknown>;
+      };
+      if (typeof candidate.transform === 'function') {
+        return candidate.transform('export const __warm = 1;', { loader: 'js' });
+      }
+      return undefined;
+    })
+    .catch(() => {});
 }
 
 export async function bundleWorkspaceInBrowser(
@@ -74,7 +127,27 @@ export async function bundleWorkspaceUniversal(
   requestedEntryPath?: string | null,
   signal?: AbortSignal,
 ): Promise<PreviewBundleResult> {
-  const runBrowserFallback = () =>
+  const cacheKey = computeClientBundleCacheKey(files, requestedEntryPath);
+  const cached = clientBundleCache.get(cacheKey);
+  if (cached) {
+    clientBundleCache.delete(cacheKey);
+    clientBundleCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const setCached = (res: PreviewBundleResult): PreviewBundleResult => {
+    if (res.ok) {
+      clientBundleCache.set(cacheKey, res);
+      while (clientBundleCache.size > CLIENT_BUNDLE_CACHE_MAX) {
+        const oldestKey = clientBundleCache.keys().next().value;
+        if (!oldestKey) break;
+        clientBundleCache.delete(oldestKey);
+      }
+    }
+    return res;
+  };
+
+  const runBrowserBundle = () =>
     bundleWorkspaceInBrowser(
       files.map((f) => ({
         path: f.path,
@@ -84,6 +157,22 @@ export async function bundleWorkspaceUniversal(
       })),
       requestedEntryPath,
     );
+
+  // Run esbuild-wasm locally in browser first for instant zero-network builds
+  if (!esbuildFailedInBrowser && files.length <= 200) {
+    try {
+      const localRes = await runBrowserBundle();
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return setCached(localRes);
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+      // Fall through to server bundler if browser esbuild-wasm is unavailable
+    }
+  }
 
   try {
     const serializedBody = JSON.stringify({
@@ -97,7 +186,7 @@ export async function bundleWorkspaceUniversal(
     });
 
     if (serializedBody.length > 8 * 1024 * 1024) {
-      return await runBrowserFallback();
+      return setCached(await runBrowserBundle());
     }
 
     const res = await fetch('/api/preview/bundle', {
@@ -120,7 +209,7 @@ export async function bundleWorkspaceUniversal(
       res.status >= 500 ||
       !isJson
     ) {
-      return await runBrowserFallback();
+      return setCached(await runBrowserBundle());
     }
 
     const payload = (await res.json()) as
@@ -133,11 +222,11 @@ export async function bundleWorkspaceUniversal(
         };
 
     if ('useClientBundler' in payload && payload.useClientBundler) {
-      return await runBrowserFallback();
+      return setCached(await runBrowserBundle());
     }
 
     if (payload.ok) {
-      return payload as PreviewBundleResult;
+      return setCached(payload as PreviewBundleResult);
     }
 
     const errors: PreviewBundleErrorItem[] =
@@ -158,7 +247,7 @@ export async function bundleWorkspaceUniversal(
     if (signal?.aborted) {
       throw err;
     }
-    return await runBrowserFallback();
+    return setCached(await runBrowserBundle());
   }
 }
 
@@ -222,6 +311,7 @@ function buildProductionHtmlFromClientBundle(
   bundle: {
     importMap: Record<string, string>;
     usesTailwind: boolean;
+    tailwindDarkMode?: TailwindDarkModeStrategy;
     inlinedEntrySrcs: string[];
   },
   cssAssetPath: string | null,
@@ -244,15 +334,24 @@ function buildProductionHtmlFromClientBundle(
 
   doc = doc.replace(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
 
+  const normalizedInlinedSet = new Set(
+    (bundle.inlinedEntrySrcs || []).map((s) =>
+      s.trim().replace(/^(\.\/|\/)+/, '').toLowerCase(),
+    ),
+  );
+
   doc = doc.replace(
-    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
-    (full, pre: string, src: string, post: string) => {
-      if (/^(https?:)?\/\//i.test(src.trim())) return full;
+    /<script\b([^>]*)src\s*=\s*(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
+    (full, pre: string, qSrc: string | undefined, uSrc: string | undefined, post: string) => {
+      const src = (qSrc || uSrc || '').trim();
+      if (/^(https?:)?\/\//i.test(src)) return full;
       const attrs = `${pre} ${post}`;
+      const normSrc = src.replace(/^(\.\/|\/)+/, '').toLowerCase();
       if (
-        /\btype\s*=\s*["']module["']/i.test(attrs) ||
-        /\.(tsx?|jsx|mjs)$/i.test(src) ||
-        bundle.inlinedEntrySrcs.includes(src)
+        /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
+        /\.(tsx?|jsx|mjs|mts|vue)$/i.test(src) ||
+        bundle.inlinedEntrySrcs.includes(src) ||
+        normalizedInlinedSet.has(normSrc)
       ) {
         return '';
       }
@@ -285,7 +384,7 @@ function buildProductionHtmlFromClientBundle(
   const importMapTag = `<script type="importmap">\n${JSON.stringify({ imports: bundle.importMap }, null, 2)}\n</script>`;
   const tailwindTag =
     bundle.usesTailwind && !/cdn\.tailwindcss\.com/i.test(doc)
-      ? `<script src="https://cdn.tailwindcss.com"></script>`
+      ? buildTailwindCdnTag(bundle.tailwindDarkMode)
       : '';
   const cssTag = cssAssetPath ? `<link rel="stylesheet" href="${cssAssetPath}" />` : '';
 

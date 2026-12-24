@@ -5,7 +5,7 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
+  RotateCw,
 } from 'lucide-react';
 import { WorkspaceFile } from '../types';
 
@@ -30,15 +30,16 @@ function buildViewerSrcDoc(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #stage { width: 100%; height: 100%; overflow: hidden; background: #090b10; font-family: system-ui, -apple-system, sans-serif; color: #e4e4e7; }
-    #stage canvas { display: block; width: 100%; height: 100%; outline: none; }
+    html, body, #stage { width: 100%; height: 100%; overflow: hidden; background: #0d0e11; font-family: system-ui, -apple-system, sans-serif; color: #e4e4e7; }
+    #stage canvas { display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
+    #stage canvas:active { cursor: grabbing; }
     #status {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 8px; pointer-events: none; background: radial-gradient(circle at 50% 45%, rgba(30, 41, 59, 0.35), rgba(9, 11, 16, 0.92));
-      transition: opacity 180ms ease; font-size: 12px; color: #a1a1aa; text-align: center; padding: 20px;
+      gap: 6px; pointer-events: none; background: radial-gradient(circle at 50% 42%, rgba(39, 39, 42, 0.35), rgba(13, 14, 17, 0.94));
+      transition: opacity 200ms ease; font-size: 12px; color: #a1a1aa; text-align: center; padding: 20px;
     }
     #status.hidden { opacity: 0; }
-    #status strong { color: #f4f4f5; font-weight: 600; }
+    #status strong { color: #f4f4f5; font-weight: 500; font-size: 13px; letter-spacing: -0.01em; }
   </style>
   <script type="importmap">
     {
@@ -51,7 +52,7 @@ function buildViewerSrcDoc(): string {
 </head>
 <body>
   <div id="stage"></div>
-  <div id="status"><strong>Preparing 3D Viewport</strong><span>Initializing WebGL studio lighting...</span></div>
+  <div id="status"><strong>Preparing viewport</strong><span>Loading WebGL renderer...</span></div>
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -97,7 +98,7 @@ function buildViewerSrcDoc(): string {
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.05;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -114,29 +115,36 @@ function buildViewerSrcDoc(): string {
     });
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#090b10');
-    scene.fog = new THREE.FogExp2('#090b10', 0.032);
+    scene.background = new THREE.Color('#0d0e11');
+    scene.fog = new THREE.FogExp2('#0d0e11', 0.048);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(42, (stage.clientWidth || 640) / (stage.clientHeight || 360), 0.05, 500);
-    camera.position.set(3.2, 2.1, 4.2);
+    const camera = new THREE.PerspectiveCamera(38, (stage.clientWidth || 640) / (stage.clientHeight || 360), 0.05, 500);
+    camera.position.set(3.4, 2.2, 4.4);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.autoRotate = true;
-    controls.autoRotateSpeed = 1.6;
+    controls.autoRotateSpeed = 1.25;
     controls.minDistance = 0.2;
     controls.maxDistance = 120;
 
-    // 3-Point Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight('#bfd7ff', '#1e293b', 0.85);
+    // Notify parent when user interacts so subtle hint can fade out
+    const notifyInteract = () => {
+      window.parent.postMessage({ type: 'user-interacted' }, '*');
+    };
+    renderer.domElement.addEventListener('pointerdown', notifyInteract, { once: true });
+    renderer.domElement.addEventListener('wheel', notifyInteract, { once: true, passive: true });
+
+    // Neutral 3-Point Studio Lighting Rig
+    const hemiLight = new THREE.HemisphereLight('#f4f4f5', '#18181b', 0.88);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#fff5e4', 1.85);
+    const keyLight = new THREE.DirectionalLight('#fffaf0', 1.75);
     keyLight.position.set(5, 8, 6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
@@ -144,11 +152,21 @@ function buildViewerSrcDoc(): string {
     keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#38bdf8', 0.95);
-    rimLight.position.set(-5, 3, -5);
+    const rimLight = new THREE.DirectionalLight('#d4d4d8', 0.72);
+    rimLight.position.set(-5, 3.5, -5);
     scene.add(rimLight);
 
-    const studioGrid = new THREE.GridHelper(16, 24, '#273248', '#141923');
+    // Subtle matte ground shadow receiver + neutral hairline studio grid
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 24),
+      new THREE.ShadowMaterial({ opacity: 0.36 }),
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.y = -0.003;
+    shadowPlane.receiveShadow = !isSoftwareGl;
+    scene.add(shadowPlane);
+
+    const studioGrid = new THREE.GridHelper(18, 24, '#2a2c33', '#191b20');
     studioGrid.position.y = -0.002;
     scene.add(studioGrid);
 
@@ -291,9 +309,9 @@ function buildViewerSrcDoc(): string {
 
       controls.target.copy(scaledCenter);
       camera.position.set(
-        scaledCenter.x + baseRadius * 1.65,
-        scaledCenter.y + baseRadius * 0.95,
-        scaledCenter.z + baseRadius * 1.85,
+        scaledCenter.x + baseRadius * 1.9,
+        scaledCenter.y + baseRadius * 1.05,
+        scaledCenter.z + baseRadius * 2.1,
       );
       controls.update();
       return {
@@ -463,6 +481,7 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
   const [wireframe, setWireframe] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const [playAnimations, setPlayAnimations] = useState(true);
+  const [hasInteracted, setHasInteracted] = useState(false);
 
   const ext = useMemo(() => {
     const m = file.path.toLowerCase().match(/\.([a-z0-9]+)$/);
@@ -480,6 +499,8 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
         setViewerReady(true);
       } else if (data.type === 'model-stats' && data.stats) {
         setStats(data.stats);
+      } else if (data.type === 'user-interacted') {
+        setHasInteracted(true);
       }
     };
     window.addEventListener('message', onMessage);
@@ -532,23 +553,23 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
 
   if (!file.dataUrl && !file.content) {
     return (
-      <div className="p-5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-black/60 flex flex-col items-center gap-2">
-        <div className="w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-500">
-          <Box className="w-5 h-5" />
+      <div className="p-10 flex flex-col items-center gap-2.5 text-center bg-zinc-50 dark:bg-[#0d0e11]">
+        <div className="w-10 h-10 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] flex items-center justify-center text-zinc-500 dark:text-zinc-400">
+          <Box className="w-4 h-4" />
         </div>
-        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+        <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
           3D Model Payload Missing
         </div>
-        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-          Re-upload this 3D file to restore its geometry in the viewport and browser draft storage.
+        <div className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs">
+          Re-upload this 3D file to restore its geometry in the viewport.
         </div>
       </div>
     );
   }
 
   return (
-    <div className="w-full rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-[#090b10]">
-      <div className="relative h-72 sm:h-80 w-full">
+    <div className="w-full text-left">
+      <div className="relative h-[340px] sm:h-[400px] w-full bg-[#0d0e11]">
         <iframe
           ref={iframeRef}
           title={`3D Inspector — ${file.path}`}
@@ -557,17 +578,46 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
           className="w-full h-full border-0 block"
         />
 
-        {stats && (
-          <div className="pointer-events-none absolute top-2.5 left-3 px-2.5 py-1 rounded-md bg-black/70 border border-white/10 text-[11px] font-mono tabular-nums text-zinc-200">
-            {stats.meshes} {stats.meshes === 1 ? 'mesh' : 'meshes'} ·{' '}
-            {stats.triangles >= 1000
-              ? `${(stats.triangles / 1000).toFixed(1)}k tris`
-              : `${stats.triangles} tris`}
-            {stats.animations > 0 ? ` · ${stats.animations} anim` : ''}
-          </div>
-        )}
+        {/* Quiet top-left format readout (unboxed) */}
+        <div className="pointer-events-none absolute top-3.5 left-4 flex items-center gap-2 text-[11px] font-mono text-zinc-400/85">
+          <span className="text-zinc-200/90 font-medium">{ext.toUpperCase()}</span>
+          {stats && (
+            <>
+              <span className="text-zinc-600" aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {stats.meshes} {stats.meshes === 1 ? 'mesh' : 'meshes'}
+              </span>
+              <span className="text-zinc-600" aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {stats.triangles >= 1000
+                  ? `${(stats.triangles / 1000).toFixed(1)}k tris`
+                  : `${stats.triangles} tris`}
+              </span>
+              {stats.animations > 0 && (
+                <>
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {stats.animations} {stats.animations === 1 ? 'anim' : 'anims'}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
 
-        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0c0f16]/90 border border-white/12 shadow-lg">
+        {/* Subtle interaction hint that fades away after user drags/zooms */}
+        <div
+          className={`pointer-events-none hidden sm:block absolute top-3.5 right-4 text-[11px] text-zinc-400/70 transition-opacity duration-200 ${
+            hasInteracted ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          Drag to orbit · Scroll to zoom
+        </div>
+      </div>
+
+      {/* Dedicated slim monochrome control strip below viewport — never obscures the 3D model */}
+      <div className="px-3.5 py-2 border-t border-zinc-200 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#09090b] flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -575,12 +625,15 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
               setAutoRotate(next);
               sendControl({ type: 'set-auto-rotate', enabled: next });
             }}
-            className={`px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-              autoRotate ? 'bg-blue-600/25 text-blue-300' : 'text-zinc-400 hover:text-zinc-100'
+            aria-pressed={autoRotate}
+            className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              autoRotate
+                ? 'bg-zinc-900 text-white dark:bg-white/[0.12] dark:text-white'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
             }`}
             title="Toggle auto-orbit"
           >
-            <Sparkles className="w-3 h-3" />
+            <RotateCw className="w-3 h-3" strokeWidth={1.75} />
             <span>Orbit</span>
           </button>
 
@@ -592,13 +645,20 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
                 setPlayAnimations(next);
                 sendControl({ type: 'set-animations', enabled: next });
               }}
-              className={`px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                playAnimations ? 'bg-emerald-600/25 text-emerald-300' : 'text-zinc-400 hover:text-zinc-100'
+              aria-pressed={playAnimations}
+              className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                playAnimations
+                  ? 'bg-zinc-900 text-white dark:bg-white/[0.12] dark:text-white'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
               }`}
-              title="Play/pause model animations"
+              title="Play or pause animations"
             >
-              {playAnimations ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              <span>Anim</span>
+              {playAnimations ? (
+                <Pause className="w-3 h-3" strokeWidth={1.75} />
+              ) : (
+                <Play className="w-3 h-3" strokeWidth={1.75} />
+              )}
+              <span>{playAnimations ? 'Pause' : 'Play'}</span>
             </button>
           )}
 
@@ -609,13 +669,16 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
               setWireframe(next);
               sendControl({ type: 'set-wireframe', enabled: next });
             }}
-            className={`px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-              wireframe ? 'bg-cyan-600/25 text-cyan-300' : 'text-zinc-400 hover:text-zinc-100'
+            aria-pressed={wireframe}
+            className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              wireframe
+                ? 'bg-zinc-900 text-white dark:bg-white/[0.12] dark:text-white'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
             }`}
             title="Toggle wireframe"
           >
-            <Box className="w-3 h-3" />
-            <span>Wire</span>
+            <Box className="w-3 h-3" strokeWidth={1.75} />
+            <span>Wireframe</span>
           </button>
 
           <button
@@ -625,25 +688,28 @@ export const GlbViewportCard: React.FC<GlbViewportCardProps> = ({ file }) => {
               setShowGrid(next);
               sendControl({ type: 'set-grid', enabled: next });
             }}
-            className={`px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-              showGrid ? 'bg-white/10 text-zinc-200' : 'text-zinc-400 hover:text-zinc-100'
+            aria-pressed={showGrid}
+            className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              showGrid
+                ? 'bg-zinc-900 text-white dark:bg-white/[0.12] dark:text-white'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
             }`}
             title="Toggle floor grid"
           >
-            <Grid3x3 className="w-3 h-3" />
+            <Grid3x3 className="w-3 h-3" strokeWidth={1.75} />
             <span>Grid</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => sendControl({ type: 'reset-camera' })}
-            className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-            title="Reset camera framing"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset</span>
-          </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => sendControl({ type: 'reset-camera' })}
+          className="h-7 px-2.5 rounded-md text-[11.5px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          title="Reset camera framing"
+        >
+          <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+          <span>Reset view</span>
+        </button>
       </div>
     </div>
   );

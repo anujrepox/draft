@@ -1,5 +1,10 @@
 import JSZip from 'jszip';
 import { ProjectItem, WorkspaceFile } from '../types';
+import {
+  buildTailwindCdnTag,
+  detectTailwindDarkMode,
+  type TailwindDarkModeStrategy,
+} from './virtualPreviewBundler';
 
 export function formatPrice(priceCents: number): string {
   if (!priceCents || priceCents <= 0) return 'Free';
@@ -673,8 +678,17 @@ function rewriteClientNavigationCalls(jsCode: string): string {
     );
     if (propAssignMatch && isIdentifierBoundary && prevChar !== '.') {
       const prefixLookback = jsCode.slice(Math.max(0, i - 24), i);
+      const wideLookback = jsCode.slice(Math.max(0, i - 160), i);
+      const isExplicitLocationProp = /^(?:(?:window|document|self)\s*\.\s*)?location\s*\./.test(
+        propAssignMatch[0],
+      );
       const isDeclKeyword = /\b(?:const|let|var|function|class|catch)\s+$/.test(prefixLookback);
-      if (!isDeclKeyword) {
+      const isBareDestructuringOrParam =
+        !isExplicitLocationProp &&
+        (/\b(?:const|let|var)\s*\{[^};]*$/.test(wideLookback) ||
+          /\bfunction(?:\s+[A-Za-z_$][\w$]*)?\s*\([^){};]*$/.test(wideLookback));
+      if (!isDeclKeyword && !isBareDestructuringOrParam) {
+        const assignStart = i;
         i += propAssignMatch[0].length;
         // Read RHS expression up to ';', newline, or closing '}' (respecting brackets & quotes)
         let depthParen = 0;
@@ -711,11 +725,20 @@ function rewriteClientNavigationCalls(jsCode: string): string {
           i++;
         }
         const trimmedRhs = rhs.trim();
-        if (trimmedRhs) {
+        const afterLookahead = jsCode.slice(i, Math.min(len, i + 40));
+        const looksLikeArrowParam =
+          !isExplicitLocationProp &&
+          /\(\s*(?:[^(){};]*,\s*)?$/.test(prefixLookback) &&
+          /^\)\s*(?:=>|\{)/.test(afterLookahead);
+        const looksLikeObjDestructDefault =
+          !isExplicitLocationProp &&
+          /[,{]\s*$/.test(prefixLookback) &&
+          /^\s*(?:,[^;]*?)?\}\s*=/.test(afterLookahead);
+        if (trimmedRhs && !looksLikeArrowParam && !looksLikeObjDestructDefault) {
           out += `window.__draftlineNavigate(${trimmedRhs})`;
           continue;
         }
-        out += propAssignMatch[0] + rhs;
+        out += jsCode.slice(assignStart, i);
         continue;
       }
     }
@@ -727,11 +750,148 @@ function rewriteClientNavigationCalls(jsCode: string): string {
   return out;
 }
 
+function svgToDataUrl(svg: string): string {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg).replace(/'/g, '%27')}`;
+}
+
+function hoistCssAtImports(rawCss: string): string {
+  if (!rawCss || !/@import\b/i.test(rawCss)) return rawCss;
+
+  let charsetRule = '';
+  const hoistedImports: string[] = [];
+  let body = '';
+
+  let i = 0;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  const len = rawCss.length;
+
+  const consumeStatement = (startIdx: number): number => {
+    let j = startIdx;
+    let pDepth = 0;
+    while (j < len) {
+      const ch = rawCss[j];
+      if (ch === '/' && rawCss[j + 1] === '*') {
+        const endComment = rawCss.indexOf('*/', j + 2);
+        j = endComment === -1 ? len : endComment + 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        j++;
+        while (j < len) {
+          if (rawCss[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (rawCss[j] === q) {
+            j++;
+            break;
+          }
+          j++;
+        }
+        continue;
+      }
+      if (ch === '(') {
+        pDepth++;
+      } else if (ch === ')' && pDepth > 0) {
+        pDepth--;
+      } else if (ch === ';' && pDepth === 0) {
+        return j + 1;
+      } else if (ch === '{' && pDepth === 0) {
+        return -1;
+      }
+      j++;
+    }
+    return len;
+  };
+
+  while (i < len) {
+    const ch = rawCss[i];
+    if (ch === '/' && rawCss[i + 1] === '*') {
+      const endComment = rawCss.indexOf('*/', i + 2);
+      const end = endComment === -1 ? len : endComment + 2;
+      body += rawCss.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (rawCss[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (rawCss[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      body += rawCss.slice(start, i);
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      body += ch;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth--;
+      body += ch;
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+      body += ch;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth > 0) braceDepth--;
+      body += ch;
+      i++;
+      continue;
+    }
+    if (ch === '@' && braceDepth === 0 && parenDepth === 0) {
+      const tail = rawCss.slice(i);
+      if (/^@import(?=\s|['"(])/i.test(tail)) {
+        const end = consumeStatement(i);
+        if (end !== -1) {
+          const stmt = rawCss.slice(i, end).trim();
+          if (stmt) hoistedImports.push(stmt);
+          i = end;
+          continue;
+        }
+      } else if (/^@charset\b/i.test(tail)) {
+        const end = consumeStatement(i);
+        if (end !== -1) {
+          if (!charsetRule) charsetRule = rawCss.slice(i, end).trim();
+          i = end;
+          continue;
+        }
+      }
+    }
+    body += ch;
+    i++;
+  }
+
+  if (hoistedImports.length === 0) return rawCss;
+  return [charsetRule, ...hoistedImports, body.replace(/^\s+/, '')]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function inlineCssAssetUrls(
   cssContent: string,
   cssFilePath: string,
   files: WorkspaceFile[],
   visited = new Set<string>(),
+  hoistRootImports = true,
 ): string {
   visited.add(cssFilePath.toLowerCase());
 
@@ -746,23 +906,41 @@ function inlineCssAssetUrls(
         return full;
       }
       const nextVisited = new Set(visited);
-      const inlinedNested = inlineCssAssetUrls(target.content, target.path, files, nextVisited);
+      const inlinedNested = inlineCssAssetUrls(target.content, target.path, files, nextVisited, false);
       const cleanMedia = (media || '').trim();
       return cleanMedia ? `@media ${cleanMedia} {\n${inlinedNested}\n}` : inlinedNested;
     },
   );
 
-  return withImports.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, quote, rawUrl: string) => {
+  const withUrls = withImports.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, quote, rawUrl: string) => {
     const target = findMatchingFile(files, cssFilePath, rawUrl);
     if (!target) return full;
     if (target.dataUrl) {
       return `url(${quote || '"'}${target.dataUrl}${quote || '"'})`;
     }
     if (/\.svg$/i.test(target.path) && target.content) {
-      return `url("${`data:image/svg+xml;utf8,${encodeURIComponent(target.content)}`}")`;
+      return `url("${svgToDataUrl(target.content)}")`;
     }
     return full;
   });
+
+  return hoistRootImports ? hoistCssAtImports(withUrls) : withUrls;
+}
+
+export function buildHotCssPatch(
+  files: WorkspaceFile[],
+): Array<{ path: string; css: string }> {
+  const cssFiles = files.filter((f) => !f.isBinary && /\.css$/i.test(f.path));
+  if (cssFiles.length === 0) return [];
+  const entries = cssFiles.map((f) => ({
+    path: f.path.toLowerCase(),
+    css: inlineCssAssetUrls(f.content, f.path, files),
+  }));
+  entries.push({
+    path: '__fallback__',
+    css: hoistCssAtImports(entries.map((e) => e.css).join('\n\n')),
+  });
+  return entries;
 }
 
 function resolveInlineModuleSpecifier(
@@ -871,7 +1049,7 @@ function buildVirtualFetchPayload(
       continue;
     }
 
-    if (!/\.(json|jsonc|gltf|obj|mtl|dae|html?|txt|csv|xml|svg|md)$/i.test(lower)) continue;
+    if (!/\.(json|jsonc|gltf|obj|mtl|dae|html?|txt|csv|tsv|xml|svg|md|mdx|markdown|css|glsl|vert|frag|wgsl|yaml|yml|toml|ini)$/i.test(lower)) continue;
     if (f.content.length > 1_500_000) continue;
 
     const contentType = lower.endsWith('.gltf')
@@ -880,13 +1058,15 @@ function buildVirtualFetchPayload(
         ? 'application/json; charset=utf-8'
         : lower.endsWith('.html') || lower.endsWith('.htm')
           ? 'text/html; charset=utf-8'
-          : lower.endsWith('.svg')
-            ? 'image/svg+xml; charset=utf-8'
-            : lower.endsWith('.xml')
-              ? 'application/xml; charset=utf-8'
-              : lower.endsWith('.csv')
-                ? 'text/csv; charset=utf-8'
-                : 'text/plain; charset=utf-8';
+          : lower.endsWith('.css')
+            ? 'text/css; charset=utf-8'
+            : lower.endsWith('.svg')
+              ? 'image/svg+xml; charset=utf-8'
+              : lower.endsWith('.xml')
+                ? 'application/xml; charset=utf-8'
+                : lower.endsWith('.csv')
+                  ? 'text/csv; charset=utf-8'
+                  : 'text/plain; charset=utf-8';
 
     const entry = { body: f.content, contentType };
     totalBytes += f.content.length;
@@ -926,7 +1106,7 @@ function buildVirtualAssetLookup(
     if (!lower) continue;
     let dataUrl = f.dataUrl;
     if (!dataUrl && !f.isBinary && /\.svg$/i.test(lower) && f.content && f.content.length <= 200_000) {
-      dataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(f.content)}`;
+      dataUrl = svgToDataUrl(f.content);
     }
     if (!dataUrl || dataUrl.length > 8_000_000) continue;
     totalBytes += dataUrl.length;
@@ -1203,7 +1383,24 @@ function createPreviewRuntimeScript(
     } catch (__) {}
   }
 
-  // Intercept relative workspace fetch() calls inside srcdoc previews (JSON, glTF/GLB, binaries, HTML partials, CSV, SVG)
+  var findVirtualFileEntry = function(reqUrl) {
+    if (!reqUrl || /^(https?:|data:|blob:|\\/\\/)/i.test(reqUrl) || !VIRTUAL_FILES) return null;
+    var cleanKey = resolveRelativeVirtualKey(reqUrl);
+    var strippedKey = String(reqUrl).split('?')[0].split('#')[0].replace(/^(\\.\\/|\\/)+/, '').toLowerCase();
+    var hit = VIRTUAL_FILES[cleanKey] || VIRTUAL_FILES[strippedKey];
+    if (!hit && strippedKey) {
+      var keys = Object.keys(VIRTUAL_FILES);
+      for (var ki = 0; ki < keys.length; ki++) {
+        if (keys[ki] === strippedKey || keys[ki].endsWith('/' + strippedKey)) {
+          hit = VIRTUAL_FILES[keys[ki]];
+          break;
+        }
+      }
+    }
+    return hit || null;
+  };
+
+  // Intercept relative workspace fetch() calls inside srcdoc previews (JSON, glTF/GLB, binaries, HTML partials, CSV, SVG, CSS, shaders)
   if (typeof window.fetch === 'function' && VIRTUAL_FILES && Object.keys(VIRTUAL_FILES).length > 0) {
     var origFetch = window.fetch.bind(window);
     window.fetch = function(input, init) {
@@ -1213,48 +1410,57 @@ function createPreviewRuntimeScript(
           : (typeof URL !== 'undefined' && input instanceof URL)
             ? input.href
             : (input && input.url ? input.url : '');
-        if (reqUrl && !/^(https?:|data:|blob:|\\/\\/)/i.test(reqUrl)) {
-          var cleanKey = resolveRelativeVirtualKey(reqUrl);
-          var strippedKey = reqUrl.split('?')[0].split('#')[0].replace(/^(\\.\\/|\\/)+/, '').toLowerCase();
-          var hit = VIRTUAL_FILES[cleanKey] || VIRTUAL_FILES[strippedKey];
-          if (!hit && strippedKey) {
-            var keys = Object.keys(VIRTUAL_FILES);
-            for (var ki = 0; ki < keys.length; ki++) {
-              if (keys[ki] === strippedKey || keys[ki].endsWith('/' + strippedKey)) {
-                hit = VIRTUAL_FILES[keys[ki]];
-                break;
+        var hit = findVirtualFileEntry(reqUrl);
+        if (hit) {
+          if (hit.isDataUrl) {
+            var commaIdx = hit.body.indexOf(',');
+            if (commaIdx !== -1 && hit.body.slice(0, commaIdx).indexOf(';base64') !== -1) {
+              var binStr = atob(hit.body.slice(commaIdx + 1));
+              var bytes = new Uint8Array(binStr.length);
+              for (var bi = 0; bi < binStr.length; bi++) {
+                bytes[bi] = binStr.charCodeAt(bi);
               }
+              return Promise.resolve(new Response(bytes, {
+                status: 200,
+                headers: { 'Content-Type': hit.contentType || 'application/octet-stream' }
+              }));
             }
+            return origFetch(hit.body);
           }
-          if (hit) {
-            if (hit.isDataUrl) {
-              var commaIdx = hit.body.indexOf(',');
-              if (commaIdx !== -1 && hit.body.slice(0, commaIdx).indexOf(';base64') !== -1) {
-                var binStr = atob(hit.body.slice(commaIdx + 1));
-                var bytes = new Uint8Array(binStr.length);
-                for (var bi = 0; bi < binStr.length; bi++) {
-                  bytes[bi] = binStr.charCodeAt(bi);
-                }
-                return Promise.resolve(new Response(bytes, {
-                  status: 200,
-                  headers: { 'Content-Type': hit.contentType || 'application/octet-stream' }
-                }));
-              }
-              return origFetch(hit.body);
-            }
-            return Promise.resolve(new Response(hit.body, {
-              status: 200,
-              headers: { 'Content-Type': hit.contentType || 'text/plain; charset=utf-8' }
-            }));
-          }
+          return Promise.resolve(new Response(hit.body, {
+            status: 200,
+            headers: { 'Content-Type': hit.contentType || 'text/plain; charset=utf-8' }
+          }));
         }
       } catch (_) {}
       return origFetch(input, init);
     };
   }
 
-  // Resolve dynamic relative/root-relative workspace asset URLs on rendered <img>/<video>/<audio>/<source> elements
-  if (VIRTUAL_ASSETS && Object.keys(VIRTUAL_ASSETS).length > 0 && typeof MutationObserver !== 'undefined') {
+  // Intercept relative XMLHttpRequest URLs inside srcdoc previews so XHR/jQuery/AJAX calls to workspace files succeed
+  if (typeof XMLHttpRequest !== 'undefined' && VIRTUAL_FILES && Object.keys(VIRTUAL_FILES).length > 0) {
+    try {
+      var origXhrOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        var nextUrl = url;
+        try {
+          var strUrl = typeof url === 'string' ? url : (url ? String(url) : '');
+          var hit = findVirtualFileEntry(strUrl);
+          if (hit) {
+            nextUrl = hit.isDataUrl
+              ? hit.body
+              : 'data:' + (hit.contentType || 'text/plain;charset=utf-8') + ',' + encodeURIComponent(hit.body);
+          }
+        } catch (_) {}
+        var args = Array.prototype.slice.call(arguments);
+        args[1] = nextUrl;
+        return origXhrOpen.apply(this, args);
+      };
+    } catch (_) {}
+  }
+
+  // Resolve dynamic relative/root-relative workspace asset URLs on rendered & offscreen Image/Media elements
+  if (VIRTUAL_ASSETS && Object.keys(VIRTUAL_ASSETS).length > 0) {
     var lookupVirtualAsset = function(rawVal) {
       if (!rawVal || /^(https?:|data:|blob:|mailto:|tel:|#|\\/\\/)/i.test(rawVal)) return '';
       var k1 = resolveRelativeVirtualKey(rawVal);
@@ -1269,6 +1475,22 @@ function createPreviewRuntimeScript(
       }
       return '';
     };
+    try {
+      if (typeof HTMLImageElement !== 'undefined') {
+        var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        if (imgSrcDesc && imgSrcDesc.set && imgSrcDesc.get) {
+          Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            configurable: true,
+            enumerable: imgSrcDesc.enumerable,
+            get: function() { return imgSrcDesc.get.call(this); },
+            set: function(val) {
+              var resolved = lookupVirtualAsset(val);
+              return imgSrcDesc.set.call(this, resolved || val);
+            }
+          });
+        }
+      }
+    } catch (_) {}
     var patchMediaElement = function(el) {
       if (!el || el.nodeType !== 1 || !el.getAttribute) return;
       var tag = el.tagName ? el.tagName.toUpperCase() : '';
@@ -1291,29 +1513,31 @@ function createPreviewRuntimeScript(
         for (var i = 0; i < list.length; i++) patchMediaElement(list[i]);
       }
     };
-    window.addEventListener('DOMContentLoaded', function() {
-      walkAndPatchMedia(document.body || document.documentElement);
-      try {
-        var obs = new MutationObserver(function(mutations) {
-          for (var mi = 0; mi < mutations.length; mi++) {
-            var mut = mutations[mi];
-            if (mut.type === 'attributes') {
-              patchMediaElement(mut.target);
-            } else if (mut.addedNodes) {
-              for (var ni = 0; ni < mut.addedNodes.length; ni++) {
-                walkAndPatchMedia(mut.addedNodes[ni]);
+    if (typeof MutationObserver !== 'undefined') {
+      window.addEventListener('DOMContentLoaded', function() {
+        walkAndPatchMedia(document.body || document.documentElement);
+        try {
+          var obs = new MutationObserver(function(mutations) {
+            for (var mi = 0; mi < mutations.length; mi++) {
+              var mut = mutations[mi];
+              if (mut.type === 'attributes') {
+                patchMediaElement(mut.target);
+              } else if (mut.addedNodes) {
+                for (var ni = 0; ni < mut.addedNodes.length; ni++) {
+                  walkAndPatchMedia(mut.addedNodes[ni]);
+                }
               }
             }
-          }
-        });
-        obs.observe(document.documentElement, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['src', 'poster']
-        });
-      } catch (_) {}
-    });
+          });
+          obs.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['src', 'poster']
+          });
+        } catch (_) {}
+      });
+    }
   }
 
   window.__draftlineReportModuleError = function(msg) {
@@ -1476,6 +1700,30 @@ function createPreviewRuntimeScript(
       }
     }
   }, false);
+
+  window.addEventListener('message', function(e) {
+    if (e.source !== window.parent || !e.data || typeof e.data !== 'object') return;
+    if (e.data.type !== 'draftline-hot-css') return;
+    if (typeof e.data.bundledCss === 'string') {
+      var bundledEl = document.querySelector('style[data-draftline-bundled="true"]');
+      if (!bundledEl) {
+        bundledEl = document.createElement('style');
+        bundledEl.setAttribute('data-draftline-bundled', 'true');
+        (document.head || document.documentElement).appendChild(bundledEl);
+      }
+      bundledEl.textContent = e.data.bundledCss;
+    }
+    if (Array.isArray(e.data.files)) {
+      e.data.files.forEach(function(item) {
+        if (!item || typeof item.path !== 'string' || typeof item.css !== 'string') return;
+        var safePath = item.path.toLowerCase().replace(/"/g, '\\"');
+        var els = document.querySelectorAll('style[data-draftline-path="' + safePath + '"]');
+        for (var i = 0; i < els.length; i++) {
+          els[i].textContent = item.css;
+        }
+      });
+    }
+  }, false);
 })();
 </${'script'}>`;
 }
@@ -1549,7 +1797,7 @@ export function buildPreviewSrcDoc(htmlCode: string, cssCode: string, jsCode: st
             /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(safeJs);
           return isModule
             ? `<script type="module">\n${safeJs}\n</script>`
-            : `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+            : `<script>\n${safeJs}\n</script>`;
         }
         return fullMatch;
       },
@@ -1559,7 +1807,7 @@ export function buildPreviewSrcDoc(htmlCode: string, cssCode: string, jsCode: st
   doc = injectHeadRuntime(doc, 'index.html');
 
   if (!cssInlinedFromLink && safeCss.trim()) {
-    const styleTag = `<style>\n${safeCss}\n</style>`;
+    const styleTag = `<style>\n${hoistCssAtImports(safeCss)}\n</style>`;
     doc = insertBeforeClosingTag(doc, '</head>', styleTag, 'prepend');
   }
 
@@ -1567,7 +1815,7 @@ export function buildPreviewSrcDoc(htmlCode: string, cssCode: string, jsCode: st
     const isModule = /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(safeJs);
     const scriptTag = isModule
       ? `<script type="module">\n${safeJs}\n</script>`
-      : `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+      : `<script>\n${safeJs}\n</script>`;
     doc = insertBeforeClosingTag(doc, '</body>', scriptTag, 'append');
   }
 
@@ -1768,11 +2016,22 @@ export function buildPreviewFromFiles(
       return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>${escapeHtmlText(requestedFile.path)}</title><style>body{margin:0;padding:24px;background:#09090b;color:#e4e4e7;font-family:ui-monospace,SFMono-Regular,monospace;font-size:13px;line-height:1.6}pre{margin:0;white-space:pre-wrap;word-break:break-word}</style></head><body><pre>${escapeHtmlText(requestedFile.content)}</pre></body></html>`;
     }
 
+    const cssFilesNoHtml = textFiles.filter((f) => /\.css$/i.test(f.path));
+    const combinedCssNoHtml = hoistCssAtImports(
+      cssFilesNoHtml
+        .map((f) => inlineCssAssetUrls(f.content, f.path, files, new Set(), false))
+        .join('\n\n'),
+    );
     const { cssCode, jsCode } = derivePrimaryCodeFromFiles(files);
+    const fallbackCss = combinedCssNoHtml.trim() ? combinedCssNoHtml : cssCode;
+    const usesModuleJs = /(?:^|[;\n\r])\s*(?:import|export)\s+(?:[\w*{]|\(|['"])|\bimport\s*\(\s*['"]/.test(jsCode);
+    const preparedJs = usesModuleJs
+      ? inlineRelativeModuleImports(jsCode, 'index.html', files)
+      : jsCode;
     return buildPreviewSrcDoc(
       '<!doctype html><html><head></head><body><main style="padding:32px;font-family:system-ui,sans-serif"><h1>Preview</h1><p>Add an HTML, React, Vue, CSS, or JavaScript file to render your site layout.</p></main></body></html>',
-      cssCode,
-      jsCode,
+      fallbackCss,
+      preparedJs,
     );
   }
 
@@ -1795,7 +2054,7 @@ export function buildPreviewFromFiles(
     if (target && !target.isBinary) {
       inlinedCssFromLink = true;
       const resolvedCss = inlineCssAssetUrls(target.content, target.path, files);
-      return `<style>\n${resolvedCss}\n</style>`;
+      return `<style data-draftline-path="${escapeHtmlText(target.path.toLowerCase())}">\n${resolvedCss}\n</style>`;
     }
     return fullMatch;
   });
@@ -1806,7 +2065,7 @@ export function buildPreviewFromFiles(
   });
 
   // Resolve relative asset url(...) inside inline style="..." attributes
-  doc = doc.replace(/(\bstyle=)(["'])([\s\S]*?)\2/gi, (_full, attrPrefix, quote, styleBody: string) => {
+  doc = doc.replace(/(\bstyle\s*=\s*)(["'])([\s\S]*?)\2/gi, (_full, attrPrefix, quote, styleBody: string) => {
     const resolvedStyle = styleBody.replace(
       /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi,
       (urlFull, innerQuote: string, rawUrl: string) => {
@@ -1817,7 +2076,7 @@ export function buildPreviewFromFiles(
           return `url(${safeQ}${target.dataUrl}${safeQ})`;
         }
         if (/\.svg$/i.test(target.path) && target.content) {
-          return `url(${safeQ}data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${safeQ})`;
+          return `url(${safeQ}${svgToDataUrl(target.content)}${safeQ})`;
         }
         return urlFull;
       },
@@ -1893,7 +2152,7 @@ export function buildPreviewFromFiles(
 
       const builtScript = usesModuleSyntax
         ? `<script type="module">\n${safeJs}\n</script>`
-        : `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+        : `<script>\n${safeJs}\n</script>`;
 
       if (isDeferred) {
         deferredBodyScripts.push(builtScript);
@@ -1909,20 +2168,20 @@ export function buildPreviewFromFiles(
   }
 
   // Replace relative asset src="..." / poster="..." / icon href="..." with data URLs
-  doc = doc.replace(/(\b(?:src|poster|href)=["'])([^"']+)(["'])/gi, (fullMatch, pre, ref, post) => {
+  doc = doc.replace(/(\b(?:src|poster|href)\s*=\s*)(["'])([^"']+)\2/gi, (fullMatch, pre, q, ref) => {
     const target = findMatchingFile(files, baseDirPath, ref);
     if (!target) return fullMatch;
     if (target.dataUrl) {
-      return `${pre}${target.dataUrl}${post}`;
+      return `${pre}${q}${target.dataUrl}${q}`;
     }
     if (/\.svg$/i.test(target.path) && target.content) {
-      return `${pre}data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${post}`;
+      return `${pre}${q}${svgToDataUrl(target.content)}${q}`;
     }
     return fullMatch;
   });
 
   // Replace relative image srcset="url 1x, url2 2x" candidates with data URLs
-  doc = doc.replace(/(\bsrcset=["'])([^"']+)(["'])/gi, (_full, pre, list: string, post) => {
+  doc = doc.replace(/(\bsrcset\s*=\s*)(["'])([^"']+)\2/gi, (_full, pre, q, list: string) => {
     const rewritten = list
       .split(',')
       .map((part) => {
@@ -1935,29 +2194,40 @@ export function buildPreviewFromFiles(
         if (!target) return part;
         if (target.dataUrl) return `${target.dataUrl}${descPart}`;
         if (/\.svg$/i.test(target.path) && target.content) {
-          return `data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${descPart}`;
+          return `${svgToDataUrl(target.content)}${descPart}`;
         }
         return part;
       })
       .join(', ');
-    return `${pre}${rewritten}${post}`;
+    return `${pre}${q}${rewritten}${q}`;
   });
 
   // Fallback inject CSS/JS if HTML didn't link any local stylesheet or script explicitly
   const cssFiles = textFiles.filter((f) => /\.css$/i.test(f.path));
   if (!inlinedCssFromLink && cssFiles.length > 0) {
-    const combinedFallbackCss = cssFiles
-      .map((f) => inlineCssAssetUrls(f.content, f.path, files))
-      .join('\n\n');
+    const combinedFallbackCss = hoistCssAtImports(
+      cssFiles
+        .map((f) => inlineCssAssetUrls(f.content, f.path, files, new Set(), false))
+        .join('\n\n'),
+    );
     if (combinedFallbackCss.trim()) {
-      const styleTag = `<style>\n${combinedFallbackCss}\n</style>`;
+      const styleTag = `<style data-draftline-path="__fallback__">\n${combinedFallbackCss}\n</style>`;
       doc = insertBeforeClosingTag(doc, '</head>', styleTag, 'prepend');
     }
   }
   const { jsCode } = derivePrimaryCodeFromFiles(files);
   if (!inlinedJsFromScript && jsCode.trim()) {
-    const safeJs = rewriteClientNavigationCalls(jsCode).replace(/<\/script>/gi, '<\\/script>');
-    const scriptTag = `<script>\ntry {\n${safeJs}\n} catch (err) { console.error(err); }\n</script>`;
+    const usesModuleSyntax = /\b(?:import|export)\s+(?:[\w*{]|\(|['"])/.test(jsCode);
+    const primaryJsFile =
+      textFiles.find((f) => /(^|\/)(script|app|main|index)\.m?js$/i.test(f.path)) ||
+      textFiles.find((f) => /\.m?js$/i.test(f.path));
+    const preparedJs = usesModuleSyntax
+      ? inlineRelativeModuleImports(jsCode, primaryJsFile?.path || baseDirPath, files)
+      : jsCode;
+    const safeJs = rewriteClientNavigationCalls(preparedJs).replace(/<\/script>/gi, '<\\/script>');
+    const scriptTag = usesModuleSyntax
+      ? `<script type="module">\n${safeJs}\n</script>`
+      : `<script>\n${safeJs}\n</script>`;
     doc = insertBeforeClosingTag(doc, '</body>', scriptTag, 'append');
   }
 
@@ -1973,7 +2243,7 @@ export function buildPreviewFromFiles(
     doc = insertBeforeClosingTag(
       doc,
       '</head>',
-      '<script src="https://cdn.tailwindcss.com"></script>',
+      buildTailwindCdnTag(detectTailwindDarkMode(files)),
       'append',
     );
   }
@@ -2001,6 +2271,7 @@ export interface PreviewBundleSuccessPayload {
   cssCode: string;
   importMap: Record<string, string>;
   usesTailwind: boolean;
+  tailwindDarkMode?: TailwindDarkModeStrategy;
   inlinedEntrySrcs: string[];
   warnings: string[];
 }
@@ -2031,6 +2302,21 @@ export function needsPreviewBundle(files: WorkspaceFile[]): boolean {
   if (hasPackageFramework && textFiles.some((f) => /\.(m?js|jsx?|tsx?|vue)$/i.test(f.path))) {
     return true;
   }
+
+  const hasEsmJsModule = textFiles.some((f) => {
+    if (!/\.(?:js|mjs)$/i.test(f.path)) return false;
+    if (
+      /(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|eslint|drizzle|jest|webpack|rollup|babel|prettier)\.config\.(?:js|mjs|cjs)$/i.test(
+        f.path,
+      )
+    ) {
+      return false;
+    }
+    return /(?:^|[;\n\r])\s*(?:import|export)\s+(?:type\s+)?(?:[*{\w$]|['"(])|\bimport\s*\(\s*['"]/m.test(
+      f.content,
+    );
+  });
+  if (hasEsmJsModule) return true;
 
   return textFiles.some((f) => {
     if (!/\.html?$/i.test(f.path)) return false;
@@ -2104,6 +2390,39 @@ export function buildBundledErrorPreviewHtml(errors: PreviewBundleErrorItem[]): 
 </html>`;
 }
 
+function resolveBundledAssetPlaceholders(code: string, files: WorkspaceFile[]): string {
+  if (!code || !code.includes('__DRAFTLINE_ASSET__:')) return code;
+  const assetDataByPath = new Map<string, string>();
+  for (const f of files) {
+    if (f.dataUrl) {
+      assetDataByPath.set(f.path.toLowerCase(), f.dataUrl);
+    } else if (/\.svg$/i.test(f.path) && f.content) {
+      assetDataByPath.set(
+        f.path.toLowerCase(),
+        svgToDataUrl(f.content),
+      );
+    }
+  }
+  return code.replace(/__DRAFTLINE_ASSET__:([A-Za-z0-9%._-]+)__/g, (full, encodedPath: string) => {
+    try {
+      const decoded = decodeURIComponent(encodedPath).toLowerCase();
+      return assetDataByPath.get(decoded) ?? full;
+    } catch {
+      return full;
+    }
+  });
+}
+
+export function resolveBundledCssForPreview(
+  files: WorkspaceFile[],
+  cssCode: string,
+  baseDirPath = 'index.html',
+): string {
+  if (!cssCode || !cssCode.trim()) return '';
+  const hydrated = resolveBundledAssetPlaceholders(cssCode, files);
+  return inlineCssAssetUrls(hydrated, baseDirPath, files);
+}
+
 export function buildBundledPreviewHtml(
   files: WorkspaceFile[],
   bundle: PreviewBundleSuccessPayload,
@@ -2133,11 +2452,15 @@ export function buildBundledPreviewHtml(
   }
 
   const hasBundledJs = Boolean((bundle.jsCode || '').trim());
-  const hasBundledCss = Boolean((bundle.cssCode || '').trim());
+  const normalizedInlinedSet = new Set(
+    (bundle.inlinedEntrySrcs || []).map((s) =>
+      s.trim().replace(/^(\.\/|\/)+/, '').toLowerCase(),
+    ),
+  );
 
   // Remove any existing importmap (we inject our complete pinned importmap when JS is bundled)
   if (hasBundledJs) {
-    doc = doc.replace(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
+    doc = doc.replace(/<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, '');
 
     // Strip inline <script type="module"> blocks containing imports already compiled into bundle.jsCode
     doc = doc.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
@@ -2149,27 +2472,28 @@ export function buildBundledPreviewHtml(
     });
   }
 
-  // Strip local module <script src="..."> tags that were compiled into bundle.jsCode;
+  // Strip local module <script src="..."> tags compiled into bundle.jsCode (even if file is currently empty);
   // inline remaining classic <script src="..."> tags cleanly while respecting defer/async execution order
   const deferredClassicScripts: string[] = [];
   doc = doc.replace(
-    /<script\b([^>]*)src=(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
+    /<script\b([^>]*)src\s*=\s*(?:["']([^"']+)["']|([^\s>]+))([^>]*)>[\s\S]*?<\/script>/gi,
     (full, pre: string, qSrc: string | undefined, uSrc: string | undefined, post: string) => {
       const src = (qSrc || uSrc || '').trim();
       if (/^(https?:)?\/\//i.test(src)) return full;
+      const normSrc = src.replace(/^(\.\/|\/)+/, '').toLowerCase();
       const attrs = `${pre} ${post}`;
       if (
-        hasBundledJs &&
-        (/\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
-          /\.(tsx?|jsx|mjs)$/i.test(src) ||
-          bundle.inlinedEntrySrcs.includes(src))
+        /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) ||
+        /\.(tsx?|jsx|mjs|mts|vue)$/i.test(src) ||
+        bundle.inlinedEntrySrcs.includes(src) ||
+        normalizedInlinedSet.has(normSrc)
       ) {
         return '';
       }
       const target = findMatchingFile(files, baseDirPath, src, true);
       if (target && !target.isBinary) {
         const rewrittenJs = rewriteClientNavigationCalls(target.content).replace(/<\/script>/gi, '<\\/script>');
-        const scriptEl = `<script>\ntry {\n${rewrittenJs}\n} catch (err) { console.error(err); }\n</script>`;
+        const scriptEl = `<script>\n${rewrittenJs}\n</script>`;
         if (/\b(?:defer|async)\b/i.test(attrs)) {
           deferredClassicScripts.push(scriptEl);
           return '';
@@ -2180,55 +2504,33 @@ export function buildBundledPreviewHtml(
     },
   );
 
-  // Strip local stylesheets already compiled into bundle.cssCode (any attribute order)
-  if (hasBundledCss) {
-    doc = doc.replace(/<link\b([^>]*)>/gi, (full, attrs: string) => {
-      if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
-        return full;
-      }
-      const hrefMatch =
-        attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
-        attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
-      const href = (hrefMatch?.[1] || '').trim();
-      if (!href || /^(https?:)?\/\//i.test(href)) return full;
-      const target = findMatchingFile(files, baseDirPath, href, true);
-      return target ? '' : full;
-    });
-  }
+  // Strip local stylesheets matched to workspace files (even if currently empty so <link> doesn't 404 in srcdoc)
+  doc = doc.replace(/<link\b([^>]*)>/gi, (full, attrs: string) => {
+    if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+      return full;
+    }
+    const hrefMatch =
+      attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i) ||
+      attrs.match(/\bhref\s*=\s*([^\s/>]+)/i);
+    const href = (hrefMatch?.[1] || '').trim();
+    if (!href || /^(https?:)?\/\//i.test(href)) return full;
+    const target = findMatchingFile(files, baseDirPath, href, true);
+    return target ? '' : full;
+  });
 
   // Resolve relative image / icon / poster attributes
-  doc = doc.replace(/(\b(?:src|poster|href)=["'])([^"']+)(["'])/gi, (full, pre, ref, post) => {
+  doc = doc.replace(/(\b(?:src|poster|href)\s*=\s*)(["'])([^"']+)\2/gi, (full, pre, q, ref) => {
     const target = findMatchingFile(files, baseDirPath, ref);
     if (!target) return full;
-    if (target.dataUrl) return `${pre}${target.dataUrl}${post}`;
+    if (target.dataUrl) return `${pre}${q}${target.dataUrl}${q}`;
     if (/\.svg$/i.test(target.path) && target.content) {
-      return `${pre}data:image/svg+xml;utf8,${encodeURIComponent(target.content)}${post}`;
+      return `${pre}${q}${svgToDataUrl(target.content)}${q}`;
     }
     return full;
   });
 
-  const resolveAssetPlaceholders = (code: string): string => {
-    if (!code || !code.includes('__DRAFTLINE_ASSET__:')) return code;
-    const assetDataByPath = new Map<string, string>();
-    for (const f of files) {
-      if (f.dataUrl) {
-        assetDataByPath.set(f.path.toLowerCase(), f.dataUrl);
-      } else if (/\.svg$/i.test(f.path) && f.content) {
-        assetDataByPath.set(
-          f.path.toLowerCase(),
-          `data:image/svg+xml;utf8,${encodeURIComponent(f.content)}`,
-        );
-      }
-    }
-    return code.replace(/__DRAFTLINE_ASSET__:([A-Za-z0-9%._-]+)__/g, (full, encodedPath: string) => {
-      try {
-        const decoded = decodeURIComponent(encodedPath).toLowerCase();
-        return assetDataByPath.get(decoded) ?? full;
-      } catch {
-        return full;
-      }
-    });
-  };
+  const resolveAssetPlaceholders = (code: string): string =>
+    resolveBundledAssetPlaceholders(code, files);
 
   // Inject importmap FIRST in <head>, followed by runtime shim, optional Tailwind CDN, and CSS
   const importMapTag = `<script type="importmap">\n${JSON.stringify({ imports: bundle.importMap }, null, 2)}\n</script>`;
@@ -2237,11 +2539,11 @@ export function buildBundledPreviewHtml(
   const runtimeTag = createPreviewRuntimeScript(baseDirPath, initialHash, virtualFetchFiles, virtualAssets);
   const tailwindTag =
     bundle.usesTailwind && !/cdn\.tailwindcss\.com/i.test(doc)
-      ? `<script src="https://cdn.tailwindcss.com"></script>`
+      ? buildTailwindCdnTag(bundle.tailwindDarkMode || detectTailwindDarkMode(files))
       : '';
-  const hydratedCss = resolveAssetPlaceholders(bundle.cssCode);
+  const hydratedCss = resolveBundledCssForPreview(files, bundle.cssCode, baseDirPath);
   const bundledCssTag = hydratedCss.trim()
-    ? `<style data-draftline-bundled="true">\n${inlineCssAssetUrls(hydratedCss, baseDirPath, files)}\n</style>`
+    ? `<style data-draftline-bundled="true">\n${hydratedCss}\n</style>`
     : '';
 
   const headTopInject = [importMapTag, runtimeTag, tailwindTag].filter(Boolean).join('\n');

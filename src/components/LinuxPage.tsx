@@ -718,24 +718,26 @@ export const LinuxPage: React.FC<LinuxPageProps> = ({
             <button
               type="button"
               onClick={() => setDistro('wsl-shell')}
-              className={`h-7 px-2.5 text-xs font-medium rounded-[6px] transition-all whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-2 sm:px-2.5 text-xs font-medium rounded-[6px] transition-all whitespace-nowrap cursor-pointer ${
                 distro === 'wsl-shell'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
-              Linux 5.6 (Shell)
+              <span className="sm:hidden">Shell</span>
+              <span className="hidden sm:inline">Linux 5.6 (Shell)</span>
             </button>
             <button
               type="button"
               onClick={() => setDistro('linux-vga')}
-              className={`h-7 px-2.5 text-xs font-medium rounded-[6px] transition-all whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-2 sm:px-2.5 text-xs font-medium rounded-[6px] transition-all whitespace-nowrap cursor-pointer ${
                 distro === 'linux-vga'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
-              Linux 4 (VGA)
+              <span className="sm:hidden">VGA</span>
+              <span className="hidden sm:inline">Linux 4 (VGA)</span>
             </button>
           </div>
 
@@ -773,7 +775,7 @@ export const LinuxPage: React.FC<LinuxPageProps> = ({
                 type="button"
                 onClick={() => sendInput('\x03')}
                 title="Send Interrupt (Ctrl+C)"
-                className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
+                className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
               >
                 <span className="font-mono text-[11px]">Ctrl+C</span>
               </button>
@@ -782,10 +784,11 @@ export const LinuxPage: React.FC<LinuxPageProps> = ({
                 type="button"
                 onClick={handleClearTerminal}
                 title="Clear terminal screen"
-                className={`hidden sm:inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
+                aria-label="Clear terminal screen"
+                className={`hidden sm:inline-flex items-center justify-center gap-1.5 h-8 px-2 lg:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Clear</span>
+                <span className="hidden lg:inline">Clear</span>
               </button>
             </>
           )}
@@ -795,17 +798,18 @@ export const LinuxPage: React.FC<LinuxPageProps> = ({
             disabled={status === 'downloading' || status === 'error'}
             onClick={handleTogglePause}
             title={status === 'paused' ? 'Resume VM' : 'Pause VM'}
-            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border rounded-lg disabled:opacity-40 disabled:pointer-events-none transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
+            aria-label={status === 'paused' ? 'Resume VM' : 'Pause VM'}
+            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 lg:px-2.5 text-xs font-medium border rounded-lg disabled:opacity-40 disabled:pointer-events-none transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
           >
             {status === 'paused' ? (
               <>
                 <Play className="w-3.5 h-3.5 shrink-0" />
-                <span>Resume</span>
+                <span className="hidden lg:inline">Resume</span>
               </>
             ) : (
               <>
                 <Pause className="w-3.5 h-3.5 shrink-0" />
-                <span>Pause</span>
+                <span className="hidden lg:inline">Pause</span>
               </>
             )}
           </button>
@@ -814,20 +818,22 @@ export const LinuxPage: React.FC<LinuxPageProps> = ({
             type="button"
             onClick={handleRestart}
             title="Reboot Linux"
-            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
+            aria-label="Reboot Linux"
+            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 lg:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>Restart</span>
+            <span className="hidden lg:inline">Restart</span>
           </button>
 
           <button
             type="button"
             onClick={() => setHelpOpen(true)}
             title="Commands & shortcuts"
-            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
+            aria-label="Commands & shortcuts"
+            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2 lg:px-2.5 text-xs font-medium border rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98] ${boxBtnClass}`}
           >
             <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>Help</span>
+            <span className="hidden lg:inline">Help</span>
           </button>
 
           <a

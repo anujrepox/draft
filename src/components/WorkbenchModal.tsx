@@ -30,13 +30,14 @@ import {
   ProjectVersionRecord,
 } from '../types';
 import {
+  buildHotCssPatch,
   buildPreviewFromFiles,
   buildWorkbenchPreviewFiles,
   formatPrice,
   needsPreviewBundle,
   resolveHtmlTargetFromFiles,
 } from '../utils/zipDownload';
-import { buildUniversalPreviewDocument } from '../utils/clientPreviewBundler';
+import { buildUniversalPreviewDocument, warmUpBrowserEsbuild } from '../utils/clientPreviewBundler';
 import {
   GitHubPushPrefs,
   loadGitHubPushPrefs,
@@ -157,6 +158,8 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   const [syncResult, setSyncResult] = useState<GitHubSyncResult | null>(null);
   const [lastSynced, setLastSynced] = useState<GitHubSyncResult | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lastPlainNonCssKeyRef = useRef<string>('');
+  const warmedEsbuildRef = useRef(false);
   const [previewEntryPath, setPreviewEntryPath] = useState<string | null>(null);
   const [previewHash, setPreviewHash] = useState('');
   const [previewHistory, setPreviewHistory] = useState<string[]>([]);
@@ -226,21 +229,58 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
   }, [project, html, css, js, previewEntryPath]);
 
   useEffect(() => {
-    if (!project) return;
+    if (!project || warmedEsbuildRef.current) return;
+    if (needsPreviewBundle(workbenchVirtualFiles)) {
+      warmedEsbuildRef.current = true;
+      warmUpBrowserEsbuild();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (warmedEsbuildRef.current) return;
+      warmedEsbuildRef.current = true;
+      warmUpBrowserEsbuild();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [project, workbenchVirtualFiles]);
+
+  useEffect(() => {
+    if (!project) {
+      lastPlainNonCssKeyRef.current = '';
+      return;
+    }
     if (!needsPreviewBundle(workbenchVirtualFiles)) {
       setIsBundlingPreview(false);
+      const nonCssKey = `${project.id}::${previewEntryPath || project.entryPath || ''}::${previewHash}::${html.length}:${html}::${js.length}:${js}`;
+      const cssUsesTailwind = /@import\s+['"]tailwindcss|@tailwind\s+|@theme\b/i.test(css);
+      const canHotPatchCss = Boolean(
+        lastPlainNonCssKeyRef.current &&
+          lastPlainNonCssKeyRef.current === nonCssKey &&
+          !cssUsesTailwind &&
+          previewIframeRef.current?.contentWindow,
+      );
       const timer = window.setTimeout(() => {
-        setDebouncedDoc(
-          buildPreviewFromFiles(
-            workbenchVirtualFiles,
-            previewEntryPath || project.entryPath,
-            previewHash,
-          ),
+        if (canHotPatchCss) {
+          const iframeWin = previewIframeRef.current?.contentWindow;
+          if (iframeWin) {
+            const patchFiles = buildHotCssPatch(workbenchVirtualFiles);
+            if (patchFiles.length > 0) {
+              iframeWin.postMessage({ type: 'draftline-hot-css', files: patchFiles }, '*');
+              return;
+            }
+          }
+        }
+        const nextHtml = buildPreviewFromFiles(
+          workbenchVirtualFiles,
+          previewEntryPath || project.entryPath,
+          previewHash,
         );
-      }, 150);
+        lastPlainNonCssKeyRef.current = nextHtml ? nonCssKey : '';
+        setDebouncedDoc(nextHtml);
+      }, canHotPatchCss ? 16 : 40);
       return () => window.clearTimeout(timer);
     }
 
+    lastPlainNonCssKeyRef.current = '';
     const abortController = new AbortController();
     setIsBundlingPreview(true);
     const timer = window.setTimeout(async () => {
@@ -268,12 +308,12 @@ export const WorkbenchModal: React.FC<WorkbenchModalProps> = ({
           setIsBundlingPreview(false);
         }
       }
-    }, 180);
+    }, 60);
     return () => {
       abortController.abort();
       window.clearTimeout(timer);
     };
-  }, [workbenchVirtualFiles, project, previewEntryPath, previewHash]);
+  }, [workbenchVirtualFiles, project, previewEntryPath, previewHash, html, css, js]);
 
   useEffect(() => {
     if (!project) return;

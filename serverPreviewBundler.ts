@@ -1,19 +1,28 @@
 import crypto from 'crypto';
 import {
+  buildTailwindCdnTag,
   bundleWorkspaceWithEsbuild,
+  detectTailwindDarkMode,
   type PreviewBundleError,
   type PreviewBundleFailure,
   type PreviewBundleResult,
   type PreviewBundleSuccess,
+  type TailwindDarkModeStrategy,
   type VirtualBundleFile,
   type VirtualEsbuildLike,
 } from './src/utils/virtualPreviewBundler.ts';
+
+export {
+  buildTailwindCdnTag,
+  detectTailwindDarkMode,
+};
 
 export type {
   PreviewBundleError,
   PreviewBundleFailure,
   PreviewBundleResult,
   PreviewBundleSuccess,
+  TailwindDarkModeStrategy,
   VirtualBundleFile,
 };
 

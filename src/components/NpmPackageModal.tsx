@@ -21,7 +21,7 @@ import {
   Music,
   Package,
   PersonStanding,
-  Play,
+  Plus,
   QrCode,
   Search,
   Server,
@@ -89,62 +89,65 @@ interface UnifiedPackageRow {
   category: NpmCatalogCategoryId | 'registry';
 }
 
-const ReactAtomIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+const ReactAtomIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <circle cx="12" cy="12" r="2.05" fill="#38BDF8" />
-    <ellipse cx="12" cy="12" rx="10" ry="4.2" stroke="#38BDF8" strokeWidth="1.35" />
+    <circle cx="12" cy="12" r="2" fill="currentColor" />
+    <ellipse cx="12" cy="12" rx="9.5" ry="4" stroke="currentColor" strokeWidth="1.4" />
     <ellipse
       cx="12"
       cy="12"
-      rx="10"
-      ry="4.2"
-      stroke="#38BDF8"
-      strokeWidth="1.35"
+      rx="9.5"
+      ry="4"
+      stroke="currentColor"
+      strokeWidth="1.4"
       transform="rotate(60 12 12)"
     />
     <ellipse
       cx="12"
       cy="12"
-      rx="10"
-      ry="4.2"
-      stroke="#38BDF8"
-      strokeWidth="1.35"
+      rx="9.5"
+      ry="4"
+      stroke="currentColor"
+      strokeWidth="1.4"
       transform="rotate(120 12 12)"
     />
   </svg>
 );
 
-const MediaPipePrismIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+const MediaPipePrismIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
     <path
       d="M12 3.5L20.5 18.5H3.5L12 3.5Z"
       stroke="currentColor"
-      strokeWidth="1.75"
+      strokeWidth="1.6"
       strokeLinejoin="round"
     />
     <path
       d="M12 8.75L16.25 16.25H7.75L12 8.75Z"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.4"
       strokeLinejoin="round"
     />
   </svg>
 );
 
-const Html5ShieldIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+const Html5ShieldIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path d="M4.5 3.5H19.5L18.1 18.6L12 20.5L5.9 18.6L4.5 3.5Z" fill="#E44D26" />
-    <path d="M12 4.8V19.2L17 17.7L18.1 4.8H12Z" fill="#F16529" />
     <path
-      d="M8 8.2H16M8.3 11.4H15.6L15.2 15.2L12 16.1L8.8 15.2L8.6 13.5"
-      stroke="#FFFFFF"
-      strokeWidth="1.65"
+      d="M4.75 3.75H19.25L17.9 18.3L12 20.25L6.1 18.3L4.75 3.75Z"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M8.4 8.25H15.6M8.7 11.4H15.3L14.9 14.9L12 15.8L9.1 14.9L8.9 13.4"
+      stroke="currentColor"
+      strokeWidth="1.45"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
   </svg>
 );
-
 
 const PackageIconGlyph: React.FC<{
   name: string;
@@ -152,37 +155,40 @@ const PackageIconGlyph: React.FC<{
   size?: 'sm' | 'lg';
 }> = ({ name, category, size = 'sm' }) => {
   const lower = name.toLowerCase();
-  const iconCls = size === 'lg' ? 'w-6.5 h-6.5' : 'w-4 h-4';
-  const vectorCls = size === 'lg' ? 'w-7 h-7' : 'w-[18px] h-[18px]';
+  const iconCls = size === 'lg' ? 'w-5 h-5' : 'w-4 h-4';
+  const vectorCls = size === 'lg' ? 'w-5.5 h-5.5' : 'w-[17px] h-[17px]';
 
-  if (lower === 'lucide' || lower === 'lucide-react' || lower.includes('heroicons') || lower === 'react-icons') {
-    return <Sparkles className={`${iconCls} text-amber-400`} strokeWidth={1.75} />;
+  if (
+    lower === 'lucide' ||
+    lower === 'lucide-react' ||
+    lower.includes('heroicons') ||
+    lower === 'react-icons'
+  ) {
+    return <Sparkles className={iconCls} strokeWidth={1.65} />;
   }
   if (lower === 'framer-motion' || lower === 'motion' || lower === 'gsap' || lower === 'animejs') {
-    return <Activity className={`${iconCls} text-violet-400`} strokeWidth={1.85} />;
+    return <Activity className={iconCls} strokeWidth={1.7} />;
   }
   if (lower === 'zustand' || lower.includes('redux') || lower === 'jotai' || lower === 'clsx') {
-    return <Layers className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Layers className={iconCls} strokeWidth={1.65} />;
   }
   if (lower.includes('react')) {
     return <ReactAtomIcon className={vectorCls} />;
   }
   if (lower === '@mediapipe/tasks-vision') {
-    return <MediaPipePrismIcon className={`${vectorCls} text-zinc-900 dark:text-white`} />;
+    return <MediaPipePrismIcon className={vectorCls} />;
   }
   if (lower.startsWith('html5-') || lower === 'html2canvas') {
     return <Html5ShieldIcon className={vectorCls} />;
   }
   if (lower.includes('hands') || lower.includes('hand-pose')) {
-    return <Hand className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Hand className={iconCls} strokeWidth={1.65} />;
   }
   if (lower.includes('pose')) {
-    return (
-      <PersonStanding className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.85} />
-    );
+    return <PersonStanding className={iconCls} strokeWidth={1.7} />;
   }
   if (lower.includes('qr') || lower.includes('zxing') || lower.includes('quagga')) {
-    return <QrCode className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <QrCode className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower.includes('webcam') ||
@@ -192,7 +198,7 @@ const PackageIconGlyph: React.FC<{
     lower.includes('selfie') ||
     lower.includes('face-api')
   ) {
-    return <Camera className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Camera className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower.includes('face_mesh') ||
@@ -202,7 +208,7 @@ const PackageIconGlyph: React.FC<{
     lower === 'ogl' ||
     lower.includes('particles')
   ) {
-    return <Box className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Box className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower.includes('crypto') ||
@@ -214,10 +220,10 @@ const PackageIconGlyph: React.FC<{
     lower.includes('clerk') ||
     lower.includes('auth0')
   ) {
-    return <ShieldCheck className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <ShieldCheck className={iconCls} strokeWidth={1.65} />;
   }
   if (lower === 'nanoid' || lower === 'uuid' || lower === 'zod' || lower === 'valibot' || lower === 'yup') {
-    return <KeyRound className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <KeyRound className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower.includes('chart') ||
@@ -226,10 +232,10 @@ const PackageIconGlyph: React.FC<{
     lower === 'echarts' ||
     lower.includes('plotly')
   ) {
-    return <BarChart3 className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <BarChart3 className={iconCls} strokeWidth={1.65} />;
   }
   if (lower.includes('leaflet') || lower.includes('map') || lower === 'cobe' || lower.includes('topojson')) {
-    return <Globe className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Globe className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower === 'tone' ||
@@ -242,7 +248,7 @@ const PackageIconGlyph: React.FC<{
     lower === 'meyda' ||
     lower === 'lamejs'
   ) {
-    return <Music className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Music className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower === '@google/genai' ||
@@ -253,7 +259,7 @@ const PackageIconGlyph: React.FC<{
     lower.includes('tensorflow') ||
     lower.includes('tesseract')
   ) {
-    return <Cpu className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Cpu className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower === 'express' ||
@@ -268,10 +274,10 @@ const PackageIconGlyph: React.FC<{
     lower.includes('sqlite') ||
     lower.includes('drizzle')
   ) {
-    return <Server className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Server className={iconCls} strokeWidth={1.65} />;
   }
   if (lower === 'canvas-confetti') {
-    return <Sparkles className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <Sparkles className={iconCls} strokeWidth={1.65} />;
   }
   if (
     lower.includes('markdown') ||
@@ -282,24 +288,24 @@ const PackageIconGlyph: React.FC<{
     lower === 'quill' ||
     lower.includes('yaml')
   ) {
-    return <FileCode2 className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+    return <FileCode2 className={iconCls} strokeWidth={1.65} />;
   }
 
   switch (category) {
     case 'camera':
-      return <Camera className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Camera className={iconCls} strokeWidth={1.65} />;
     case 'three':
-      return <Box className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Box className={iconCls} strokeWidth={1.65} />;
     case 'charts':
-      return <Activity className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Activity className={iconCls} strokeWidth={1.65} />;
     case 'media':
-      return <Music className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Music className={iconCls} strokeWidth={1.65} />;
     case 'ui':
-      return <Layers className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Layers className={iconCls} strokeWidth={1.65} />;
     case 'backend':
-      return <Server className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Server className={iconCls} strokeWidth={1.65} />;
     default:
-      return <Package className={`${iconCls} text-zinc-900 dark:text-white`} strokeWidth={1.75} />;
+      return <Package className={iconCls} strokeWidth={1.65} />;
   }
 };
 
@@ -309,6 +315,7 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
   files,
   activeFilePath,
   siteTitle,
+  isBlackSurface,
   isReadOnly,
   initialCategory,
   initialQuery,
@@ -334,8 +341,14 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
   const [downloadingMode, setDownloadingMode] = useState<'save' | 'disk' | null>(null);
   const [bundleStatus, setBundleStatus] = useState<string | null>(null);
   const [registryMenuOpen, setRegistryMenuOpen] = useState(false);
+  const [tabsScrollState, setTabsScrollState] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const registryMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const pkgInfo = useMemo(() => parsePackageJsonDeps(files), [files]);
   const totalDepsCount =
@@ -437,6 +450,51 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
     }, 30);
     return () => window.clearTimeout(t);
   }, [isOpen, initialCategory, initialQuery]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (registryMenuOpen) {
+          setRegistryMenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, registryMenuOpen, onClose]);
+
+  useEffect(() => {
+    if (!registryMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (registryMenuRef.current && !registryMenuRef.current.contains(e.target as Node)) {
+        setRegistryMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [registryMenuOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const updateFade = () => {
+      setTabsScrollState({
+        left: el.scrollLeft > 4,
+        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      });
+    };
+    updateFade();
+    el.addEventListener('scroll', updateFade, { passive: true });
+    window.addEventListener('resize', updateFade);
+    return () => {
+      el.removeEventListener('scroll', updateFade);
+      window.removeEventListener('resize', updateFade);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || activeCategory === 'installed') return;
@@ -690,21 +748,36 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
     ? localModulePathSet.has(activeSavedLocalPath.toLowerCase())
     : false;
   const resultsCount = activeCategory === 'installed' ? installedList.length : displayRows.length;
+  const activeCategoryLabel =
+    activeCategory === 'all'
+      ? 'All modules'
+      : activeCategory === 'installed'
+        ? 'Installed'
+        : NPM_CATALOG_CATEGORIES.find((c) => c.id === activeCategory)?.label || 'Modules';
+  const surfaceBgClass = isBlackSurface ? 'bg-white dark:bg-[#09090b]' : 'bg-white dark:bg-zinc-950';
+  const panelBorderClass = isBlackSurface
+    ? 'border-zinc-200 dark:border-white/[0.08]'
+    : 'border-zinc-200 dark:border-zinc-800/90';
+  const subtleDividerClass = isBlackSurface
+    ? 'border-zinc-200/70 dark:border-white/[0.06]'
+    : 'border-zinc-200/70 dark:border-zinc-800/70';
 
   return (
     <div
-      className="fixed inset-0 z-60 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-5"
+      className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 backdrop-blur-xs p-3 sm:p-5"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Module Library"
     >
       <div
-        className="animate-ui-pop w-full max-w-[880px] h-[80vh] max-h-[580px] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#050507] text-zinc-950 dark:text-white shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85)] overflow-hidden"
+        className={`animate-ui-pop w-full max-w-[960px] h-[82vh] max-h-[630px] flex flex-col rounded-2xl border ${panelBorderClass} ${surfaceBgClass} text-zinc-950 dark:text-zinc-100 shadow-[0_28px_80px_-16px_rgba(0,0,0,0.75)] overflow-hidden`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Bar: Clean Module Library Brand + Pill Search + Workspace Menu & Close */}
-        <header className="px-5 pt-3 pb-2.5 flex items-center justify-between gap-4 shrink-0">
+        {/* Top Bar */}
+        <header
+          className={`px-5 h-14 flex items-center justify-between gap-4 shrink-0 border-b ${subtleDividerClass}`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -712,18 +785,18 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
               selectCategory('all');
             }}
             title="Reset to all modules"
-            className="inline-flex items-center gap-2 text-zinc-950 dark:text-white hover:opacity-80 transition-opacity cursor-pointer shrink-0"
+            className="inline-flex items-center gap-2.5 text-zinc-950 dark:text-white hover:opacity-80 transition-opacity cursor-pointer shrink-0"
           >
-            <span className="w-6 h-6 rounded-md border border-zinc-200 dark:border-white/[0.12] bg-zinc-100 dark:bg-white/[0.06] flex items-center justify-center shrink-0">
-              <Package className="w-3.5 h-3.5 text-zinc-900 dark:text-white" strokeWidth={1.8} />
+            <span className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-white/[0.06] flex items-center justify-center shrink-0">
+              <Package className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />
             </span>
-            <span className="text-[14px] font-semibold tracking-[-0.02em] whitespace-nowrap">
+            <span className="text-[13.5px] font-semibold tracking-[-0.015em] whitespace-nowrap">
               Module Library
             </span>
           </button>
 
           <div className="flex-1 max-w-md mx-auto">
-            <div className="relative flex items-center h-8.5 rounded-full bg-zinc-100 dark:bg-[#161618] border border-zinc-200/80 dark:border-white/[0.07] px-3.5 focus-within:border-zinc-400 dark:focus-within:border-white/25 transition-colors">
+            <div className="relative flex items-center h-9 rounded-lg bg-zinc-100/90 dark:bg-white/[0.045] border border-zinc-200/80 dark:border-white/[0.08] px-3 focus-within:border-zinc-400 dark:focus-within:border-white/25 focus-within:bg-white dark:focus-within:bg-white/[0.06] transition-colors">
               <Search
                 className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 pointer-events-none"
                 strokeWidth={1.75}
@@ -733,9 +806,9 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search modules & libraries..."
-                aria-label="Search modules and libraries"
-                className="flex-1 min-w-0 bg-transparent pl-2.5 pr-2 text-[12.5px] text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                placeholder="Search modules & packages..."
+                aria-label="Search modules and packages"
+                className="flex-1 min-w-0 bg-transparent pl-2.5 pr-1.5 text-[12.5px] text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
               />
               {searching && (
                 <Loader2 className="w-3.5 h-3.5 text-zinc-400 animate-spin shrink-0 mr-1" />
@@ -745,7 +818,7 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label="Clear search"
-                  className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-0.5 rounded-full cursor-pointer transition-colors"
+                  className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white p-0.5 rounded-md cursor-pointer transition-colors"
                 >
                   <X className="w-3 h-3" strokeWidth={1.75} />
                 </button>
@@ -753,51 +826,77 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
             </div>
           </div>
 
-          <div className="relative flex items-center gap-1.5 shrink-0">
+          <div ref={registryMenuRef} className="relative flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setRegistryMenuOpen((prev) => !prev)}
-              className="h-8 px-3 rounded-full border border-zinc-200 dark:border-white/[0.14] bg-transparent hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[12px] font-medium text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              aria-expanded={registryMenuOpen}
+              aria-haspopup="menu"
+              className={`h-8.5 px-3 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                registryMenuOpen
+                  ? 'bg-zinc-100 dark:bg-white/[0.09] border-zinc-300 dark:border-white/[0.18] text-zinc-950 dark:text-white'
+                  : 'border-zinc-200/90 dark:border-white/[0.1] bg-transparent hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] text-zinc-700 dark:text-zinc-200'
+              }`}
             >
               <span>Workspace</span>
-              <ChevronDown className="w-3 h-3 text-zinc-400" strokeWidth={1.75} />
+              <ChevronDown
+                className={`w-3 h-3 text-zinc-400 transition-transform duration-150 ${
+                  registryMenuOpen ? 'rotate-180' : ''
+                }`}
+                strokeWidth={1.75}
+              />
             </button>
 
             {registryMenuOpen && (
-              <div className="absolute right-9 top-9.5 z-30 w-44 rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-[#121215] p-1 shadow-xl">
+              <div
+                role="menu"
+                className={`animate-ui-pop absolute right-9 top-10 z-30 w-48 rounded-xl border p-1.5 shadow-2xl shadow-black/15 dark:shadow-black/60 ${
+                  isBlackSurface
+                    ? 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114]'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
+                }`}
+              >
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setRegistryMenuOpen(false);
                     selectCategory('all');
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
                 >
-                  All Modules
+                  All modules
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setRegistryMenuOpen(false);
                     selectCategory('installed');
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between cursor-pointer transition-colors"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between cursor-pointer transition-colors"
                 >
                   <span>Installed</span>
-                  <span className="font-mono tabular-nums text-zinc-400">{totalDepsCount}</span>
+                  <span className="font-mono tabular-nums text-[11px] text-zinc-400">
+                    {totalDepsCount}
+                  </span>
                 </button>
                 {pkgInfo.exists && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRegistryMenuOpen(false);
-                      onClose();
-                      onOpenPackageJsonFile();
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
-                  >
-                    Open package.json
-                  </button>
+                  <>
+                    <div className="my-1 mx-1 border-t border-zinc-200/70 dark:border-white/[0.07]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setRegistryMenuOpen(false);
+                        onClose();
+                        onOpenPackageJsonFile();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
+                    >
+                      Open package.json
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -805,89 +904,113 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              title="Close (Esc)"
               aria-label="Close library"
-              className="w-7.5 h-7.5 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <X className="w-4 h-4" strokeWidth={1.75} />
             </button>
           </div>
         </header>
 
-        {/* Compact Category Tabs */}
-        <div
-          role="tablist"
-          aria-label="Library categories"
-          className="px-5 border-b border-zinc-200 dark:border-white/[0.08] flex items-center gap-3.5 overflow-x-auto no-scrollbar shrink-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeCategory === 'all'}
-            onClick={() => selectCategory('all')}
-            className={`py-2 text-[11.5px] whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
-              activeCategory === 'all'
-                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-semibold'
-                : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-            }`}
+        {/* Category Tabs with Smooth Scroll Fade */}
+        <div className={`relative shrink-0 border-b ${subtleDividerClass}`}>
+          {tabsScrollState.left && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 w-10 z-10 bg-gradient-to-r ${
+                isBlackSurface
+                  ? 'from-white dark:from-[#09090b]'
+                  : 'from-white dark:from-zinc-950'
+              } to-transparent`}
+            />
+          )}
+          <div
+            ref={tabsScrollRef}
+            role="tablist"
+            aria-label="Library categories"
+            className="px-5 flex items-center gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            All
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === 'all'}
+              onClick={() => selectCategory('all')}
+              className={`py-2.5 text-[12px] whitespace-nowrap shrink-0 border-b-[1.5px] -mb-px transition-colors cursor-pointer ${
+                activeCategory === 'all'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-medium'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              All
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeCategory === 'installed'}
-            onClick={() => selectCategory('installed')}
-            className={`py-2 text-[11.5px] whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-              activeCategory === 'installed'
-                ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-semibold'
-                : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <span>Installed</span>
-            <span className="tabular-nums text-[11px] text-zinc-400 dark:text-zinc-500">
-              {totalDepsCount}
-            </span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === 'installed'}
+              onClick={() => selectCategory('installed')}
+              className={`py-2.5 text-[12px] whitespace-nowrap shrink-0 border-b-[1.5px] -mb-px transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                activeCategory === 'installed'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-medium'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>Installed</span>
+              <span className="font-mono tabular-nums text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                {totalDepsCount}
+              </span>
+            </button>
 
-          {NPM_CATALOG_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => {
-            const active = activeCategory === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectCategory(cat.id)}
-                className={`py-2 text-[11.5px] whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
-                  active
-                    ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-semibold'
-                    : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
+            {NPM_CATALOG_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => {
+              const active = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => selectCategory(cat.id)}
+                  className={`py-2.5 text-[12px] whitespace-nowrap shrink-0 border-b-[1.5px] -mb-px transition-colors cursor-pointer ${
+                    active
+                      ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white font-medium'
+                      : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+          {tabsScrollState.right && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 right-0 w-12 z-10 bg-gradient-to-l ${
+                isBlackSurface
+                  ? 'from-white dark:from-[#09090b]'
+                  : 'from-white dark:from-zinc-950'
+              } to-transparent`}
+            />
+          )}
         </div>
 
         {/* Main 2-Column Split */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-          {/* Left Pane: Dense Scannable Package List */}
-          <div className="flex-1 min-w-0 overflow-y-auto px-4 py-3">
-            <div className="flex items-baseline justify-between px-2 mb-2">
-              <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-zinc-950 dark:text-white">
-                Modules
-              </h3>
-              <span className="text-[11.5px] tabular-nums text-zinc-500 dark:text-zinc-400">
+          {/* Left Pane: Scannable Module List */}
+          <div className="flex-1 min-w-0 overflow-y-auto px-3 py-2.5">
+            <div className="flex items-center justify-between px-2.5 pb-2">
+              <span className="text-[11.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                {query.trim() ? `Search results for "${query.trim()}"` : activeCategoryLabel}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0 ml-2">
                 {resultsCount} {resultsCount === 1 ? 'result' : 'results'}
               </span>
             </div>
 
             {activeCategory === 'installed' ? (
               installedList.length === 0 ? (
-                <div className="py-10 text-center space-y-2">
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <div className="py-14 px-4 text-center space-y-2.5">
+                  <p className="text-[12.5px] text-zinc-500 dark:text-zinc-400">
                     {query.trim()
                       ? `No installed dependencies matching "${query.trim()}".`
                       : 'No dependencies added to package.json yet.'}
@@ -896,161 +1019,206 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                     <button
                       type="button"
                       onClick={() => selectCategory('all')}
-                      className="text-xs font-medium text-zinc-900 dark:text-zinc-100 underline underline-offset-4 hover:opacity-80 cursor-pointer"
+                      className="text-[12px] font-medium text-zinc-900 dark:text-zinc-100 underline underline-offset-4 hover:opacity-80 cursor-pointer"
                     >
-                      Browse all packages
+                      Browse all modules
                     </button>
                   )}
                 </div>
               ) : (
-                <div>
-                  {installedList.map((dep, idx) => {
+                <div className="space-y-0.5">
+                  {installedList.map((dep) => {
                     const isSel = selectedName === dep.name;
-                    const nextSelected = installedList[idx + 1]?.name === selectedName;
                     return (
-                      <div key={`${dep.section}-${dep.name}`}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedName(dep.name);
-                            setSelectedVersion(undefined);
-                            setBundleStatus(null);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left rounded-lg transition-colors cursor-pointer ${
+                      <button
+                        key={`${dep.section}-${dep.name}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedName(dep.name);
+                          setSelectedVersion(undefined);
+                          setBundleStatus(null);
+                        }}
+                        className={`group w-full flex items-center gap-3 px-2.5 py-2 text-left rounded-lg transition-colors duration-100 cursor-pointer ${
+                          isSel
+                            ? 'bg-zinc-100 dark:bg-white/[0.07]'
+                            : 'hover:bg-zinc-100/60 dark:hover:bg-white/[0.035]'
+                        }`}
+                      >
+                        <div
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                             isSel
-                              ? 'bg-zinc-100 dark:bg-[#17171a]'
-                              : 'hover:bg-zinc-50 dark:hover:bg-white/[0.03]'
+                              ? 'bg-zinc-200/80 dark:bg-white/[0.11] text-zinc-950 dark:text-white'
+                              : 'bg-zinc-100/90 dark:bg-white/[0.045] text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-200'
                           }`}
                         >
-                          <div
-                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                              isSel
-                                ? 'bg-zinc-200/80 dark:bg-[#232327]'
-                                : 'bg-zinc-100 dark:bg-[#111114]'
-                            }`}
-                          >
-                            <PackageIconGlyph name={dep.name} category={dep.category} />
+                          <PackageIconGlyph name={dep.name} category={dep.category} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`text-[13px] tracking-[-0.01em] truncate leading-tight ${
+                                isSel
+                                  ? 'font-semibold text-zinc-950 dark:text-white'
+                                  : 'font-medium text-zinc-800 dark:text-zinc-100'
+                              }`}
+                            >
+                              {dep.name}
+                            </span>
+                            <span className="font-mono text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
+                              {dep.range}
+                            </span>
                           </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-[13px] font-semibold tracking-[-0.01em] text-zinc-950 dark:text-white truncate leading-tight">
-                                {dep.name}
-                              </span>
-                              <span className="font-mono text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
-                                {dep.range}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 leading-tight">
-                              {dep.description}
-                            </p>
-                          </div>
-                          <ChevronRight
-                            className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0"
-                            strokeWidth={1.75}
-                          />
-                        </button>
-                        {!isSel && !nextSelected && idx < installedList.length - 1 && (
-                          <div className="mx-2.5 border-b border-zinc-200/60 dark:border-white/[0.06]" />
-                        )}
-                      </div>
+                          <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 leading-tight">
+                            {dep.description}
+                          </p>
+                        </div>
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 transition-opacity ${
+                            isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-70'
+                          }`}
+                          strokeWidth={1.75}
+                        />
+                      </button>
                     );
                   })}
                 </div>
               )
             ) : searchError && displayRows.length === 0 ? (
-              <div className="py-8 text-xs text-red-600 dark:text-red-400">{searchError}</div>
+              <div className="py-10 px-4 text-center text-[12px] text-red-600 dark:text-red-400">
+                {searchError}
+              </div>
             ) : displayRows.length === 0 && searching ? (
-              <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <div className="py-14 flex items-center justify-center gap-2 text-[12px] text-zinc-500 dark:text-zinc-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>Searching npm registry...</span>
               </div>
             ) : displayRows.length === 0 ? (
-              <div className="py-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                No packages matched "{query.trim()}".
+              <div className="py-14 px-4 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
+                No modules matched "{query.trim()}".
               </div>
             ) : (
-              <div>
-                {displayRows.map((pkg, idx) => {
+              <div className="space-y-0.5">
+                {displayRows.map((pkg) => {
                   const isSel = selectedName === pkg.name;
-                  const nextSelected = displayRows[idx + 1]?.name === selectedName;
                   const installed = installedVersionFor(pkg.name);
                   const localSaved = localModulePathSet.has(
                     `libs/${sanitizeModuleFilename(pkg.name)}`.toLowerCase(),
                   );
                   return (
-                    <div key={pkg.name}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedName(pkg.name);
-                          setSelectedVersion(pkg.version);
-                          setBundleStatus(null);
-                        }}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left rounded-lg transition-colors cursor-pointer ${
+                    <button
+                      key={pkg.name}
+                      type="button"
+                      onClick={() => {
+                        setSelectedName(pkg.name);
+                        setSelectedVersion(pkg.version);
+                        setBundleStatus(null);
+                      }}
+                      className={`group w-full flex items-center gap-3 px-2.5 py-2 text-left rounded-lg transition-colors duration-100 cursor-pointer ${
+                        isSel
+                          ? 'bg-zinc-100 dark:bg-white/[0.07]'
+                          : 'hover:bg-zinc-100/60 dark:hover:bg-white/[0.035]'
+                      }`}
+                    >
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                           isSel
-                            ? 'bg-zinc-100 dark:bg-[#17171a]'
-                            : 'hover:bg-zinc-50 dark:hover:bg-white/[0.03]'
+                            ? 'bg-zinc-200/80 dark:bg-white/[0.11] text-zinc-950 dark:text-white'
+                            : 'bg-zinc-100/90 dark:bg-white/[0.045] text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-200'
                         }`}
                       >
-                        <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            isSel
-                              ? 'bg-zinc-200/80 dark:bg-[#232327]'
-                              : 'bg-zinc-100 dark:bg-[#111114]'
-                          }`}
-                        >
-                          <PackageIconGlyph name={pkg.name} category={pkg.category} />
-                        </div>
+                        <PackageIconGlyph name={pkg.name} category={pkg.category} />
+                      </div>
 
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[13px] font-semibold tracking-[-0.01em] text-zinc-950 dark:text-white truncate leading-tight">
-                              {pkg.name}
-                            </span>
-                            {(installed || localSaved) && (
-                              <Check
-                                className="w-3 h-3 text-emerald-500 shrink-0"
-                                strokeWidth={2.25}
-                              />
-                            )}
-                          </div>
-                          {pkg.description && (
-                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate leading-tight">
-                              {pkg.description}
-                            </p>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`text-[13px] tracking-[-0.01em] truncate leading-tight ${
+                              isSel
+                                ? 'font-semibold text-zinc-950 dark:text-white'
+                                : 'font-medium text-zinc-800 dark:text-zinc-100'
+                            }`}
+                          >
+                            {pkg.name}
+                          </span>
+                          {(installed || localSaved) && (
+                            <Check
+                              className="w-3 h-3 text-emerald-500 shrink-0"
+                              strokeWidth={2.25}
+                            />
                           )}
                         </div>
+                        {pkg.description && (
+                          <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate leading-tight">
+                            {pkg.description}
+                          </p>
+                        )}
+                      </div>
 
-                        <ChevronRight
-                          className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0"
-                          strokeWidth={1.75}
-                        />
-                      </button>
-
-                      {!isSel && !nextSelected && idx < displayRows.length - 1 && (
-                        <div className="mx-2.5 border-b border-zinc-200/60 dark:border-white/[0.06]" />
-                      )}
-                    </div>
+                      {pkg.version ? (
+                        <span className="font-mono tabular-nums text-[10.5px] text-zinc-400 dark:text-zinc-500 shrink-0 group-hover:hidden">
+                          {pkg.version}
+                        </span>
+                      ) : null}
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 transition-opacity ${
+                          isSel
+                            ? 'opacity-100'
+                            : pkg.version
+                              ? 'hidden group-hover:block opacity-70'
+                              : 'opacity-0 group-hover:opacity-70'
+                        }`}
+                        strokeWidth={1.75}
+                      />
+                    </button>
                   );
                 })}
               </div>
             )}
           </div>
 
-          {/* Right Pane: Compact Single-Package Inspector */}
-          <div className="w-full md:w-[330px] lg:w-[350px] shrink-0 overflow-y-auto p-4 sm:p-5 border-t md:border-t-0 md:border-l border-zinc-200 dark:border-white/[0.08]">
+          {/* Right Pane: Package Inspector */}
+          <div
+            className={`w-full md:w-[356px] lg:w-[376px] shrink-0 overflow-y-auto p-5 border-t md:border-t-0 md:border-l ${subtleDividerClass} flex flex-col`}
+          >
             {!selectedName ? (
-              <div className="py-10 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                Select any package on the left to inspect version, downloads, or add and preview it
-                directly in your workspace.
+              <div className="my-auto py-12 text-center text-[12px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-[240px] mx-auto">
+                Select a module from the list to inspect details, copy its import, or add it to your
+                project.
               </div>
             ) : sizeLoading ? (
-              <div className="py-10 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Loading {selectedName}...</span>
+              <div className="animate-pulse space-y-5">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-zinc-200/70 dark:bg-white/[0.06] shrink-0" />
+                  <div className="flex-1 space-y-2 pt-0.5">
+                    <div className="h-4 w-36 rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+                    <div className="h-3 w-full rounded bg-zinc-200/50 dark:bg-white/[0.04]" />
+                  </div>
+                </div>
+                <div className={`grid grid-cols-3 gap-3 py-3.5 border-y ${subtleDividerClass}`}>
+                  <div className="space-y-1.5">
+                    <div className="h-2.5 w-12 rounded bg-zinc-200/50 dark:bg-white/[0.04]" />
+                    <div className="h-4 w-14 rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="h-2.5 w-14 rounded bg-zinc-200/50 dark:bg-white/[0.04]" />
+                    <div className="h-4 w-14 rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="h-2.5 w-11 rounded bg-zinc-200/50 dark:bg-white/[0.04]" />
+                    <div className="h-4 w-10 rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+                  </div>
+                </div>
+                <div className="space-y-2.5">
+                  <div className="h-9.5 w-full rounded-lg bg-zinc-200/70 dark:bg-white/[0.06]" />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="h-8.5 rounded-lg bg-zinc-200/50 dark:bg-white/[0.04]" />
+                    <div className="h-8.5 rounded-lg bg-zinc-200/50 dark:bg-white/[0.04]" />
+                  </div>
+                </div>
+                <div className="h-9 w-full rounded-lg bg-zinc-200/50 dark:bg-white/[0.04]" />
               </div>
             ) : sizeError && !sizeInfo ? (
-              <div className="py-5 text-xs text-red-600 dark:text-red-400">{sizeError}</div>
+              <div className="py-6 text-[12px] text-red-600 dark:text-red-400">{sizeError}</div>
             ) : (
               (() => {
                 const pkgTitle = sizeInfo?.name || selectedName;
@@ -1058,17 +1226,22 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                   activeCurated?.description ||
                   sizeInfo?.description ||
                   'npm JavaScript library package.';
-                const aboutCopy =
-                  sizeInfo?.description &&
-                  sizeInfo.description !== pkgSummary
-                    ? sizeInfo.description
-                    : pkgSummary;
+                const normalizedSummary = pkgSummary.toLowerCase().replace(/[^a-z0-9]/g, '');
+                const normalizedRegistryDesc = (sizeInfo?.description || '')
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]/g, '');
+                const showDistinctAbout =
+                  Boolean(sizeInfo?.description) &&
+                  normalizedRegistryDesc.length > 0 &&
+                  normalizedRegistryDesc !== normalizedSummary &&
+                  !normalizedSummary.includes(normalizedRegistryDesc);
+                const importStatement = buildModuleImportStatement(pkgTitle);
 
                 return (
-                  <>
-                    {/* Header: 48x48 Icon + Title + External Link */}
+                  <div className="flex flex-col flex-1 min-h-0">
+                    {/* Header: Icon + Title + External Link */}
                     <div className="flex items-start gap-3">
-                      <div className="w-12 h-12 rounded-xl bg-zinc-100 dark:bg-[#161618] flex items-center justify-center shrink-0">
+                      <div className="w-11 h-11 rounded-xl bg-zinc-100 dark:bg-white/[0.06] text-zinc-900 dark:text-zinc-100 flex items-center justify-center shrink-0">
                         <PackageIconGlyph
                           name={pkgTitle}
                           category={activeCurated?.category}
@@ -1076,9 +1249,9 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                         />
                       </div>
 
-                      <div className="flex-1 min-w-0 pt-0.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-zinc-950 dark:text-white leading-tight truncate">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-zinc-950 dark:text-white leading-tight truncate">
                             {pkgTitle}
                           </h2>
                           <a
@@ -1087,7 +1260,7 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                             rel="noopener noreferrer"
                             title="View on npm"
                             aria-label={`View ${pkgTitle} on npm`}
-                            className="p-0.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-white rounded-md transition-colors shrink-0"
+                            className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-lg transition-colors shrink-0"
                           >
                             <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.75} />
                           </a>
@@ -1098,36 +1271,32 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                       </div>
                     </div>
 
-                    {/* 3-Column Unboxed Stats Row: Version | Downloads | License */}
-                    <div className="grid grid-cols-3 gap-3 py-4">
-                      <div>
-                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          Version
-                        </div>
-                        <div className="text-[14px] font-semibold tabular-nums text-zinc-950 dark:text-white mt-0.5 truncate">
+                    {/* Metadata Strip */}
+                    <div className={`grid grid-cols-3 gap-3 py-3.5 my-4 border-y ${subtleDividerClass}`}>
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Version</div>
+                        <div className="text-[13px] font-mono font-semibold tabular-nums text-zinc-950 dark:text-white mt-0.5 truncate">
                           {sizeInfo?.version || selectedVersion || 'latest'}
                         </div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                           Downloads
                         </div>
-                        <div className="text-[14px] font-semibold tabular-nums text-zinc-950 dark:text-white mt-0.5 truncate">
+                        <div className="text-[13px] font-mono font-semibold tabular-nums text-zinc-950 dark:text-white mt-0.5 truncate">
                           {formatPackageDownloads(sizeInfo?.downloads)}
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          License
-                        </div>
-                        <div className="text-[14px] font-semibold text-zinc-950 dark:text-white mt-0.5 truncate">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">License</div>
+                        <div className="text-[13px] font-semibold text-zinc-950 dark:text-white mt-0.5 truncate">
                           {sizeInfo?.license || 'MIT'}
                         </div>
                       </div>
                     </div>
 
-                    {/* Primary CTA + Two Equal Outlined Buttons */}
-                    <div className="space-y-2.5">
+                    {/* Primary & Secondary Actions */}
+                    <div className="space-y-2">
                       <button
                         type="button"
                         disabled={isReadOnly}
@@ -1137,26 +1306,26 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                             ? `Add ${pkgTitle} and preview in ${activeFilePath.split('/').pop()}`
                             : `Add ${pkgTitle} and preview live`
                         }
-                        className="w-full h-9.5 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-[#f4f4f5] dark:hover:bg-white text-white dark:text-zinc-950 text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                        className="w-full h-9.5 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap active:scale-[0.99]"
                       >
-                        <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <Plus className="w-3.5 h-3.5" strokeWidth={2.1} />
                         <span>Add to Project</span>
                       </button>
 
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
                           disabled={isReadOnly || downloadingMode !== null}
                           onClick={() => void handleDownloadOrSaveModule('save')}
                           title={`Save standalone bundle to libs/${sanitizeModuleFilename(pkgTitle)} and preview`}
-                          className="h-8.5 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.14] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[12px] font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                          className="h-8.5 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.11] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[12px] font-medium text-zinc-800 dark:text-zinc-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
                         >
                           {downloadingMode === 'save' ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : (
-                            <FolderDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                            <FolderDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
                           )}
-                          <span>{isSavedLocally ? 'Update .mjs' : 'Save Offline'}</span>
+                          <span>{isSavedLocally ? 'Update .mjs' : 'Save offline'}</span>
                         </button>
 
                         <button
@@ -1164,95 +1333,104 @@ export const NpmPackageModal: React.FC<NpmPackageModalProps> = ({
                           disabled={downloadingMode !== null}
                           onClick={() => void handleDownloadOrSaveModule('disk')}
                           title={`Download ${sanitizeModuleFilename(pkgTitle)} directly`}
-                          className="h-8.5 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.14] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[12px] font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                          className="h-8.5 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.11] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[12px] font-medium text-zinc-800 dark:text-zinc-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
                         >
                           {downloadingMode === 'disk' ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : (
-                            <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                            <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
                           )}
                           <span>Download .mjs</span>
                         </button>
                       </div>
 
                       {bundleStatus && (
-                        <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                        <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 pt-0.5">
                           {bundleStatus}
                         </p>
                       )}
                       {sizeError && (
-                        <p className="text-[11px] text-red-600 dark:text-red-400">
+                        <p className="text-[11px] text-red-600 dark:text-red-400 pt-0.5">
                           {sizeError}
                         </p>
                       )}
                     </div>
 
-                    {/* About Section */}
-                    <div className="pt-4">
-                      <h3 className="text-[14px] font-semibold tracking-[-0.015em] text-zinc-950 dark:text-white">
-                        About
-                      </h3>
-                      <p className="text-[12px] leading-relaxed text-zinc-500 dark:text-zinc-400 mt-1.5">
-                        {aboutCopy}
-                      </p>
-
-                      {/* Quiet Unboxed Inline Actions & Bundle Size */}
-                      <div className="mt-3.5 pt-3 border-t border-zinc-200/70 dark:border-white/[0.08] flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                    {/* Import Snippet */}
+                    <div className="mt-4">
+                      <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
+                        Import
+                      </div>
+                      <div
+                        className={`flex items-center gap-2 pl-3 pr-1.5 h-9 rounded-lg border ${
+                          isBlackSurface
+                            ? 'bg-zinc-100/80 dark:bg-white/[0.035] border-zinc-200/80 dark:border-white/[0.07]'
+                            : 'bg-zinc-100/80 dark:bg-zinc-900 border-zinc-200/80 dark:border-zinc-800'
+                        }`}
+                      >
+                        <code className="flex-1 min-w-0 font-mono text-[11.5px] text-zinc-800 dark:text-zinc-200 truncate">
+                          {importStatement}
+                        </code>
                         <button
                           type="button"
                           onClick={() => void copyInstallSnippet()}
-                          className="inline-flex items-center gap-1 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-colors"
+                          title="Copy import statement"
+                          aria-label="Copy import statement"
+                          className="w-6.5 h-6.5 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer"
                         >
                           {copiedSnippet ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-500" strokeWidth={2} />
-                              <span className="text-emerald-600 dark:text-emerald-400">
-                                Copied import
-                              </span>
-                            </>
+                            <Check className="w-3.5 h-3.5 text-emerald-500" strokeWidth={2} />
                           ) : (
-                            <>
-                              <Copy className="w-3 h-3" strokeWidth={1.75} />
-                              <span>Copy import</span>
-                            </>
+                            <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
                           )}
                         </button>
-
-                        <span aria-hidden="true">·</span>
-
-                        {activeInstalled ? (
-                          <button
-                            type="button"
-                            disabled={isReadOnly}
-                            onClick={() => handleRemove(pkgTitle)}
-                            className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:text-red-500 cursor-pointer transition-colors disabled:opacity-45"
-                            title="Remove from package.json"
-                          >
-                            <Trash2 className="w-3 h-3" strokeWidth={1.75} />
-                            <span>Remove ({activeInstalled.range})</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={isReadOnly}
-                            onClick={() => handleInstallSelected('dependencies')}
-                            className="hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-colors disabled:opacity-45"
-                          >
-                            + package.json only
-                          </button>
-                        )}
-
-                        {typeof sizeInfo?.size === 'number' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums text-[11px]">
-                              {formatPackageBytes(sizeInfo.size)} min
-                            </span>
-                          </>
-                        )}
                       </div>
                     </div>
-                  </>
+
+                    {showDistinctAbout && (
+                      <div className="mt-4">
+                        <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                          About
+                        </div>
+                        <p className="text-[12px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                          {sizeInfo?.description}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Quiet Footer Actions */}
+                    <div
+                      className={`mt-auto pt-3.5 border-t ${subtleDividerClass} flex items-center justify-between gap-2 text-[11.5px] text-zinc-500 dark:text-zinc-400`}
+                    >
+                      {activeInstalled ? (
+                        <button
+                          type="button"
+                          disabled={isReadOnly}
+                          onClick={() => handleRemove(pkgTitle)}
+                          className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 hover:text-red-600 dark:hover:text-red-400 cursor-pointer transition-colors disabled:opacity-45"
+                          title="Remove from package.json"
+                        >
+                          <Trash2 className="w-3 h-3" strokeWidth={1.75} />
+                          <span className="tabular-nums">Remove ({activeInstalled.range})</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isReadOnly}
+                          onClick={() => handleInstallSelected('dependencies')}
+                          className="inline-flex items-center gap-1 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-colors disabled:opacity-45"
+                        >
+                          <span>Add to package.json only</span>
+                        </button>
+                      )}
+
+                      {typeof sizeInfo?.size === 'number' && (
+                        <span className="font-mono tabular-nums text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                          {formatPackageBytes(sizeInfo.size)} min
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 );
               })()
             )}
