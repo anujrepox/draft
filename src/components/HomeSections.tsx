@@ -80,64 +80,66 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
 
   return (
     <div
-      className={`relative z-10 w-full font-[Arial,Helvetica,sans-serif] [&_h2]:font-[Arial,Helvetica,sans-serif] bg-white ${surfaceBg} text-black dark:text-white border-t border-zinc-200 dark:border-white/[0.08]`}
+      className={`relative z-10 w-full font-[Arial,Helvetica,sans-serif] [&_h2]:font-[Arial,Helvetica,sans-serif] bg-[#F8FAFC] ${surfaceBg} text-black dark:text-white min-h-[calc(100dvh-68px)] flex flex-col`}
     >
-      {/* Editorial Introduction */}
+      {/* Boxed Editorial Introduction */}
       <section
         id="about"
         aria-labelledby="about-heading"
-        className="scroll-mt-16 max-w-6xl mx-auto px-5 sm:px-8 pt-16 pb-14 sm:pt-24 sm:pb-20"
+        className="scroll-mt-16 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-4 sm:pt-10"
       >
-        <p className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400 mb-3.5">
-          About
-        </p>
+        <div className="rounded-2xl border border-zinc-200 dark:border-white/[0.14] bg-white dark:bg-[#050507] p-6 sm:p-10">
+          <div className="inline-flex items-center h-7 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.14] bg-zinc-50 dark:bg-black text-[12px] font-medium text-zinc-600 dark:text-zinc-300 mb-5">
+            About
+          </div>
 
-        <h1
-          id="about-heading"
-          className="font-robotic text-[clamp(2rem,4.2vw,3.35rem)] font-bold tracking-[0.015em] leading-[1.12] text-black dark:text-white max-w-4xl text-balance"
-        >
-          Write Code. Link Files. Ship Anywhere.
-        </h1>
+          <h1
+            id="about-heading"
+            className="font-robotic text-[clamp(1.9rem,4vw,3.15rem)] font-bold tracking-[0.015em] leading-[1.12] text-black dark:text-white max-w-4xl text-balance"
+          >
+            Write Code. Link Files. Ship Anywhere.
+          </h1>
 
-        <div className="mt-7 grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-6 lg:gap-10 items-end">
-          <p className="text-[16px] leading-[1.65] text-zinc-600 dark:text-zinc-400 max-w-2xl">
-            LostAtom brings multi-file code editing, live previewing, visual file linking, offline
-            JavaScript modules, and shared workspace rooms together in one place.
-          </p>
+          <div className="mt-6 grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-6 lg:gap-10 items-end">
+            <p className="text-[15.5px] leading-[1.65] text-zinc-600 dark:text-zinc-400 max-w-2xl">
+              LostAtom brings multi-file code editing, live previewing, visual file linking, offline
+              JavaScript modules, and shared workspace rooms together in one place.
+            </p>
 
-          <div className="flex flex-wrap items-center gap-3 lg:justify-end">
-            <button
-              type="button"
-              onClick={() => onNavigate('workspace')}
-              className="h-10 px-5 rounded-lg bg-black hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-[13px] font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Open Workspace</span>
-              <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('community')}
-              className="h-10 px-5 rounded-lg border border-zinc-300 dark:border-white/[0.18] bg-transparent hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-black dark:text-white text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Join Community
-            </button>
+            <div className="flex flex-wrap items-center gap-3 lg:justify-end">
+              <button
+                type="button"
+                onClick={() => onNavigate('workspace')}
+                className="h-10 px-5 rounded-xl bg-black hover:bg-zinc-800 border border-black dark:bg-[#141417] dark:hover:bg-[#1e1e23] dark:border-white/[0.45] text-white text-[13px] font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Open Workspace</span>
+                <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('community')}
+                className="h-10 px-5 rounded-xl border border-zinc-200 dark:border-white/[0.16] bg-zinc-50 dark:bg-black hover:bg-zinc-100 dark:hover:bg-[#0d0d10] hover:border-zinc-300 dark:hover:border-white/[0.34] text-black dark:text-white text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Join Community
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Clean Hairline 3-Column Architecture Grid */}
-      <section aria-label="Core workflow" className="max-w-6xl mx-auto px-5 sm:px-8">
-        <div className="border-y border-zinc-200 dark:border-white/[0.1] grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-zinc-200 dark:divide-white/[0.1]">
+      {/* Boxed 3-Column Core Pillars */}
+      <section aria-label="Core workflow" className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {CORE_PILLARS.map((pillar) => (
             <div
               key={pillar.number}
-              className="py-8 md:py-10 md:px-8 first:md:pl-0 last:md:pr-0 flex flex-col justify-between gap-7"
+              className="rounded-2xl border border-zinc-200 dark:border-white/[0.14] bg-white dark:bg-[#050507] hover:border-zinc-300 dark:hover:border-white/[0.28] p-6 sm:p-7 flex flex-col justify-between gap-7 transition-colors"
             >
               <div>
-                <span className="text-[12px] font-medium tabular-nums text-zinc-400 dark:text-zinc-500">
-                  {pillar.number}.
+                <span className="inline-flex items-center h-6 px-2.5 rounded-md border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black text-[11.5px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {pillar.number}
                 </span>
-                <h2 className="text-[17px] font-bold tracking-[-0.015em] text-black dark:text-white mt-2">
+                <h2 className="text-[17px] font-bold tracking-[-0.015em] text-black dark:text-white mt-4">
                   {pillar.title}
                 </h2>
                 <p className="text-[14px] leading-[1.6] text-zinc-600 dark:text-zinc-400 mt-2.5">
@@ -148,7 +150,7 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate(pillar.targetPage)}
-                className="group self-start inline-flex items-center gap-1.5 text-[13px] font-medium text-black dark:text-white hover:opacity-75 transition-opacity cursor-pointer"
+                className="group self-start h-9 px-3.5 rounded-xl border border-zinc-200 dark:border-white/[0.14] bg-zinc-50 dark:bg-black hover:border-zinc-400 dark:hover:border-white/[0.34] inline-flex items-center gap-1.5 text-[12.5px] font-medium text-black dark:text-white transition-colors cursor-pointer"
               >
                 <span>{pillar.actionLabel}</span>
                 <ArrowRight
@@ -161,13 +163,13 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
         </div>
       </section>
 
-      {/* Clean Editorial Platform Scope */}
+      {/* Boxed Platform Capabilities */}
       <section
         aria-label="Platform capabilities"
-        className="max-w-6xl mx-auto px-5 sm:px-8 py-16 sm:py-20"
+        className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-4 flex-1"
       >
-        <div className="grid grid-cols-1 lg:grid-cols-[0.42fr_0.58fr] gap-10 lg:gap-16 items-start">
-          <div>
+        <div className="grid grid-cols-1 lg:grid-cols-[0.42fr_0.58fr] gap-4 items-stretch">
+          <div className="rounded-2xl border border-zinc-200 dark:border-white/[0.14] bg-white dark:bg-[#050507] p-6 sm:p-8 flex flex-col justify-center">
             <h2 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] leading-[1.15] text-black dark:text-white">
               Built to stay out of your way.
             </h2>
@@ -177,13 +179,13 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
             </p>
           </div>
 
-          <div className="border-y border-zinc-200 dark:border-white/[0.1] divide-y divide-zinc-200 dark:divide-white/[0.1]">
+          <div className="grid grid-cols-1 gap-3">
             {capabilityRows.map((row) => (
               <button
                 key={row.label}
                 type="button"
                 onClick={() => onNavigate(row.page)}
-                className="group w-full py-4.5 flex items-center justify-between gap-4 text-left cursor-pointer hover:bg-zinc-50 dark:hover:bg-white/[0.02] transition-colors px-2 -mx-2 rounded-md"
+                className="group w-full px-5 py-4 rounded-xl border border-zinc-200 dark:border-white/[0.14] bg-white dark:bg-[#050507] hover:bg-zinc-50 dark:hover:bg-[#0d0d10] hover:border-zinc-300 dark:hover:border-white/[0.32] flex items-center justify-between gap-4 text-left cursor-pointer transition-colors"
               >
                 <span className="text-[14px] font-bold text-black dark:text-white">
                   {row.label}
@@ -204,9 +206,9 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
         </div>
       </section>
 
-      {/* Quiet Monochrome Footer */}
-      <footer className="border-t border-zinc-200 dark:border-white/[0.08] py-8">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Boxed Monochrome Footer */}
+      <footer className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8">
+        <div className="rounded-2xl border border-zinc-200 dark:border-white/[0.14] bg-white dark:bg-[#050507] px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => onNavigate('home')}
@@ -217,30 +219,30 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
 
           <nav
             aria-label="Footer navigation"
-            className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[12.5px] text-zinc-500 dark:text-zinc-400"
+            className="flex flex-wrap items-center gap-2 text-[12.5px] text-zinc-600 dark:text-zinc-300"
           >
             <button
               type="button"
               onClick={() => onNavigate('workspace')}
-              className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Workspace
             </button>
             <button
               type="button"
               onClick={() => onNavigate('community')}
-              className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Community
             </button>
             <button
               type="button"
               onClick={() => onNavigate('linux')}
-              className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Linux
             </button>
-            <span className="text-zinc-400 dark:text-zinc-600 whitespace-nowrap">
+            <span className="h-8 px-3 rounded-lg border border-zinc-200/70 dark:border-white/[0.08] bg-transparent inline-flex items-center text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
               © 2026 LostAtom
             </span>
           </nav>

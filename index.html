@@ -35,14 +35,14 @@
             document.documentElement.classList.add('dark');
           }
           var surface = localStorage.getItem('lostatom-dark-surface');
-          if (surface === 'black') {
+          if (surface !== 'default') {
             document.documentElement.dataset.darkSurface = 'black';
           }
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-[#F8FAFC] text-slate-950 dark:bg-[#020307] dark:text-slate-100 antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:bg-blue-500/25 dark:selection:text-blue-300">
+  <body class="bg-[#F8FAFC] text-slate-950 dark:bg-black dark:text-slate-100 antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:bg-blue-500/25 dark:selection:text-blue-300">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -5,6 +5,7 @@ import {
   Code2,
   ChevronDown,
   Layers,
+  LogIn,
   LogOut,
   Palette,
   Check,
@@ -14,6 +15,11 @@ import {
   ClipboardPaste,
   TextSelect,
   Terminal,
+  Home,
+  Users,
+  Info,
+  FolderGit2,
+  MonitorPlay,
 } from 'lucide-react';
 import {
   User,
@@ -102,6 +108,30 @@ const WorkspacePage = React.lazy(() =>
   import('./components/WorkspacePage').then((m) => ({ default: m.WorkspacePage })),
 );
 
+function LinuxTuxIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 2.5c-2.2 0-3.4 1.5-3.4 3.8 0 1.4.4 2.4-.2 3.3-1.1 1.6-2.8 4.1-2.8 6.8 0 1.8.8 3.2 2.1 3.7" />
+      <path d="M12 2.5c2.2 0 3.4 1.5 3.4 3.8 0 1.4-.4 2.4.2 3.3 1.1 1.6 2.8 4.1 2.8 6.8 0 1.8-.8 3.2-2.1 3.7" />
+      <path d="M9 19.6c-1.4.4-2.8.8-3 1.5-.1.4.4.9 1.6.9h2.2c.7 0 1.3-.4 1.5-1" />
+      <path d="M15 19.6c1.4.4 2.8.8 3 1.5.1.4-.4.9-1.6.9h-2.2c-.7 0-1.3-.4-1.5-1" />
+      <ellipse cx="12" cy="14.6" rx="3.4" ry="4.1" />
+      <path d="M10.4 7.7L12 8.9l1.6-1.2" />
+      <circle cx="10.7" cy="5.8" r="0.5" fill="currentColor" stroke="none" />
+      <circle cx="13.3" cy="5.8" r="0.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function LostAtomLogoMark({ className = 'w-7 h-7' }: { className?: string }) {
   return (
     <img
@@ -159,9 +189,9 @@ function StudioApp() {
   });
   const [darkSurface, setDarkSurface] = useState<'default' | 'black'>(() => {
     try {
-      return localStorage.getItem('lostatom-dark-surface') === 'black' ? 'black' : 'default';
+      return localStorage.getItem('lostatom-dark-surface') === 'default' ? 'default' : 'black';
     } catch {
-      return 'default';
+      return 'black';
     }
   });
   const [appContextMenu, setAppContextMenu] = useState<{
@@ -1440,45 +1470,69 @@ function StudioApp() {
         </div>
       )}
 
-      {/* Strict 3-Zone Top Bar (hidden on standalone Workspace and Linux views) */}
+      {/* Strict 3-Zone Boxed Top Bar (hidden on standalone Workspace and Linux views) */}
       {activePage !== 'workspace' && activePage !== 'linux' && (
         <header
-          className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/80 ${
-            activePage === 'home'
-              ? 'dark:bg-black/45'
-              : darkSurface === 'black'
-                ? 'dark:bg-black/85'
-                : 'dark:bg-[#09090B]/85'
-          } backdrop-blur-md border-b border-zinc-200/75 dark:border-white/[0.08]`}
+          className={`sticky top-0 z-40 shrink-0 bg-[#F8FAFC]/90 ${
+            darkSurface === 'black' || activePage === 'home'
+              ? 'dark:bg-black/95'
+              : 'dark:bg-[#050507]/95'
+          } backdrop-blur-md border-b border-zinc-200/80 dark:border-white/[0.08]`}
         >
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-6">
-            {/* Zone 1: Brand Logo Mark + Vertical Divider + Lost Atom */}
-            <div className="flex items-center sm:flex-1 min-w-0">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[68px] flex items-center justify-between gap-3 lg:gap-5">
+            {/* Zone 1: Boxed Brand Logo Mark + Vertical Divider + Lost Atom */}
+            <div className="flex items-center shrink-0 min-w-0">
               <button
                 type="button"
                 onClick={() => navigateTo('home')}
-                className="group inline-flex items-center gap-3.5 whitespace-nowrap shrink-0 cursor-pointer rounded-md py-1 focus:outline-none"
+                className="group h-10 px-3.5 inline-flex items-center gap-3 whitespace-nowrap shrink-0 cursor-pointer rounded-xl border border-zinc-200 dark:border-white/[0.16] bg-white/95 dark:bg-[#050507] hover:border-zinc-300 dark:hover:border-white/[0.34] transition-all duration-150 focus:outline-none"
               >
-                <LostAtomLogoMark className="w-[28px] h-[28px] transition-transform duration-200 group-hover:scale-[1.04]" />
+                <LostAtomLogoMark className="w-[24px] h-[24px] transition-transform duration-200 group-hover:scale-[1.04]" />
                 <span
                   aria-hidden="true"
-                  className="h-5 w-px bg-zinc-300 dark:bg-white/[0.16]"
+                  className="h-4 w-px bg-zinc-300 dark:bg-white/[0.16]"
                 />
-                <LostAtomWordmark className="text-[16px]" />
+                <LostAtomWordmark className="text-[15px]" />
               </button>
             </div>
 
-            {/* Zone 2: Boxed Single-Line Navigation Tabs */}
+            {/* Zone 2: Boxed Icon + Label Navigation Tabs */}
             <nav
               aria-label="Primary navigation"
-              className="hidden md:flex items-center gap-2 shrink-0"
+              className="hidden md:flex items-center justify-center gap-2 shrink-0"
             >
               {(
                 [
-                  { id: 'workspace', label: 'Workspace', onClick: () => navigateTo('workspace') },
-                  { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
-                  { id: 'linux', label: 'Linux', onClick: () => navigateTo('linux') },
-                  { id: 'about', label: 'About', onClick: () => navigateTo('about') },
+                  {
+                    id: 'home',
+                    label: 'Home',
+                    icon: <Home className="w-4 h-4 shrink-0" strokeWidth={1.8} />,
+                    onClick: () => navigateTo('home'),
+                  },
+                  {
+                    id: 'linux',
+                    label: 'Linux',
+                    icon: <LinuxTuxIcon className="w-4 h-4 shrink-0" />,
+                    onClick: () => navigateTo('linux'),
+                  },
+                  {
+                    id: 'workspace',
+                    label: 'Open Workspace',
+                    icon: <Code2 className="w-4 h-4 shrink-0" strokeWidth={1.8} />,
+                    onClick: () => navigateTo('workspace'),
+                  },
+                  {
+                    id: 'community',
+                    label: 'Community',
+                    icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.8} />,
+                    onClick: () => navigateTo('community'),
+                  },
+                  {
+                    id: 'about',
+                    label: 'About',
+                    icon: <Info className="w-4 h-4 shrink-0" strokeWidth={1.8} />,
+                    onClick: () => navigateTo('about'),
+                  },
                 ] as const
               ).map((tab) => {
                 const isHighlighted = activePage === tab.id;
@@ -1487,20 +1541,21 @@ function StudioApp() {
                     key={tab.id}
                     type="button"
                     onClick={tab.onClick}
-                    className={`h-8 px-3.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center justify-center transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`h-10 px-3.5 rounded-xl border text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                       isHighlighted
-                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white/[0.14] dark:text-white dark:border-white/[0.28] shadow-xs'
-                        : 'bg-white/75 dark:bg-white/[0.03] border-zinc-200/90 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] hover:border-zinc-300 dark:hover:border-white/[0.22]'
+                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-[#141417] dark:text-white dark:border-white/[0.52] shadow-[0_0_0_1px_rgba(255,255,255,0.06)_inset]'
+                        : 'bg-white/95 dark:bg-[#050507] border-zinc-200 dark:border-white/[0.14] text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#0d0d10] hover:border-zinc-300 dark:hover:border-white/[0.3]'
                     }`}
                   >
+                    {tab.icon}
                     <span>{tab.label}</span>
                   </button>
                 );
               })}
             </nav>
 
-            {/* Zone 3: Search + Theme Toggle + Divider + Login Action */}
-            <div className="flex items-center justify-end sm:flex-1 gap-2.5 shrink-0">
+            {/* Zone 3: Boxed Search + Theme Toggle + Login Action */}
+            <div className="flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1511,7 +1566,7 @@ function StudioApp() {
                 }}
                 title="Search community posts"
                 aria-label="Search community posts"
-                className="w-8 h-8 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-lg hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                className="w-10 h-10 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-xl border border-zinc-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#050507] hover:bg-zinc-100 dark:hover:bg-[#0d0d10] hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors cursor-pointer"
               >
                 <Search className="w-4 h-4" />
               </button>
@@ -1521,7 +1576,7 @@ function StudioApp() {
                 onClick={toggleTheme}
                 title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="w-8 h-8 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-lg hover:bg-zinc-950/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                className="w-10 h-10 inline-flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white rounded-xl border border-zinc-200 dark:border-white/[0.14] bg-white/95 dark:bg-[#050507] hover:bg-zinc-100 dark:hover:bg-[#0d0d10] hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors cursor-pointer"
               >
                 <ThemeContrastIcon
                   className={`w-4 h-4 transition-transform duration-200 ${
@@ -1529,11 +1584,6 @@ function StudioApp() {
                   }`}
                 />
               </button>
-
-              <span
-                aria-hidden="true"
-                className="hidden sm:block h-4 w-px bg-zinc-300 dark:bg-white/[0.16] mx-0.5"
-              />
 
               {user ? (
                 <div ref={profileMenuRef} className="relative">
@@ -1545,7 +1595,7 @@ function StudioApp() {
                     title={`${user.displayName || user.email || 'Account'} · ${
                       isAdmin ? 'Studio Owner' : 'Creator Profile'
                     }`}
-                    className="h-8 inline-flex items-center gap-2 pl-1.5 pr-3 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-zinc-200/90 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-10 inline-flex items-center gap-2 pl-2 pr-3.5 text-[13px] font-medium text-zinc-900 dark:text-white bg-white/95 dark:bg-[#050507] hover:bg-zinc-100 dark:hover:bg-[#0d0d10] border border-zinc-200 dark:border-white/[0.16] hover:border-zinc-300 dark:hover:border-white/[0.34] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {user.photoURL ? (
                       <img
@@ -1562,7 +1612,7 @@ function StudioApp() {
                     <span className="hidden sm:inline max-w-[112px] truncate">
                       {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Profile'}
                     </span>
-                    <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                   </button>
 
                   {profileMenuOpen && (
@@ -1681,7 +1731,7 @@ function StudioApp() {
                     aria-expanded={profileMenuOpen}
                     aria-haspopup="menu"
                     title={`${emailAuthSession.email} · Verified via Email OTP`}
-                    className="h-8 inline-flex items-center gap-2 pl-1.5 pr-3 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-zinc-200/90 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-10 inline-flex items-center gap-2 pl-2 pr-3.5 text-[13px] font-medium text-zinc-900 dark:text-white bg-white/95 dark:bg-[#050507] hover:bg-zinc-100 dark:hover:bg-[#0d0d10] border border-zinc-200 dark:border-white/[0.16] hover:border-zinc-300 dark:hover:border-white/[0.34] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <span className="w-5 h-5 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[10px] font-semibold flex items-center justify-center shrink-0">
                       {emailAuthSession.email.charAt(0).toUpperCase()}
@@ -1778,26 +1828,52 @@ function StudioApp() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="h-8 inline-flex items-center gap-2 px-3.5 text-[12.5px] font-medium text-zinc-900 dark:text-white bg-white/80 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-zinc-300 dark:border-white/[0.2] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-10 inline-flex items-center gap-2 px-4 text-[13px] font-medium text-zinc-900 dark:text-white bg-white/95 dark:bg-[#050507] hover:bg-zinc-100 dark:hover:bg-[#0d0d10] border border-zinc-200 dark:border-white/[0.18] hover:border-zinc-300 dark:hover:border-white/[0.38] rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                 >
+                  <LogIn className="w-4 h-4 text-zinc-600 dark:text-zinc-200 shrink-0" strokeWidth={1.8} />
                   <span>Login</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 shrink-0" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Mobile Boxed Navigation */}
+          {/* Mobile Boxed Icon Navigation */}
           <nav
             aria-label="Mobile page navigation"
-            className="md:hidden border-t border-zinc-200/75 dark:border-white/[0.08] px-4 flex items-center gap-2 overflow-x-auto h-11"
+            className="md:hidden border-t border-zinc-200/75 dark:border-white/[0.08] px-4 flex items-center gap-2 overflow-x-auto h-12"
           >
             {(
               [
-                { id: 'workspace', label: 'Workspace', onClick: () => navigateTo('workspace') },
-                { id: 'community', label: 'Community', onClick: () => navigateTo('community') },
-                { id: 'linux', label: 'Linux', onClick: () => navigateTo('linux') },
-                { id: 'about', label: 'About', onClick: () => navigateTo('about') },
+                {
+                  id: 'home',
+                  label: 'Home',
+                  icon: <Home className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />,
+                  onClick: () => navigateTo('home'),
+                },
+                {
+                  id: 'linux',
+                  label: 'Linux',
+                  icon: <LinuxTuxIcon className="w-3.5 h-3.5 shrink-0" />,
+                  onClick: () => navigateTo('linux'),
+                },
+                {
+                  id: 'workspace',
+                  label: 'Open Workspace',
+                  icon: <Code2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />,
+                  onClick: () => navigateTo('workspace'),
+                },
+                {
+                  id: 'community',
+                  label: 'Community',
+                  icon: <Users className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />,
+                  onClick: () => navigateTo('community'),
+                },
+                {
+                  id: 'about',
+                  label: 'About',
+                  icon: <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />,
+                  onClick: () => navigateTo('about'),
+                },
               ] as const
             ).map((tab) => {
               const isHighlighted = activePage === tab.id;
@@ -1806,12 +1882,13 @@ function StudioApp() {
                   key={tab.id}
                   type="button"
                   onClick={tab.onClick}
-                  className={`h-7 px-3 rounded-md border text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center transition-colors ${
+                  className={`h-8 px-3 rounded-lg border text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
                     isHighlighted
-                      ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white/[0.14] dark:text-white dark:border-white/[0.28]'
-                      : 'bg-white/75 dark:bg-white/[0.03] border-zinc-200/80 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-300'
+                      ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-[#141417] dark:text-white dark:border-white/[0.5]'
+                      : 'bg-white/95 dark:bg-[#050507] border-zinc-200 dark:border-white/[0.14] text-zinc-700 dark:text-zinc-300'
                   }`}
                 >
+                  {tab.icon}
                   <span>{tab.label}</span>
                 </button>
               );
@@ -1923,53 +2000,64 @@ function StudioApp() {
             onNavigate={(page) => navigateTo(page)}
           />
         ) : (
-          /* Cosmic Atom Single-Viewport Homepage (Zero Scroll) */
-          <section className="relative z-10 flex-1 min-h-0 overflow-hidden flex flex-col justify-between pt-8 pb-6 sm:pt-10 sm:pb-8 lg:pt-12 lg:pb-10">
-            <div className="my-auto w-full max-w-7xl mx-auto px-5 sm:px-8">
-              <div className="max-w-[580px]">
-                <p className="font-mono text-[11px] sm:text-[11.5px] tracking-[0.22em] text-slate-500 dark:text-zinc-400 mb-4 sm:mb-5">
+          /* Pitch-Black Boxed Single-Viewport Homepage */
+          <section className="relative z-10 flex-1 min-h-0 overflow-hidden flex flex-col justify-between pt-6 pb-5 sm:pt-8 sm:pb-7 lg:pt-10 lg:pb-8">
+            <div className="my-auto w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+              <div className="max-w-[600px] rounded-2xl border border-zinc-200 dark:border-white/[0.14] bg-white/85 dark:bg-[#050507]/85 backdrop-blur-md p-6 sm:p-8 shadow-[0_20px_60px_-20px_rgba(0,0,0,0.65)]">
+                <div className="inline-flex items-center h-7 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.14] bg-zinc-50 dark:bg-black font-mono text-[11px] tracking-[0.16em] text-zinc-600 dark:text-zinc-300 mb-5">
                   Build &nbsp;·&nbsp; Collaborate &nbsp;·&nbsp; Grow
-                </p>
+                </div>
 
-                <h1 className="font-robotic text-[clamp(2.75rem,5.4vw,4.75rem)] font-bold tracking-[0.02em] leading-[1.04] text-balance">
+                <h1 className="font-robotic text-[clamp(2.5rem,5vw,4.35rem)] font-bold tracking-[0.02em] leading-[1.04] text-balance">
                   <span className="text-slate-950 dark:text-white">Lost</span>{' '}
                   <span className="bg-gradient-to-r from-[#2563EB] via-[#1D63ED] to-[#3B82F6] bg-clip-text text-transparent">
                     Atom
                   </span>
                 </h1>
 
-                <p className="text-[15.5px] sm:text-[17px] text-slate-600 dark:text-zinc-400 leading-[1.65] mt-4 sm:mt-5 mb-6 sm:mb-8 max-w-[440px]">
+                <p className="text-[15px] sm:text-[16.5px] text-zinc-600 dark:text-zinc-400 leading-[1.65] mt-4 mb-6 max-w-[460px]">
                   A clean developer platform to edit live web code, collaborate in real time, and ship together.
                 </p>
 
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => navigateTo('workspace')}
-                    className="inline-flex items-center justify-center gap-2.5 h-11 px-6 text-[13px] font-semibold text-white bg-zinc-950 hover:bg-zinc-800 dark:text-black dark:bg-white dark:hover:bg-zinc-200 rounded-lg shadow-[0_12px_32px_rgba(0,0,0,0.22)] dark:shadow-[0_12px_36px_rgba(255,255,255,0.08)] transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 h-11 px-5 text-[13px] font-semibold text-white bg-zinc-950 hover:bg-zinc-800 border border-zinc-950 dark:text-white dark:bg-[#141417] dark:hover:bg-[#1e1e23] dark:border-white/[0.45] rounded-xl transition-all duration-150 active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <span>Explore Workspace</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <Code2 className="w-4 h-4" strokeWidth={1.8} />
+                    <span>Open Workspace</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => navigateTo('community')}
-                    className="inline-flex items-center justify-center h-11 px-6 text-[13px] font-medium text-slate-800 hover:text-slate-950 dark:text-zinc-200 dark:hover:text-white bg-white/75 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.09] border border-slate-300 dark:border-white/[0.16] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 h-11 px-5 text-[13px] font-medium text-zinc-800 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white bg-zinc-50 hover:bg-zinc-100 dark:bg-black dark:hover:bg-[#0d0d10] border border-zinc-200 dark:border-white/[0.16] hover:border-zinc-300 dark:hover:border-white/[0.34] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Join Community
+                    <Users className="w-4 h-4" strokeWidth={1.8} />
+                    <span>Community</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('linux')}
+                    className="inline-flex items-center justify-center gap-2 h-11 px-5 text-[13px] font-medium text-zinc-800 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white bg-zinc-50 hover:bg-zinc-100 dark:bg-black dark:hover:bg-[#0d0d10] border border-zinc-200 dark:border-white/[0.16] hover:border-zinc-300 dark:hover:border-white/[0.34] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LinuxTuxIcon className="w-4 h-4" />
+                    <span>Linux</span>
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Top 4 Workspace Feature Boxes */}
-            <div className="w-full max-w-7xl mx-auto px-5 sm:px-8 pt-6 sm:pt-8">
+            {/* Bottom 4 Boxed Workspace Feature Cards */}
+            <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {(
                   [
                     {
                       title: 'Live Split Preview',
                       description: 'Instant React, Vite & multi-file web preview',
+                      icon: <MonitorPlay className="w-4 h-4 shrink-0" strokeWidth={1.75} />,
                       onClick: () => {
                         setWorkspaceInitialFeature('split');
                         navigateTo('workspace');
@@ -1978,6 +2066,7 @@ function StudioApp() {
                     {
                       title: 'Visual Tree Map',
                       description: 'Interactive folder graph & auto-link sync',
+                      icon: <FolderGit2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />,
                       onClick: () => {
                         setWorkspaceInitialFeature('treemap');
                         navigateTo('workspace');
@@ -1986,11 +2075,13 @@ function StudioApp() {
                     {
                       title: 'Online Linux (WSL)',
                       description: 'Standalone Linux kernel & bash shell in browser',
+                      icon: <LinuxTuxIcon className="w-4 h-4 shrink-0" />,
                       onClick: () => navigateTo('linux'),
                     },
                     {
                       title: 'Live Collaboration',
                       description: 'Shared rooms, invite codes & GitHub ship',
+                      icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.75} />,
                       onClick: () => {
                         setWorkspaceInitialFeature('collab');
                         navigateTo('workspace');
@@ -2002,15 +2093,18 @@ function StudioApp() {
                     key={box.title}
                     type="button"
                     onClick={box.onClick}
-                    className="group text-left rounded-xl border border-slate-200/90 dark:border-white/[0.12] bg-white/80 dark:bg-[#05080f]/80 hover:bg-white dark:hover:bg-[#0a101d]/90 hover:border-blue-600/50 dark:hover:border-white/[0.28] hover:-translate-y-0.5 backdrop-blur-md px-4 py-3.5 transition-all duration-150 cursor-pointer"
+                    className="group text-left rounded-xl border border-zinc-200 dark:border-white/[0.14] bg-white/90 dark:bg-[#050507]/90 hover:bg-zinc-50 dark:hover:bg-[#0e0e12] hover:border-zinc-400 dark:hover:border-white/[0.38] hover:-translate-y-0.5 backdrop-blur-md p-4 transition-all duration-150 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13.5px] font-semibold text-slate-950 dark:text-white">
-                        {box.title}
+                      <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-zinc-950 dark:text-white min-w-0">
+                        <span className="w-7 h-7 rounded-lg border border-zinc-200 dark:border-white/[0.14] bg-zinc-50 dark:bg-black inline-flex items-center justify-center text-zinc-700 dark:text-zinc-200 shrink-0">
+                          {box.icon}
+                        </span>
+                        <span className="truncate">{box.title}</span>
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 group-hover:text-blue-600 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <ArrowRight className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-950 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
-                    <p className="text-[12px] text-slate-600 dark:text-zinc-400 mt-1 line-clamp-1">
+                    <p className="text-[12px] text-zinc-600 dark:text-zinc-400 mt-2.5 line-clamp-1">
                       {box.description}
                     </p>
                   </button>
