@@ -7,6 +7,17 @@ import {
   GitHubSyncResult,
 } from '../types';
 
+export class GitHubApiError extends Error {
+  status: number;
+  workflowBlocked?: boolean;
+  constructor(message: string, status: number, workflowBlocked = false) {
+    super(message);
+    this.name = 'GitHubApiError';
+    this.status = status;
+    this.workflowBlocked = workflowBlocked;
+  }
+}
+
 async function fetchGitHubApi<T>(
   url: string,
   init: RequestInit,
@@ -32,7 +43,12 @@ async function fetchGitHubApi<T>(
     }
     if (!res.ok) {
       const serverMsg = typeof parsed?.error === 'string' ? parsed.error : '';
-      throw new Error(serverMsg || `${fallbackError} (HTTP ${res.status})`);
+      const workflowBlocked = Boolean(parsed?.workflowBlocked);
+      throw new GitHubApiError(
+        serverMsg || `${fallbackError} (HTTP ${res.status})`,
+        res.status,
+        workflowBlocked,
+      );
     }
     if (!parsed) {
       throw new Error(fallbackError);
@@ -256,6 +272,7 @@ export async function syncProjectToGitHub(payload: {
   commitMessage?: string;
   includeHostingConfigs?: boolean;
   enableGitHubPages?: boolean;
+  skipWorkflows?: boolean;
   title: string;
   htmlCode: string;
   cssCode: string;

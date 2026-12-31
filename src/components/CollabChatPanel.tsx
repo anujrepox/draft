@@ -9,13 +9,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  TodoItem,
+  TodoPriority,
   WorkspaceChatMessage,
   WorkspaceMemberRecord,
   WorkspaceMemberRole,
+  WorkspaceNote,
   WorkspacePresenceRecord,
 } from '../types';
 import { pickCollaboratorColor } from '../utils/workspaceCollab';
 import { ChatSolidIcon } from './ProviderLogos';
+import { CollabTodoView } from './CollabTodoView';
+import { CollabNotebookView } from './CollabNotebookView';
 
 const PRESENCE_STALE_MS = 65_000;
 const GROUP_WINDOW_MS = 180_000;
@@ -538,9 +543,33 @@ export const CollabChatView: React.FC<CollabChatViewProps> = ({
   );
 };
 
+export type CollabDrawerTab = 'chat' | 'todos' | 'notebook';
+
 interface CollabChatPanelProps extends CollabChatViewProps {
   isOpen: boolean;
   onClose: () => void;
+  activeTab?: CollabDrawerTab;
+  onChangeTab?: (tab: CollabDrawerTab) => void;
+  todos?: TodoItem[];
+  activeTodoCount?: number;
+  notes?: WorkspaceNote[];
+  isReadOnly?: boolean;
+  unreadChatCount?: number;
+  onAddTodo?: (title: string, priority: TodoPriority) => Promise<void> | void;
+  onToggleTodo?: (todo: TodoItem) => Promise<void> | void;
+  onUpdateTodo?: (
+    todoId: string,
+    patch: { title?: string; priority?: TodoPriority },
+  ) => Promise<void> | void;
+  onDeleteTodo?: (todoId: string) => Promise<void> | void;
+  onClearCompletedTodos?: (completedIds: string[]) => Promise<void> | void;
+  onCreateNote?: (title: string, body?: string) => Promise<string | void>;
+  onUpdateNote?: (
+    noteId: string,
+    patch: { title?: string; body?: string; pinned?: boolean },
+  ) => Promise<void>;
+  onDeleteNote?: (noteId: string) => Promise<void>;
+  onNotify?: (message: string) => void;
 }
 
 export const CollabChatPanel: React.FC<CollabChatPanelProps> = ({
@@ -548,14 +577,32 @@ export const CollabChatPanel: React.FC<CollabChatPanelProps> = ({
   onClose,
   isBlackSurface = false,
   workspaceTitle,
+  activeTab = 'chat',
+  onChangeTab,
+  todos = [],
+  activeTodoCount = 0,
+  notes = [],
+  isReadOnly = false,
+  unreadChatCount = 0,
+  onAddTodo,
+  onToggleTodo,
+  onUpdateTodo,
+  onDeleteTodo,
+  onClearCompletedTodos,
+  onCreateNote,
+  onUpdateNote,
+  onDeleteNote,
+  onNotify,
   ...viewProps
 }) => {
   if (!isOpen) return null;
 
+  const hasMultiTabs = Boolean(onChangeTab && onAddTodo && onCreateNote);
+
   return (
     <aside
-      aria-label="Team Chat"
-      className={`fixed inset-y-0 right-0 z-40 w-[330px] max-w-[92vw] lg:static lg:z-auto lg:w-[330px] xl:w-[350px] shrink-0 border-l flex flex-col overflow-hidden shadow-2xl lg:shadow-none ${
+      aria-label="Collaboration Panel"
+      className={`fixed inset-y-0 right-0 z-40 w-[340px] max-w-[92vw] lg:static lg:z-auto lg:w-[340px] xl:w-[360px] shrink-0 border-l flex flex-col overflow-hidden shadow-2xl lg:shadow-none ${
         isBlackSurface
           ? 'bg-white dark:bg-[#050506] border-zinc-200/80 dark:border-white/[0.08]'
           : 'bg-white dark:bg-[#09090D] border-zinc-200/80 dark:border-zinc-800'
@@ -571,7 +618,11 @@ export const CollabChatPanel: React.FC<CollabChatPanelProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <ChatSolidIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
           <span className="text-xs font-semibold text-zinc-950 dark:text-zinc-100 truncate">
-            Team Chat
+            {activeTab === 'todos'
+              ? 'Team To-Do'
+              : activeTab === 'notebook'
+                ? 'Notebook'
+                : 'Team Chat'}
           </span>
           <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
             · {workspaceTitle}
@@ -580,20 +631,85 @@ export const CollabChatPanel: React.FC<CollabChatPanelProps> = ({
         <button
           type="button"
           onClick={onClose}
-          title="Close Team Chat"
-          aria-label="Close Team Chat"
+          title="Close collaboration panel"
+          aria-label="Close collaboration panel"
           className="p-1 text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] rounded-md transition-colors cursor-pointer shrink-0"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <CollabChatView
-        {...viewProps}
-        workspaceTitle={workspaceTitle}
-        isBlackSurface={isBlackSurface}
-        compactHeader
-      />
+      {hasMultiTabs && onChangeTab && (
+        <div
+          className={`px-3.5 border-b flex items-center gap-4 shrink-0 ${
+            isBlackSurface
+              ? 'border-zinc-200/80 dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#050506]'
+              : 'border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950'
+          }`}
+        >
+          {(
+            [
+              { id: 'chat', label: 'Chat', badge: unreadChatCount > 0 ? unreadChatCount : 0 },
+              { id: 'todos', label: 'To-Do', badge: activeTodoCount > 0 ? activeTodoCount : 0 },
+              { id: 'notebook', label: 'Notebook', badge: notes.length > 0 ? notes.length : 0 },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onChangeTab(item.id)}
+              className={`py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 ${
+                activeTab === item.id
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>{item.label}</span>
+              {item.badge > 0 && (
+                <span
+                  className={`font-mono text-[10.5px] tabular-nums ${
+                    item.id === 'chat' && unreadChatCount > 0
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  ({item.badge})
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {activeTab === 'todos' && onAddTodo && onToggleTodo && onUpdateTodo && onDeleteTodo && onClearCompletedTodos ? (
+        <CollabTodoView
+          todos={todos}
+          isReadOnly={isReadOnly}
+          isBlackSurface={isBlackSurface}
+          onAddTodo={onAddTodo}
+          onToggleTodo={onToggleTodo}
+          onUpdateTodo={onUpdateTodo}
+          onDeleteTodo={onDeleteTodo}
+          onClearCompleted={onClearCompletedTodos}
+        />
+      ) : activeTab === 'notebook' && onCreateNote && onUpdateNote && onDeleteNote ? (
+        <CollabNotebookView
+          notes={notes}
+          isReadOnly={isReadOnly}
+          isBlackSurface={isBlackSurface}
+          onCreateNote={onCreateNote}
+          onUpdateNote={onUpdateNote}
+          onDeleteNote={onDeleteNote}
+          onNotify={onNotify}
+        />
+      ) : (
+        <CollabChatView
+          {...viewProps}
+          workspaceTitle={workspaceTitle}
+          isBlackSurface={isBlackSurface}
+          compactHeader
+        />
+      )}
     </aside>
   );
 };

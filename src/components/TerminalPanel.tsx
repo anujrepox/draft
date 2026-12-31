@@ -12,6 +12,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { extractErrorLocation } from '../utils/errorLocation';
 
 export type TerminalDockMode = 'bottom' | 'right' | 'popup';
 
@@ -54,6 +55,8 @@ interface TerminalPanelProps {
   onStopRunning: () => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   liveInputRef: React.RefObject<HTMLInputElement | null>;
+  workspaceFilePaths?: string[];
+  onJumpToLocation?: (file: string, line: number, column?: number) => void;
 }
 
 const POPUP_MIN_W = 360;
@@ -135,6 +138,8 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   onStopRunning,
   scrollContainerRef,
   liveInputRef,
+  workspaceFilePaths = [],
+  onJumpToLocation,
 }) => {
   const [copiedJustNow, setCopiedJustNow] = useState(false);
   const [commandInput, setCommandInput] = useState('');
@@ -595,6 +600,12 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                     : entry.level === 'input'
                       ? '$'
                       : '';
+            const loc =
+              onJumpToLocation &&
+              (entry.level === 'error' || entry.level === 'warn') &&
+              workspaceFilePaths.length > 0
+                ? extractErrorLocation(entry.message, workspaceFilePaths)
+                : null;
             return (
               <div
                 key={entry.id}
@@ -627,7 +638,24 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                 >
                   {marker}
                 </span>
-                <span className="break-words min-w-0 whitespace-pre-wrap">{entry.message}</span>
+                <span className="break-words min-w-0 flex-1 whitespace-pre-wrap">{entry.message}</span>
+                {loc && onJumpToLocation && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onJumpToLocation(loc.file, loc.line, loc.column);
+                    }}
+                    title={`Open ${loc.file} at line ${loc.line}${loc.column ? `:${loc.column}` : ''}`}
+                    className={`shrink-0 ml-1 px-1.5 py-0.5 rounded text-[10.5px] font-mono leading-tight border transition-colors cursor-pointer whitespace-nowrap ${
+                      entry.level === 'error'
+                        ? 'border-red-500/35 text-red-200 bg-red-500/15 hover:bg-red-500/25'
+                        : 'border-amber-400/35 text-amber-200 bg-amber-500/15 hover:bg-amber-500/25'
+                    }`}
+                  >
+                    {loc.file.split('/').pop()}:{loc.line}
+                  </button>
+                )}
               </div>
             );
           })

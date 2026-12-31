@@ -69,12 +69,14 @@ interface GitHubWorkflowModalProps {
   syncingGitHub: boolean;
   syncError: string | null;
   setSyncError: (err: string | null) => void;
+  syncWorkflowBlocked?: boolean;
   syncResult: GitHubSyncResult | null;
   setSyncResult: (res: GitHubSyncResult | null) => void;
   lastPushedCommitMessage: string;
   onConnectGitHub: () => void;
   onRefreshGitHubRepos: () => Promise<void>;
   onSubmitPush: (e: React.FormEvent) => void;
+  onPushWithoutWorkflows?: () => void;
   onApplyPulledFiles: (params: {
     repoFullName: string;
     branch: string;
@@ -122,12 +124,14 @@ export const GitHubWorkflowModal: React.FC<GitHubWorkflowModalProps> = ({
   syncingGitHub,
   syncError,
   setSyncError,
+  syncWorkflowBlocked,
   syncResult,
   setSyncResult,
   lastPushedCommitMessage,
   onConnectGitHub,
   onRefreshGitHubRepos,
   onSubmitPush,
+  onPushWithoutWorkflows,
   onApplyPulledFiles,
   onNotify,
 }) => {
@@ -530,21 +534,43 @@ export const GitHubWorkflowModal: React.FC<GitHubWorkflowModalProps> = ({
                 )}
               </h3>
               {githubStatus?.connected && githubStatus.user ? (
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5 truncate">
-                  <span className="truncate font-mono text-zinc-700 dark:text-zinc-300">
-                    @{githubStatus.user.login}
-                  </span>
-                  <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onConnectGitHub}
-                    className="font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white shrink-0 cursor-pointer transition-colors"
-                  >
-                    Switch account
-                  </button>
-                </div>
+                <>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5 truncate">
+                    <span className="truncate font-mono text-zinc-700 dark:text-zinc-300">
+                      @{githubStatus.user.login}
+                    </span>
+                    {githubStatus.tokenType && (
+                      <span
+                        className={`px-1.5 py-0 rounded border text-[10px] font-medium shrink-0 ${
+                          githubStatus.tokenType === 'fine_grained'
+                            ? 'border-amber-500/30 text-amber-700 dark:text-amber-300 bg-amber-500/10'
+                            : 'border-zinc-200 dark:border-white/[0.12] text-zinc-600 dark:text-zinc-300 bg-zinc-100/80 dark:bg-white/[0.04]'
+                        }`}
+                      >
+                        {githubStatus.tokenType === 'fine_grained'
+                          ? 'Fine-grained'
+                          : githubStatus.tokenType === 'oauth'
+                            ? 'OAuth'
+                            : 'Classic'}
+                      </span>
+                    )}
+                    <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onConnectGitHub}
+                      className="font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white shrink-0 cursor-pointer transition-colors"
+                    >
+                      Switch account
+                    </button>
+                  </div>
+                  {githubStatus.ephemeralSession && (
+                    <p className="text-[10.5px] text-amber-700/90 dark:text-amber-400/90 mt-0.5 truncate">
+                      Session resets on server restart — set SESSION_SECRET in Secrets to keep it saved.
+                    </p>
+                  )}
+                </>
               ) : (
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
                   Switch branches, pull remote commits, inspect diffs, and push updates
@@ -1433,18 +1459,38 @@ export const GitHubWorkflowModal: React.FC<GitHubWorkflowModalProps> = ({
 
             <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1">
               {syncError && (
-                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300 space-y-2">
-                  <p className="leading-relaxed">{syncError}</p>
-                  {/connect|401|account|token|permission/i.test(syncError) && (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+                  <p className="leading-relaxed break-words">{syncError}</p>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      type="button"
-                      onClick={onConnectGitHub}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
+                      type="submit"
+                      disabled={syncingGitHub}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-red-300 dark:border-red-800/80 bg-white/80 dark:bg-red-950/60 text-red-700 dark:text-red-200 hover:bg-red-100/70 dark:hover:bg-red-900/40 transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <GitHubLogo className="w-3 h-3" />
-                      <span>Reconnect GitHub</span>
+                      <RefreshCw className={`w-3 h-3 ${syncingGitHub ? 'animate-spin' : ''}`} />
+                      <span>Retry Push</span>
                     </button>
-                  )}
+                    {syncWorkflowBlocked && onPushWithoutWorkflows && (
+                      <button
+                        type="button"
+                        disabled={syncingGitHub}
+                        onClick={onPushWithoutWorkflows}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                      >
+                        <span>Push without .github/workflows/</span>
+                      </button>
+                    )}
+                    {/connect|401|account|token|permission|denied/i.test(syncError) && (
+                      <button
+                        type="button"
+                        onClick={onConnectGitHub}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
+                      >
+                        <GitHubLogo className="w-3 h-3" />
+                        <span>Reconnect GitHub</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

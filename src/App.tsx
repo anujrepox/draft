@@ -230,23 +230,72 @@ function StudioApp() {
     }
   });
 
-  // Page Routing & Modals / Drawers
-  const [activePage, setActivePage] = useState<'home' | 'workspace' | 'community' | 'linux' | 'about'>(() => {
-    if (typeof window !== 'undefined') {
-      const h = window.location.hash;
-      if (h.startsWith('#/community') || h.startsWith('#/custom-work')) return 'community';
-      if (h.startsWith('#/workspace')) return 'workspace';
-      if (h.startsWith('#/linux')) return 'linux';
-      if (h.startsWith('#/about')) return 'about';
-    }
+  const PAGE_SEO: Record<
+    'home' | 'workspace' | 'community' | 'linux' | 'about',
+    { path: string; title: string; description: string }
+  > = {
+    home: {
+      path: '/',
+      title: 'LostAtom — Browser Code Editor, Live Preview & Linux',
+      description:
+        'Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser.',
+    },
+    workspace: {
+      path: '/workspace',
+      title: 'Open Workspace — LostAtom Live Code Editor & Preview',
+      description:
+        'Edit HTML, CSS, JavaScript, TypeScript, and React projects side by side with live split preview, 3D model viewer, visual tree map, and GitHub sync.',
+    },
+    linux: {
+      path: '/linux',
+      title: 'Online Linux (WSL) — LostAtom Browser Terminal',
+      description:
+        'Boot an isolated Linux environment directly in your browser with a full bash shell, shared /mnt file bridge, and VM snapshots.',
+    },
+    community: {
+      path: '/community',
+      title: 'Community — LostAtom Developer Builds & Q&A',
+      description:
+        'Share web projects, post code snippets, ask questions, and collaborate with developers in the LostAtom community.',
+    },
+    about: {
+      path: '/about',
+      title: 'About — LostAtom Platform & Architecture',
+      description:
+        'Discover how LostAtom brings multi-file code editing, live previewing, visual file linking, and browser Linux together in one place.',
+    },
+  };
+
+  const resolvePageFromLocation = (): 'home' | 'workspace' | 'community' | 'linux' | 'about' => {
+    if (typeof window === 'undefined') return 'home';
+    const h = window.location.hash;
+    if (h.startsWith('#/community') || h.startsWith('#/custom-work')) return 'community';
+    if (h.startsWith('#/workspace')) return 'workspace';
+    if (h.startsWith('#/linux')) return 'linux';
+    if (h.startsWith('#/about')) return 'about';
+    const p = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (p === '/community' || p === '/custom-work') return 'community';
+    if (p === '/workspace') return 'workspace';
+    if (p === '/linux') return 'linux';
+    if (p === '/about') return 'about';
     return 'home';
-  });
+  };
+
+  // Page Routing & Modals / Drawers
+  const [activePage, setActivePage] = useState<'home' | 'workspace' | 'community' | 'linux' | 'about'>(
+    resolvePageFromLocation,
+  );
   const [collabRouteParams, setCollabRouteParams] = useState<{
     workspaceId: string | null;
     inviteCode: string | null;
   }>(() => {
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#/workspace')) {
       return parseCollabHashParams(window.location.hash);
+    }
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/workspace')) {
+      const qs = new URLSearchParams(window.location.search);
+      const ws = qs.get('collab');
+      if (ws) return { workspaceId: ws, inviteCode: qs.get('code') || null };
     }
     return { workspaceId: null, inviteCode: null };
   });
@@ -301,21 +350,15 @@ function StudioApp() {
     setWorkbenchProject(null);
     setLibraryOpen(false);
     setProfileMenuOpen(false);
-    const targetHash =
-      page === 'community'
-        ? '#/community'
-        : page === 'workspace'
-          ? '#/workspace'
-          : page === 'linux'
-            ? '#/linux'
-            : page === 'about'
-              ? '#/about'
-              : '#/';
+    const targetPath = PAGE_SEO[page].path;
     if (page !== 'workspace') {
       setCollabRouteParams({ workspaceId: null, inviteCode: null });
     }
-    if (window.location.hash !== targetHash && !(page === 'workspace' && window.location.hash.startsWith('#/workspace?'))) {
-      window.history.pushState(null, '', targetHash);
+    const keepCollabQuery =
+      page === 'workspace' &&
+      (window.location.hash.startsWith('#/workspace?') || window.location.search.includes('collab='));
+    if (!keepCollabQuery && (window.location.pathname !== targetPath || window.location.hash)) {
+      window.history.pushState(null, '', targetPath);
     }
     if (sectionId) {
       window.setTimeout(() => {
@@ -325,6 +368,34 @@ function StudioApp() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
+
+  useEffect(() => {
+    const meta = PAGE_SEO[activePage];
+    document.title = meta.title;
+    const setMetaTag = (selector: string, attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.querySelector(selector);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+    const canonicalUrl = `${window.location.origin}${meta.path}`;
+    setMetaTag('meta[name="description"]', 'name', 'description', meta.description);
+    setMetaTag('meta[property="og:title"]', 'property', 'og:title', meta.title);
+    setMetaTag('meta[property="og:description"]', 'property', 'og:description', meta.description);
+    setMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    setMetaTag('meta[name="twitter:title"]', 'name', 'twitter:title', meta.title);
+    setMetaTag('meta[name="twitter:description"]', 'name', 'twitter:description', meta.description);
+    let canonical = document.querySelector('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute('href', canonicalUrl);
+  }, [activePage]);
 
   const recordProjectMetric = async (
     project: ProjectItem,
@@ -531,28 +602,25 @@ function StudioApp() {
       }
     };
 
-    const handleHashChange = () => {
-      const h = window.location.hash;
-      if (h.startsWith('#/community') || h.startsWith('#/custom-work')) {
-        setActivePage('community');
-      } else if (h.startsWith('#/workspace')) {
-        setActivePage('workspace');
-        setCollabRouteParams(parseCollabHashParams(h));
-      } else if (h.startsWith('#/linux')) {
-        setActivePage('linux');
-      } else if (h.startsWith('#/about')) {
-        setActivePage('about');
-      } else {
-        setActivePage('home');
+    const handleRouteChange = () => {
+      const next = resolvePageFromLocation();
+      setActivePage(next);
+      if (next === 'workspace' && window.location.hash.startsWith('#/workspace')) {
+        setCollabRouteParams(parseCollabHashParams(window.location.hash));
+      } else if (next === 'workspace' && window.location.search.includes('collab=')) {
+        const qs = new URLSearchParams(window.location.search);
+        setCollabRouteParams({ workspaceId: qs.get('collab'), inviteCode: qs.get('code') || null });
       }
     };
 
     window.addEventListener('message', handleMessage);
-    window.addEventListener('hashchange', handleHashChange);
+    window.addEventListener('hashchange', handleRouteChange);
+    window.addEventListener('popstate', handleRouteChange);
     return () => {
       unsub();
       window.removeEventListener('message', handleMessage);
-      window.removeEventListener('hashchange', handleHashChange);
+      window.removeEventListener('hashchange', handleRouteChange);
+      window.removeEventListener('popstate', handleRouteChange);
     };
   }, []);
 
@@ -1537,10 +1605,15 @@ function StudioApp() {
               ).map((tab) => {
                 const isHighlighted = activePage === tab.id;
                 return (
-                  <button
+                  <a
                     key={tab.id}
-                    type="button"
-                    onClick={tab.onClick}
+                    href={PAGE_SEO[tab.id].path}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        tab.onClick();
+                      }
+                    }}
                     className={`h-10 px-3.5 rounded-xl border text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                       isHighlighted
                         ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-[#141417] dark:text-white dark:border-white/[0.52] shadow-[0_0_0_1px_rgba(255,255,255,0.06)_inset]'
@@ -1549,7 +1622,7 @@ function StudioApp() {
                   >
                     {tab.icon}
                     <span>{tab.label}</span>
-                  </button>
+                  </a>
                 );
               })}
             </nav>
@@ -2315,7 +2388,7 @@ function StudioApp() {
                     }`}
                   />
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-2 leading-relaxed">
-                    Recommended: <span className="text-zinc-700 dark:text-zinc-300 font-medium">Classic token</span> with <span className="font-mono text-zinc-700 dark:text-zinc-300">repo</span>, <span className="font-mono text-zinc-700 dark:text-zinc-300">read:user</span>, &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">workflow</span>. Fine-grained tokens need <span className="font-mono text-zinc-700 dark:text-zinc-300">Contents: R/W</span>, <span className="font-mono text-zinc-700 dark:text-zinc-300">Administration: R/W</span> (to create repos), &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">Workflows: R/W</span>. Saved in an encrypted cookie for 30 days.
+                    Recommended: click <span className="text-zinc-700 dark:text-zinc-300 font-medium">Create classic token</span> above (pre-checks <span className="font-mono text-zinc-700 dark:text-zinc-300">repo</span>, <span className="font-mono text-zinc-700 dark:text-zinc-300">read:user</span>, &amp; <span className="font-mono text-zinc-700 dark:text-zinc-300">workflow</span>). If using a fine-grained token (<span className="font-mono text-zinc-700 dark:text-zinc-300">github_pat_...</span>), change <span className="font-mono text-zinc-700 dark:text-zinc-300">Contents</span> to <span className="font-mono text-zinc-700 dark:text-zinc-300">Read and write</span> (not Read-only) and select your repo. Saved securely for 90 days so one-click Push works without re-pasting.
                   </p>
                 </div>
 

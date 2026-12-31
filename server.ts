@@ -51,6 +51,16 @@ const HOSTINGER_COOKIE_NAME = 'draftline_hg_session';
 
 // Server-side symmetric key for encrypting GitHub access tokens inside HttpOnly cookies
 // and signing OAuth CSRF state tokens.
+const HAS_PERSISTENT_SESSION_SECRET = Boolean(
+  process.env.SESSION_SECRET ||
+    process.env.GITHUB_CLIENT_SECRET ||
+    process.env.CLIENT_SECRET,
+);
+if (!HAS_PERSISTENT_SESSION_SECRET) {
+  console.warn(
+    '[security] SESSION_SECRET is not set — saved GitHub and deploy sessions will reset when the server restarts. Set SESSION_SECRET in Secrets to persist sessions.',
+  );
+}
 const SESSION_KEY = crypto
   .createHash('sha256')
   .update(
@@ -115,6 +125,8 @@ interface GitHubSessionPayload {
   avatarUrl: string;
   profileUrl: string;
   issuedAt: number;
+  tokenType?: 'classic' | 'fine_grained' | 'oauth';
+  scopes?: string[];
 }
 
 interface NetlifySessionPayload {
@@ -4789,6 +4801,11 @@ async function startServer() {
       configured,
       connected: Boolean(session),
       callbackUrl: getRedirectUri(),
+      ephemeralSession: !HAS_PERSISTENT_SESSION_SECRET,
+      tokenType: session
+        ? session.tokenType || (isFineGrainedToken(session.accessToken) ? 'fine_grained' : 'classic')
+        : null,
+      scopes: session?.scopes || [],
       user: session
         ? {
             login: session.login,
@@ -4900,10 +4917,11 @@ async function startServer() {
         accessToken: tokenJson.access_token,
         ...userSummary,
         issuedAt: Date.now(),
+        tokenType: 'oauth',
       });
 
-      const thirtyDaysSec = 60 * 60 * 24 * 30;
-      setSessionCookie(res, encrypted, thirtyDaysSec);
+      const ninetyDaysSec = 60 * 60 * 24 * 90;
+      setSessionCookie(res, encrypted, ninetyDaysSec);
 
       // Single-use handoff token so the iframe can set its own cookie even if browser isolates popup cookies
       const now = Date.now();
@@ -4975,41 +4993,74 @@ async function startServer() {
     return token.startsWith('github_pat_');
   }
 
+  class GitHubWriteError extends Error {
+    status: number;
+    workflowBlocked?: boolean;
+    constructor(message: string, status = 400, workflowBlocked = false) {
+      super(message);
+      this.name = 'GitHubWriteError';
+      this.status = status;
+      this.workflowBlocked = workflowBlocked;
+    }
+  }
+
   function formatGitHubWriteError(params: {
     action: 'create_repo' | 'write_files' | 'access_repo';
     status: number;
     message: string;
     token: string;
     target?: string;
-  }): string {
-    const { action, status, message, token, target } = params;
+    step?: string;
+    hasWorkflowFiles?: boolean;
+  }): GitHubWriteError {
+    const { action, status, message, token, target, step, hasWorkflowFiles } = params;
     const fineGrained = isFineGrainedToken(token);
-    if (/workflow/i.test(message)) {
-      return fineGrained
-        ? 'Your fine-grained GitHub token is missing "Workflows: Read and write" permission to push .github/workflows/ files. Update the token or reconnect with a Classic token (repo + workflow checked).'
-        : 'Your Classic GitHub token is missing the "workflow" scope to push .github/workflows/ files. Create a Classic token with "repo" and "workflow" checked and reconnect.';
+    const cleanDetail = message.trim();
+    const detailSuffix = cleanDetail ? ` (GitHub HTTP ${status}${step ? ` · ${step}` : ''}: ${cleanDetail})` : '';
+    const isWorkflowBlock =
+      /workflow/i.test(cleanDetail) ||
+      Boolean(hasWorkflowFiles && status === 403 && /resource not accessible|refusing to allow|permission/i.test(cleanDetail));
+
+    if (isWorkflowBlock) {
+      return new GitHubWriteError(
+        fineGrained
+          ? `Your fine-grained token cannot push files under .github/workflows/. Enable "Workflows: Read and write" on your token, reconnect with a Classic token (repo + workflow checked), or push without workflow files.${detailSuffix}`
+          : `Your Classic GitHub token is missing the "workflow" scope needed to push .github/workflows/ files. Update your token with "repo" + "workflow" checked, or push without workflow files.${detailSuffix}`,
+        status === 403 ? 403 : 400,
+        true,
+      );
     }
+
     const isPermErr =
       status === 403 ||
       status === 404 ||
-      /resource not accessible|not found|permission|forbidden|insufficient/i.test(message);
+      /resource not accessible|not found|permission|forbidden|insufficient/i.test(cleanDetail);
     if (!isPermErr) {
-      return message;
+      return new GitHubWriteError(`${cleanDetail || 'GitHub write request failed.'}${step ? ` (${step})` : ''}`, status >= 400 && status < 600 ? status : 400);
     }
     if (action === 'create_repo') {
-      return fineGrained
-        ? 'Fine-grained GitHub token cannot create repositories. Enable "Administration: Read and write" and "Contents: Read and write" on your token (or reconnect with a Classic token that has "repo" checked, or create the repo on GitHub first).'
-        : 'GitHub denied repository creation. Reconnect with a Classic Personal Access Token that has the "repo" scope checked (or create the repo on GitHub first and select Existing Repository).';
+      return new GitHubWriteError(
+        fineGrained
+          ? `Fine-grained GitHub token cannot create repositories. Enable "Administration: Read and write" and "Contents: Read and write" on your token, or reconnect with a Classic token that has "repo" checked.${detailSuffix}`
+          : `GitHub denied repository creation. Reconnect with a Classic Personal Access Token with "repo" checked (or create the repo on GitHub first and select Existing Repository).${detailSuffix}`,
+        status === 403 ? 403 : 400,
+      );
     }
     if (action === 'write_files') {
       const repoLabel = target ? ` to ${target}` : '';
-      return fineGrained
-        ? `GitHub denied writing files${repoLabel}. Make sure your fine-grained token grants access to this repository with "Contents: Read and write" (and "Workflows: Read and write" if pushing GitHub Actions), or reconnect with a Classic token with "repo" checked.`
-        : `GitHub denied writing files${repoLabel}. Make sure your Classic token has the "repo" scope checked (and "workflow" if pushing .github/workflows/), and that you have write access to this repository.`;
+      return new GitHubWriteError(
+        fineGrained
+          ? `GitHub denied writing files${repoLabel}. Open your fine-grained token settings, select ${target || 'this repository'}, and set "Contents" to "Read and write" (not Read-only) — or switch to a Classic token with "repo" checked.${detailSuffix}`
+          : `GitHub denied writing files${repoLabel}. Make sure your Classic token has the "repo" scope checked and you have write access to this repository.${detailSuffix}`,
+        status === 403 ? 403 : 400,
+      );
     }
-    return fineGrained
-      ? 'Repository not found or not selected in your fine-grained GitHub token. Grant this repository access with "Contents: Read and write", or reconnect with a Classic token with "repo" checked.'
-      : 'Repository not found or missing access permissions. Make sure your Classic token has the "repo" scope checked.';
+    return new GitHubWriteError(
+      fineGrained
+        ? `Repository${target ? ` ${target}` : ''} was not found or is not included in your fine-grained GitHub token. Select this repository with "Contents: Read and write", or switch to a Classic token with "repo" checked.${detailSuffix}`
+        : `Repository${target ? ` ${target}` : ''} was not found or missing access permissions. Make sure your Classic token has the "repo" scope checked.${detailSuffix}`,
+      status === 403 ? 403 : 400,
+    );
   }
 
   // 3c. Connect GitHub via Personal Access Token (works immediately without OAuth App setup)
@@ -5018,9 +5069,14 @@ async function startServer() {
       res.status(403).json({ error: 'Invalid request origin.' });
       return;
     }
-    const token = typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
-    if (!token || token.length < 16 || token.length > 512) {
-      res.status(400).json({ error: 'Enter a valid GitHub Personal Access Token.' });
+    const rawInput = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
+    const token = rawInput
+      .trim()
+      .replace(/^Bearer\s+/i, '')
+      .replace(/^['"]+|['"]+$/g, '')
+      .trim();
+    if (!token || token.length < 16 || token.length > 512 || /\s/.test(token)) {
+      res.status(400).json({ error: 'Enter a valid GitHub Personal Access Token (no spaces).' });
       return;
     }
 
@@ -5030,15 +5086,18 @@ async function startServer() {
         res.status(401).json({
           error:
             userRes.status === 401
-              ? 'GitHub rejected that Personal Access Token. Check that it has not expired.'
+              ? 'GitHub rejected that Personal Access Token. Check that it was copied completely and has not expired.'
               : 'Unable to verify GitHub Personal Access Token.',
         });
         return;
       }
 
       const rawScopes = userRes.headers.get('x-oauth-scopes');
+      let tokenType: 'classic' | 'fine_grained' = isFineGrainedToken(token) ? 'fine_grained' : 'classic';
+      let scopes: string[] = [];
       if (rawScopes !== null) {
-        const scopes = rawScopes
+        tokenType = 'classic';
+        scopes = rawScopes
           .split(',')
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean);
@@ -5050,6 +5109,7 @@ async function startServer() {
           return;
         }
       } else {
+        tokenType = 'fine_grained';
         // Fine-grained PAT (github_pat_...): GitHub omits x-oauth-scopes, so verify repo access explicitly.
         const probeRes = await githubFetch(
           '/user/repos?per_page=10&sort=updated&affiliation=owner,collaborator',
@@ -5098,11 +5158,13 @@ async function startServer() {
         accessToken: token,
         ...userSummary,
         issuedAt: Date.now(),
+        tokenType,
+        scopes,
       });
 
-      const thirtyDaysSec = 60 * 60 * 24 * 30;
-      setSessionCookie(res, encrypted, thirtyDaysSec);
-      res.json({ connected: true, user: userSummary });
+      const ninetyDaysSec = 60 * 60 * 24 * 90;
+      setSessionCookie(res, encrypted, ninetyDaysSec);
+      res.json({ connected: true, user: userSummary, tokenType, scopes });
     } catch {
       res.status(502).json({ error: 'Failed to reach GitHub API.' });
     }
@@ -5242,14 +5304,13 @@ async function startServer() {
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || 'Could not create GitHub repository.';
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'create_repo',
-              status: createRes.status,
-              message: msg,
-              token: session.accessToken,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'create_repo',
+            status: createRes.status,
+            message: msg,
+            token: session.accessToken,
+            step: 'POST /user/repos',
+          });
         }
         const created = (await createRes.json()) as { html_url: string; default_branch?: string };
         targetRepoUrl = created.html_url;
@@ -5257,15 +5318,14 @@ async function startServer() {
         createdNewRepo = true;
       } else if (!checkRes.ok) {
         const errBody = (await checkRes.json().catch(() => ({}))) as { message?: string };
-        throw new Error(
-          formatGitHubWriteError({
-            action: 'access_repo',
-            status: checkRes.status,
-            message: errBody.message || 'Unable to access target GitHub repository.',
-            token: session.accessToken,
-            target: `${session.login}/${rawName}`,
-          }),
-        );
+        throw formatGitHubWriteError({
+          action: 'access_repo',
+          status: checkRes.status,
+          message: errBody.message || 'Unable to access target GitHub repository.',
+          token: session.accessToken,
+          target: `${session.login}/${rawName}`,
+          step: `GET /repos/${session.login}/${rawName}`,
+        });
       } else {
         const repoMeta = (await checkRes.json().catch(() => ({}))) as {
           html_url?: string;
@@ -5335,15 +5395,14 @@ async function startServer() {
           remaining = filesToCommit.slice(1);
         } else if (putRes.status === 403 || putRes.status === 404) {
           const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'write_files',
-              status: putRes.status,
-              message: errBody.message || `Failed to write ${bootstrap.path}.`,
-              token: session.accessToken,
-              target: `${session.login}/${rawName}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'write_files',
+            status: putRes.status,
+            message: errBody.message || `Failed to write ${bootstrap.path}.`,
+            token: session.accessToken,
+            target: `${session.login}/${rawName}`,
+            step: `PUT contents/${bootstrap.path}`,
+          });
         } else {
           const fallbackRef = await githubFetch(
             `/repos/${session.login}/${rawName}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
@@ -5393,15 +5452,14 @@ async function startServer() {
         );
         if (!treeRes.ok) {
           const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'write_files',
-              status: treeRes.status,
-              message: errBody.message || 'Failed to build GitHub file tree.',
-              token: session.accessToken,
-              target: `${session.login}/${rawName}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'write_files',
+            status: treeRes.status,
+            message: errBody.message || 'Failed to build GitHub file tree.',
+            token: session.accessToken,
+            target: `${session.login}/${rawName}`,
+            step: 'POST git/trees',
+          });
         }
         const treeData = (await treeRes.json()) as { sha: string };
 
@@ -5420,15 +5478,14 @@ async function startServer() {
         );
         if (!commitRes.ok) {
           const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'write_files',
-              status: commitRes.status,
-              message: errBody.message || 'Failed to create Git commit.',
-              token: session.accessToken,
-              target: `${session.login}/${rawName}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'write_files',
+            status: commitRes.status,
+            message: errBody.message || 'Failed to create Git commit.',
+            token: session.accessToken,
+            target: `${session.login}/${rawName}`,
+            step: 'POST git/commits',
+          });
         }
         const commitData = (await commitRes.json()) as { sha: string };
 
@@ -5443,15 +5500,14 @@ async function startServer() {
         );
         if (!updateRefRes.ok) {
           const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'write_files',
-              status: updateRefRes.status,
-              message: errBody.message || `Failed to update branch ${defaultBranch}.`,
-              token: session.accessToken,
-              target: `${session.login}/${rawName}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'write_files',
+            status: updateRefRes.status,
+            message: errBody.message || `Failed to update branch ${defaultBranch}.`,
+            token: session.accessToken,
+            target: `${session.login}/${rawName}`,
+            step: `PATCH branch ${defaultBranch}`,
+          });
         }
       }
 
@@ -5492,6 +5548,7 @@ async function startServer() {
     const rawCommitMessage = typeof req.body?.commitMessage === 'string' ? req.body.commitMessage.trim() : '';
     const includeHostingConfigs = Boolean(req.body?.includeHostingConfigs);
     const enableGitHubPages = Boolean(req.body?.enableGitHubPages);
+    const skipWorkflows = Boolean(req.body?.skipWorkflows);
     const htmlCode = typeof req.body?.htmlCode === 'string' ? req.body.htmlCode.slice(0, 200000) : '';
     const cssCode = typeof req.body?.cssCode === 'string' ? req.body.cssCode.slice(0, 100000) : '';
     const jsCode = typeof req.body?.jsCode === 'string' ? req.body.jsCode.slice(0, 100000) : '';
@@ -5622,14 +5679,13 @@ async function startServer() {
         if (!createRes.ok) {
           const errBody = (await createRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || 'Could not create GitHub repository.';
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'create_repo',
-              status: createRes.status,
-              message: msg,
-              token: session.accessToken,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'create_repo',
+            status: createRes.status,
+            message: msg,
+            token: session.accessToken,
+            step: 'POST /user/repos',
+          });
         }
 
         const created = (await createRes.json()) as {
@@ -5671,15 +5727,14 @@ async function startServer() {
 
         if (!repoRes.ok) {
           const errBody = (await repoRes.json().catch(() => ({}))) as { message?: string };
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'access_repo',
-              status: repoRes.status,
-              message: errBody.message || 'Unable to access the selected GitHub repository.',
-              token: session.accessToken,
-              target: `${owner}/${repo}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'access_repo',
+            status: repoRes.status,
+            message: errBody.message || 'Unable to access the selected GitHub repository.',
+            token: session.accessToken,
+            target: `${owner}/${repo}`,
+            step: `GET /repos/${owner}/${repo}`,
+          });
         }
         const repoMeta = (await repoRes.json()) as {
           html_url: string;
@@ -5741,6 +5796,14 @@ async function startServer() {
           encoding: 'utf-8',
         });
       }
+
+      const isWorkflowPath = (p: string) => /(^|\/)\.github\/workflows\//i.test(p);
+      let skippedWorkflows: string[] = [];
+      if (skipWorkflows) {
+        skippedWorkflows = filesToSync.filter((f) => isWorkflowPath(f.path)).map((f) => f.path);
+        filesToSync = filesToSync.filter((f) => !isWorkflowPath(f.path));
+      }
+      const hasWorkflowFiles = filesToSync.some((f) => isWorkflowPath(f.path));
 
       // Compute/cache SHA-1 for incoming full files > 2KB
       const computeLocalSha1 = (file: IncomingSyncFile): string => {
@@ -5876,15 +5939,15 @@ async function startServer() {
         } else {
           const errBody = (await putRes.json().catch(() => ({}))) as { message?: string };
           const msg = errBody.message || `Failed to commit ${bootstrapFile.path}.`;
-          throw new Error(
-            formatGitHubWriteError({
-              action: 'write_files',
-              status: putRes.status,
-              message: msg,
-              token: session.accessToken,
-              target: `${owner}/${repo}`,
-            }),
-          );
+          throw formatGitHubWriteError({
+            action: 'write_files',
+            status: putRes.status,
+            message: msg,
+            token: session.accessToken,
+            target: `${owner}/${repo}`,
+            step: `PUT contents/${bootstrapFile.path}`,
+            hasWorkflowFiles: isWorkflowPath(bootstrapFile.path),
+          });
         }
 
         if (!baseCommitSha) {
@@ -6013,15 +6076,15 @@ async function startServer() {
                 );
                 if (!blobRes.ok) {
                   const errBody = (await blobRes.json().catch(() => ({}))) as { message?: string };
-                  throw new Error(
-                    formatGitHubWriteError({
-                      action: 'write_files',
-                      status: blobRes.status,
-                      message: errBody.message || `Failed to upload ${file.path} to GitHub.`,
-                      token: session.accessToken,
-                      target: `${owner}/${repo}`,
-                    }),
-                  );
+                  throw formatGitHubWriteError({
+                    action: 'write_files',
+                    status: blobRes.status,
+                    message: errBody.message || `Failed to upload ${file.path} to GitHub.`,
+                    token: session.accessToken,
+                    target: `${owner}/${repo}`,
+                    step: `POST blob ${file.path}`,
+                    hasWorkflowFiles,
+                  });
                 }
                 const blobJson = (await blobRes.json()) as { sha?: string };
                 if (!blobJson.sha) {
@@ -6052,15 +6115,15 @@ async function startServer() {
           );
           if (!treeRes.ok) {
             const errBody = (await treeRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(
-              formatGitHubWriteError({
-                action: 'write_files',
-                status: treeRes.status,
-                message: errBody.message || 'Failed to build GitHub file tree.',
-                token: session.accessToken,
-                target: `${owner}/${repo}`,
-              }),
-            );
+            throw formatGitHubWriteError({
+              action: 'write_files',
+              status: treeRes.status,
+              message: errBody.message || 'Failed to build GitHub file tree.',
+              token: session.accessToken,
+              target: `${owner}/${repo}`,
+              step: 'POST git/trees',
+              hasWorkflowFiles,
+            });
           }
           const treeData = (await treeRes.json()) as { sha: string };
 
@@ -6079,15 +6142,15 @@ async function startServer() {
           );
           if (!commitRes.ok) {
             const errBody = (await commitRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(
-              formatGitHubWriteError({
-                action: 'write_files',
-                status: commitRes.status,
-                message: errBody.message || 'Failed to create Git commit.',
-                token: session.accessToken,
-                target: `${owner}/${repo}`,
-              }),
-            );
+            throw formatGitHubWriteError({
+              action: 'write_files',
+              status: commitRes.status,
+              message: errBody.message || 'Failed to create Git commit.',
+              token: session.accessToken,
+              target: `${owner}/${repo}`,
+              step: 'POST git/commits',
+              hasWorkflowFiles,
+            });
           }
           const commitData = (await commitRes.json()) as { sha: string };
           commitSha = commitData.sha;
@@ -6111,15 +6174,15 @@ async function startServer() {
             );
             if (!updateRefRes.ok) {
               const errBody = (await updateRefRes.json().catch(() => ({}))) as { message?: string };
-              throw new Error(
-                formatGitHubWriteError({
-                  action: 'write_files',
-                  status: updateRefRes.status,
-                  message: errBody.message || `Failed to update branch ${targetBranch}.`,
-                  token: session.accessToken,
-                  target: `${owner}/${repo}`,
-                }),
-              );
+              throw formatGitHubWriteError({
+                action: 'write_files',
+                status: updateRefRes.status,
+                message: errBody.message || `Failed to update branch ${targetBranch}.`,
+                token: session.accessToken,
+                target: `${owner}/${repo}`,
+                step: `PATCH branch ${targetBranch}`,
+                hasWorkflowFiles,
+              });
             }
           }
         } else {
@@ -6137,15 +6200,15 @@ async function startServer() {
           );
           if (!createRefRes.ok) {
             const errBody = (await createRefRes.json().catch(() => ({}))) as { message?: string };
-            throw new Error(
-              formatGitHubWriteError({
-                action: 'write_files',
-                status: createRefRes.status,
-                message: errBody.message || `Failed to create branch ${targetBranch}.`,
-                token: session.accessToken,
-                target: `${owner}/${repo}`,
-              }),
-            );
+            throw formatGitHubWriteError({
+              action: 'write_files',
+              status: createRefRes.status,
+              message: errBody.message || `Failed to create branch ${targetBranch}.`,
+              token: session.accessToken,
+              target: `${owner}/${repo}`,
+              step: `POST branch ${targetBranch}`,
+              hasWorkflowFiles,
+            });
           }
         }
       } else if (!baseCommitSha) {
@@ -6202,16 +6265,19 @@ async function startServer() {
         filesUpdated: changedFilePaths,
         ...(alreadyUpToDate ? { alreadyUpToDate: true } : {}),
         ...(pagesUrl ? { pagesUrl } : {}),
+        ...(skippedWorkflows.length > 0 ? { skippedWorkflows } : {}),
       });
     } catch (err) {
       const isTimeout =
         err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
-      res.status(isTimeout ? 504 : 400).json({
+      const workflowBlocked = err instanceof GitHubWriteError && Boolean(err.workflowBlocked);
+      res.status(isTimeout ? 504 : err instanceof GitHubWriteError ? err.status : 400).json({
         error: isTimeout
           ? 'GitHub API request timed out while pushing. Please try again.'
           : err instanceof Error
             ? err.message
             : 'Unable to sync modifications to GitHub.',
+        ...(workflowBlocked ? { workflowBlocked: true } : {}),
       });
     }
   });
@@ -8638,6 +8704,63 @@ async function startServer() {
       next(err);
     },
   );
+
+  const resolvePublicBaseUrl = (req: express.Request): string => {
+    const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && /^https?:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(envUrl)) {
+      return envUrl;
+    }
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+      .split(',')[0]
+      .trim();
+    const safeHost = /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawHost) ? rawHost : `localhost:${PORT}`;
+    return `${proto}://${safeHost}`;
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = resolvePublicBaseUrl(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const baseUrl = resolvePublicBaseUrl(req);
+    const xmlEscape = (val: string) =>
+      val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const lastMod = new Date().toISOString().split('T')[0];
+    const routes = [
+      { path: '/', priority: '1.0', changefreq: 'weekly' },
+      { path: '/workspace', priority: '0.9', changefreq: 'weekly' },
+      { path: '/linux', priority: '0.9', changefreq: 'weekly' },
+      { path: '/community', priority: '0.8', changefreq: 'daily' },
+      { path: '/about', priority: '0.7', changefreq: 'monthly' },
+    ];
+    const urlEntries = routes
+      .map(
+        (route) =>
+          `  <url>\n` +
+          `    <loc>${xmlEscape(`${baseUrl}${route.path}`)}</loc>\n` +
+          `    <lastmod>${lastMod}</lastmod>\n` +
+          `    <changefreq>${route.changefreq}</changefreq>\n` +
+          `    <priority>${route.priority}</priority>\n` +
+          `  </url>`,
+      )
+      .join('\n');
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+        `${urlEntries}\n` +
+        `</urlset>\n`,
+    );
+  });
 
   // Mount Vite middleware in dev, or serve static dist/ in production
   if (process.env.NODE_ENV !== 'production') {

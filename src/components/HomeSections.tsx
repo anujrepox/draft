@@ -221,27 +221,42 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
             aria-label="Footer navigation"
             className="flex flex-wrap items-center gap-2 text-[12.5px] text-zinc-600 dark:text-zinc-300"
           >
-            <button
-              type="button"
-              onClick={() => onNavigate('workspace')}
-              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
+            <a
+              href="/workspace"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('workspace');
+                }
+              }}
+              className="h-8 px-3 inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Workspace
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('community')}
-              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
+            </a>
+            <a
+              href="/community"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('community');
+                }
+              }}
+              className="h-8 px-3 inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Community
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('linux')}
-              className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
+            </a>
+            <a
+              href="/linux"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('linux');
+                }
+              }}
+              className="h-8 px-3 inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-black hover:text-black dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/[0.3] transition-colors whitespace-nowrap cursor-pointer"
             >
               Linux
-            </button>
+            </a>
             <span className="h-8 px-3 rounded-lg border border-zinc-200/70 dark:border-white/[0.08] bg-transparent inline-flex items-center text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
               © 2026 LostAtom
             </span>

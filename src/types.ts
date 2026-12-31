@@ -77,6 +77,9 @@ export interface GitHubStatus {
   connected: boolean;
   callbackUrl: string;
   user: GitHubUserProfile | null;
+  tokenType?: 'classic' | 'fine_grained' | 'oauth' | null;
+  scopes?: string[];
+  ephemeralSession?: boolean;
 }
 
 export interface GitHubRepoItem {
@@ -100,6 +103,7 @@ export interface GitHubSyncResult {
   filesUpdated: string[];
   alreadyUpToDate?: boolean;
   pagesUrl?: string;
+  skippedWorkflows?: string[];
 }
 
 export interface GitHubBranchItem {
@@ -328,6 +332,8 @@ export interface WorkspaceCollabRef {
   updatedAtMs: number;
 }
 
+export type CollabTab = 'share' | 'chat' | 'todos' | 'notebook' | 'changes' | 'join';
+
 export interface WorkspaceChatMessage {
   id: string;
   workspaceId: string;
@@ -339,6 +345,20 @@ export interface WorkspaceChatMessage {
   createdAtMs: number;
   updatedAtMs: number;
   isEdited?: boolean;
+}
+
+export interface WorkspaceNote {
+  id: string;
+  workspaceId: string;
+  title: string;
+  body: string;
+  pinned: boolean;
+  createdByUid: string;
+  createdByName: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface LiveDiffLineInfo {

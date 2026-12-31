@@ -1292,15 +1292,19 @@ function createPreviewRuntimeScript(
 
   window.addEventListener('error', function(event) {
     if (!event) return;
+    var locSuffix = event.lineno
+      ? ' (' + (event.filename || 'about:srcdoc') + ':' + event.lineno + (event.colno ? ':' + event.colno : '') + ')'
+      : '';
     if (event.error) {
-      emitConsole('error', formatErrorObject(event.error));
+      var formattedErr = formatErrorObject(event.error);
+      if (locSuffix && event.filename && formattedErr.indexOf(event.filename) === -1) {
+        formattedErr = formattedErr + locSuffix;
+      }
+      emitConsole('error', formattedErr);
       return;
     }
     if (event.message) {
-      var loc = event.lineno
-        ? ' (' + (event.filename || 'about:srcdoc') + ':' + event.lineno + (event.colno ? ':' + event.colno : '') + ')'
-        : '';
-      emitConsole('error', event.message + loc);
+      emitConsole('error', event.message + locSuffix);
       return;
     }
     try {
@@ -2358,10 +2362,17 @@ function escapeHtmlText(raw: string): string {
 export function buildBundledErrorPreviewHtml(errors: PreviewBundleErrorItem[]): string {
   const items = errors
     .slice(0, 6)
-    .map(
-      (err) =>
-        `<div class="err-card"><div class="err-loc">${escapeHtmlText(err.file)}:${err.line}:${err.column}</div><pre class="err-msg">${escapeHtmlText(err.text)}</pre></div>`,
-    )
+    .map((err) => {
+      const safeFile = escapeHtmlText(err.file);
+      const safeLine = Math.max(1, Math.floor(err.line || 1));
+      const safeCol = Math.max(1, Math.floor(err.column || 1));
+      const isJumpable = Boolean(err.file && err.file !== 'bundler');
+      const locLabel = `${safeFile}:${safeLine}:${safeCol}`;
+      if (isJumpable) {
+        return `<button type="button" class="err-card err-card-btn" data-err-file="${safeFile}" data-err-line="${safeLine}" data-err-col="${safeCol}" title="Open ${safeFile} at line ${safeLine}"><div class="err-head"><span class="err-loc">${locLabel}</span><span class="err-jump">Open line &rarr;</span></div><pre class="err-msg">${escapeHtmlText(err.text)}</pre></button>`;
+      }
+      return `<div class="err-card"><div class="err-head"><span class="err-loc">${locLabel}</span></div><pre class="err-msg">${escapeHtmlText(err.text)}</pre></div>`;
+    })
     .join('');
 
   return `<!doctype html>
@@ -2373,19 +2384,62 @@ export function buildBundledErrorPreviewHtml(errors: PreviewBundleErrorItem[]): 
   <style>
     body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: #fafafa; color: #18181b; padding: 32px 24px; }
     .wrap { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #fecaca; border-radius: 10px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
-    .title { font-size: 14px; font-weight: 600; color: #b91c1c; margin: 0 0 6px; }
-    .sub { font-size: 12px; color: #71717a; margin: 0 0 16px; }
-    .err-card { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
-    .err-loc { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #991b1b; font-weight: 600; margin-bottom: 6px; }
+    .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    .title { font-size: 14px; font-weight: 600; color: #b91c1c; margin: 0 0 4px; }
+    .sub { font-size: 12px; color: #71717a; margin: 0; }
+    .retry-btn { appearance: none; border: 1px solid #e4e4e7; background: #fff; color: #18181b; border-radius: 7px; padding: 6px 10px; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .retry-btn:hover { background: #f4f4f5; }
+    .err-card { display: block; width: 100%; box-sizing: border-box; text-align: left; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; margin-bottom: 10px; font: inherit; }
+    .err-card:last-child { margin-bottom: 0; }
+    .err-card-btn { cursor: pointer; transition: border-color 120ms ease, background 120ms ease, transform 120ms ease; }
+    .err-card-btn:hover { background: #fee2e2; border-color: #f87171; }
+    .err-card-btn:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
+    .err-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+    .err-loc { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #991b1b; font-weight: 600; word-break: break-all; }
+    .err-jump { font-size: 11px; font-weight: 600; color: #b91c1c; white-space: nowrap; opacity: 0.85; }
+    .err-card-btn:hover .err-jump { opacity: 1; text-decoration: underline; }
     .err-msg { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #450a0a; line-height: 1.5; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1 class="title">Preview Build Error</h1>
-    <p class="sub">Fix the issue in your workspace code to resume live previewing.</p>
+    <div class="top">
+      <div>
+        <h1 class="title">Preview Build Error</h1>
+        <p class="sub">Click an error below to jump straight to that line in the editor.</p>
+      </div>
+      <button type="button" class="retry-btn" data-err-action="retry">Retry preview</button>
+    </div>
     ${items}
   </div>
+  <script>
+    (function () {
+      document.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || !target.closest) return;
+        var retry = target.closest('[data-err-action="retry"]');
+        if (retry) {
+          try { window.parent.postMessage({ type: 'draftline-preview-retry' }, '*'); } catch (_) {}
+          return;
+        }
+        var card = target.closest('.err-card-btn');
+        if (!card) return;
+        var file = card.getAttribute('data-err-file') || '';
+        var line = parseInt(card.getAttribute('data-err-line') || '1', 10) || 1;
+        var column = parseInt(card.getAttribute('data-err-col') || '1', 10) || 1;
+        if (file) {
+          try {
+            window.parent.postMessage({
+              type: 'draftline-preview-jump-to-error',
+              file: file,
+              line: line,
+              column: column
+            }, '*');
+          } catch (_) {}
+        }
+      });
+    })();
+  </script>
 </body>
 </html>`;
 }

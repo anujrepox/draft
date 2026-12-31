@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { DeployProvider, WorkspaceFile } from '../types';
+import { CollabTab, DeployProvider, WorkspaceFile } from '../types';
 import { NpmCatalogCategoryId } from '../utils/npmCatalog';
 
 export type StudioCommandCategory =
@@ -28,7 +28,7 @@ export interface StudioCommandExecutionResult {
 }
 
 export interface StudioCommandTerminalActions {
-  openCollab: (tab: 'share' | 'join' | 'changes' | 'chat') => StudioCommandExecutionResult;
+  openCollab: (tab: CollabTab) => StudioCommandExecutionResult;
   toggleChat: () => StudioCommandExecutionResult;
   createFile: (path?: string) => StudioCommandExecutionResult;
   touchFiles: (paths: string[]) => StudioCommandExecutionResult;

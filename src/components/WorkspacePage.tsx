@@ -69,6 +69,7 @@ import {
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  CollabTab,
   DeployProvider,
   DeployResult,
   DeployStatusResponse,
@@ -88,6 +89,7 @@ import {
   WorkspaceJoinRequestRecord,
   WorkspaceMemberRecord,
   WorkspaceMemberRole,
+  WorkspaceNote,
   WorkspacePresenceRecord,
   TodoItem,
   TodoPriority,
@@ -118,7 +120,9 @@ import {
 } from '../utils/zipDownload';
 import { bundleWorkspaceUniversal, warmUpBrowserEsbuild } from '../utils/clientPreviewBundler';
 import { formatLanguageLabel, languageFromFilePath } from '../utils/syntaxHighlight';
+import { resolveWorkspaceFilePath } from '../utils/errorLocation';
 import {
+  GitHubApiError,
   GitHubPushPrefs,
   importFromGitHubRepo,
   loadGitHubPushPrefs,
@@ -157,10 +161,12 @@ import {
   cancelOwnJoinRequest,
   clearWorkspacePresence,
   createSharedWorkspace,
+  createWorkspaceNote,
   declineWorkspaceJoinRequest,
   deleteSharedWorkspaceFromCloud,
   deleteWorkspaceChatMessage,
   deleteWorkspaceFilesInCloud,
+  deleteWorkspaceNote,
   editWorkspaceChatMessage,
   formatCollabCodeDisplay,
   joinSharedWorkspace,
@@ -176,9 +182,11 @@ import {
   subscribeToUserCollabRefs,
   subscribeToWorkspaceJoinRequests,
   subscribeToWorkspaceMessages,
+  subscribeToWorkspaceNotes,
   syncWorkspaceFileToCloud,
   syncWorkspaceMetadataToCloud,
   updateMemberRoleInCloud,
+  updateWorkspaceNote,
   updateWorkspacePresence,
 } from '../utils/workspaceCollab';
 import {
@@ -742,9 +750,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [pendingOutgoingRequest, setPendingOutgoingRequest] =
     useState<PendingOutgoingCollabRequest | null>(null);
   const [collabModalOpen, setCollabModalOpen] = useState(false);
-  const [collabModalTab, setCollabModalTab] = useState<'share' | 'join' | 'changes' | 'chat'>('share');
+  const [collabModalTab, setCollabModalTab] = useState<CollabTab>('share');
   const [collabMessages, setCollabMessages] = useState<WorkspaceChatMessage[]>([]);
+  const [collabNotes, setCollabNotes] = useState<WorkspaceNote[]>([]);
   const [collabChatOpen, setCollabChatOpen] = useState(false);
+  const [collabDrawerTab, setCollabDrawerTab] = useState<'chat' | 'todos' | 'notebook'>('chat');
   const [collabChatReadAtMs, setCollabChatReadAtMs] = useState<number>(() => Date.now());
   const [joiningCollab, setJoiningCollab] = useState(false);
   const [collabErrorBanner, setCollabErrorBanner] = useState<string | null>(null);
@@ -752,6 +762,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [focusLineRequest, setFocusLineRequest] = useState<{
     path: string;
     line: number;
+    column?: number;
+    tone?: 'diff' | 'error';
     nonce: number;
   } | null>(null);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
@@ -967,6 +979,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [previewHash, setPreviewHash] = useState('');
   const [previewHistory, setPreviewHistory] = useState<string[]>([]);
   const [isBundlingPreview, setIsBundlingPreview] = useState(false);
+  const [previewBundleErrors, setPreviewBundleErrors] = useState<
+    Array<{ file: string; line: number; column: number; text: string }>
+  >([]);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [consoleLogs, setConsoleLogs] = useState<PreviewConsoleEntry[]>([]);
   const [debouncedDoc, setDebouncedDoc] = useState('');
@@ -1098,6 +1113,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [syncingGitHub, setSyncingGitHub] = useState(false);
   const [quickPushingGitHub, setQuickPushingGitHub] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncWorkflowBlocked, setSyncWorkflowBlocked] = useState(false);
   const [syncResult, setSyncResult] = useState<GitHubSyncResult | null>(null);
 
   // Multi-Host Deploy modal + session deployment ledger
@@ -1259,7 +1275,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     );
   }, [collabPresence, user?.uid]);
   const isViewingCollabChat =
-    collabChatOpen || (collabModalOpen && collabModalTab === 'chat');
+    (collabChatOpen && collabDrawerTab === 'chat') ||
+    (collabModalOpen && collabModalTab === 'chat');
   const unreadChatCount = useMemo(() => {
     if (!activeCollabId || isViewingCollabChat) return 0;
     return collabMessages.filter(
@@ -2029,6 +2046,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         setCollabMembers([]);
         setCollabPresence([]);
         setCollabMessages([]);
+        setCollabNotes([]);
         setCollabChatOpen(false);
         pendingSyncPathsRef.current.clear();
         lastCloudContentRef.current = {};
@@ -2059,6 +2077,63 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       },
     });
   }, [activeCollabId, user]);
+
+  // Real-time subscription to shared notebook pages inside active collaborative workspace
+  useEffect(() => {
+    if (!activeCollabId || !user || !user.emailVerified) {
+      setCollabNotes([]);
+      return;
+    }
+    return subscribeToWorkspaceNotes({
+      workspaceId: activeCollabId,
+      onUpdate: (nextNotes) => {
+        setCollabNotes(nextNotes);
+      },
+    });
+  }, [activeCollabId, user]);
+
+  const handleCollabCreateNote = async (title: string, body = ''): Promise<string | void> => {
+    if (!activeCollabId || !user || !user.emailVerified) return;
+    if (isCollabReadOnly) {
+      onNotify('Viewer role cannot create notes in this room.');
+      return;
+    }
+    return createWorkspaceNote({
+      workspaceId: activeCollabId,
+      user,
+      title,
+      body,
+    });
+  };
+
+  const handleCollabUpdateNote = async (
+    noteId: string,
+    patch: { title?: string; body?: string; pinned?: boolean },
+  ): Promise<void> => {
+    if (!activeCollabId || !user || !user.emailVerified) return;
+    if (isCollabReadOnly) {
+      onNotify('Viewer role cannot edit notes in this room.');
+      return;
+    }
+    await updateWorkspaceNote({
+      workspaceId: activeCollabId,
+      user,
+      noteId,
+      patch,
+    });
+  };
+
+  const handleCollabDeleteNote = async (noteId: string): Promise<void> => {
+    if (!activeCollabId || !user || !user.emailVerified) return;
+    if (isCollabReadOnly) {
+      onNotify('Viewer role cannot delete notes in this room.');
+      return;
+    }
+    await deleteWorkspaceNote({
+      workspaceId: activeCollabId,
+      noteId,
+    });
+  };
 
   useEffect(() => {
     if (!isViewingCollabChat) return;
@@ -2165,6 +2240,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setCollabMembers([]);
     setCollabPresence([]);
     setCollabMessages([]);
+    setCollabNotes([]);
     setCollabChatOpen(false);
     lastCloudContentRef.current = {};
     hasInitializedCloudBaselineRef.current = false;
@@ -2298,12 +2374,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       hotCssDirtyRef.current = false;
       setDebouncedDoc((prev) => (prev === '' ? prev : ''));
       setIsBundlingPreview(false);
+      setPreviewBundleErrors([]);
       return;
     }
 
     if (localServerEnabled) {
       hotCssDirtyRef.current = false;
       setIsBundlingPreview(false);
+      setPreviewBundleErrors([]);
       return;
     }
     const useServerBundler = needsPreviewBundle(files);
@@ -2312,6 +2390,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     if (!useServerBundler) {
       lastBundleResultRef.current = null;
       setIsBundlingPreview(false);
+      setPreviewBundleErrors([]);
       const prevPlain = lastRenderedPlainSigRef.current;
       const cssUsesTailwind = files.some(
         (f) =>
@@ -2390,6 +2469,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               iframeWin,
           );
           lastBundleResultRef.current = { sig: bundleSig, nonCssSig, payload: result };
+          setPreviewBundleErrors([]);
           if (result.warnings.length > 0) {
             result.warnings.slice(0, 3).forEach((w) => appendConsoleLog('warn', w));
           }
@@ -2422,6 +2502,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 },
               ];
         errs.forEach((er) => appendConsoleLog('error', `${er.file}:${er.line}:${er.column} — ${er.text}`));
+        setPreviewBundleErrors(errs);
         hotCssDirtyRef.current = false;
         setDebouncedDoc(buildBundledErrorPreviewHtml(errs));
       };
@@ -2438,11 +2519,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         if (abortController.signal.aborted) return;
         const msg =
           err instanceof Error ? err.message : 'Preview bundling request failed.';
+        const fallbackErr = [{ file: 'bundler', line: 1, column: 1, text: msg }];
         appendConsoleLog('error', msg);
+        setPreviewBundleErrors(fallbackErr);
         hotCssDirtyRef.current = false;
-        setDebouncedDoc(
-          buildBundledErrorPreviewHtml([{ file: 'bundler', line: 1, column: 1, text: msg }]),
-        );
+        setDebouncedDoc(buildBundledErrorPreviewHtml(fallbackErr));
       } finally {
         if (!abortController.signal.aborted) {
           setIsBundlingPreview(false);
@@ -3211,6 +3292,40 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     onNotify(`Added ${addedPaths.join(' & ')} — click Run or Export to use locally.`);
   };
 
+  const workspaceFilePaths = useMemo(() => files.map((f) => f.path), [files]);
+
+  const handleJumpToCodeLocation = (
+    rawFilePath: string,
+    line: number,
+    column?: number,
+    tone: 'diff' | 'error' = 'error',
+  ) => {
+    const resolvedPath =
+      resolveWorkspaceFilePath(rawFilePath, workspaceFilePaths) ||
+      files.find((f) => f.path === rawFilePath)?.path;
+    if (!resolvedPath) {
+      onNotify(`Could not find "${rawFilePath}" in your workspace files.`);
+      return;
+    }
+    const targetLine = Math.max(1, Math.floor(line || 1));
+    const targetCol = column && column > 0 ? Math.floor(column) : undefined;
+    handleOpenFile(resolvedPath);
+    if (previewFullscreen) {
+      setPreviewFullscreen(false);
+    }
+    setViewMode((prev) => {
+      if (prev !== 'preview') return prev;
+      return typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'code';
+    });
+    setFocusLineRequest({
+      path: resolvedPath,
+      line: targetLine,
+      column: targetCol,
+      tone,
+      nonce: Date.now() + Math.floor(Math.random() * 1000),
+    });
+  };
+
   useEffect(() => {
     const handlePreviewMessage = (e: MessageEvent) => {
       if (previewIframeRef.current && e.source !== previewIframeRef.current.contentWindow) {
@@ -3219,7 +3334,19 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       const data = e.data;
       if (!data || typeof data !== 'object') return;
 
-      if (data.type === 'draftline-preview-console') {
+      if (data.type === 'draftline-preview-jump-to-error') {
+        const file = typeof data.file === 'string' ? data.file : '';
+        const line = typeof data.line === 'number' ? data.line : 1;
+        const column = typeof data.column === 'number' ? data.column : undefined;
+        if (file) {
+          handleJumpToCodeLocation(file, line, column, 'error');
+        }
+      } else if (data.type === 'draftline-preview-retry') {
+        lastBundleResultRef.current = null;
+        hotCssDirtyRef.current = true;
+        setPreviewBundleErrors([]);
+        setPreviewNonce((n) => n + 1);
+      } else if (data.type === 'draftline-preview-console') {
         const level =
           data.level === 'warn' || data.level === 'error' || data.level === 'info'
             ? data.level
@@ -3266,7 +3393,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
     window.addEventListener('message', handlePreviewMessage);
     return () => window.removeEventListener('message', handlePreviewMessage);
-  }, [files, activePreviewPath, onNotify]);
+  }, [files, workspaceFilePaths, activePreviewPath, onNotify, previewFullscreen, localServerEnabled]);
 
   // Hydrate full binary payloads (including >2MB .glb/audio) from IndexedDB on initial mount
   useEffect(() => {
@@ -3968,12 +4095,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const persistSavedProjects = (nextList: SavedWorkspaceProject[]) => {
+  const persistSavedProjects = (nextList: SavedWorkspaceProject[]): boolean => {
     setSavedProjects(nextList);
     try {
       window.localStorage.setItem(WORKSPACE_PROJECTS_KEY, JSON.stringify(nextList));
+      return true;
     } catch {
-      onNotify('Saved in memory (browser storage limit reached for large images).');
+      onNotify('Browser storage limit reached — project kept in memory. Sign in or delete old projects to save reliably.');
+      return false;
     }
   };
 
@@ -3986,31 +4115,45 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
     if (activeCollabId && user) {
       if (!isCollabReadOnly) {
+        const pendingSyncs: Promise<unknown>[] = [];
         for (const fPath of Object.keys(fileSyncTimersRef.current)) {
           window.clearTimeout(fileSyncTimersRef.current[fPath]);
           delete fileSyncTimersRef.current[fPath];
           const target = files.find((f) => f.path === fPath);
           if (target) {
-            syncWorkspaceFileToCloud({
-              workspaceId: activeCollabId,
-              user,
-              file: target,
-              existsInCloud: cloudFilePathsRef.current.has(target.path),
-            }).catch(() => {});
+            pendingSyncs.push(
+              syncWorkspaceFileToCloud({
+                workspaceId: activeCollabId,
+                user,
+                file: target,
+                existsInCloud: cloudFilePathsRef.current.has(target.path),
+              }),
+            );
           }
         }
-        syncWorkspaceMetadataToCloud({
-          workspaceId: activeCollabId,
-          user,
-          isOwner: isCollabOwner,
-          title: isCollabOwner ? cleanTitle : undefined,
-          folders: customFolders,
-          customDomain: isCollabOwner ? customDomain : undefined,
-        }).catch(() => {});
+        pendingSyncs.push(
+          syncWorkspaceMetadataToCloud({
+            workspaceId: activeCollabId,
+            user,
+            isOwner: isCollabOwner,
+            title: isCollabOwner ? cleanTitle : undefined,
+            folders: customFolders,
+            customDomain: isCollabOwner ? customDomain : undefined,
+          }),
+        );
+        Promise.all(pendingSyncs)
+          .then(() => {
+            setUnsavedPaths([]);
+            onNotify(`Synced shared workspace "${cleanTitle}"`);
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
+            onNotify(`Could not sync "${cleanTitle}" yet (${msg}). Press Save to retry.`);
+          });
+      } else {
+        setUnsavedPaths([]);
       }
-      setUnsavedPaths([]);
       setProjectMenuOpen(false);
-      onNotify(`Synced shared workspace "${cleanTitle}"`);
       return true;
     }
 
@@ -4030,9 +4173,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       updatedAtMs: Date.now(),
     };
     const nextList = [record, ...savedProjects.filter((p) => p.id !== targetId)].slice(0, 20);
-    persistSavedProjects(nextList);
+    const persistedLocally = persistSavedProjects(nextList);
     setActiveProjectId(targetId);
-    setUnsavedPaths([]);
+    if (persistedLocally || user) {
+      setUnsavedPaths([]);
+    }
     setProjectMenuOpen(false);
 
     if (user) {
@@ -6062,6 +6207,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
     setQuickPushingGitHub(true);
     setSyncError(null);
+    setSyncWorkflowBlocked(false);
     const summaryLine = commitMessage.trim() || `Update ${siteTitle.trim() || 'site'} from Lostatom`;
     const descBody = commitDescription.trim();
     const fullCommitMsg = descBody ? `${summaryLine}\n\n${descBody}` : summaryLine;
@@ -6104,6 +6250,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Quick push failed.';
       setSyncError(msg);
+      setSyncWorkflowBlocked(err instanceof GitHubApiError && Boolean(err.workflowBlocked));
       setSyncMode('existing');
       setSelectedRepo(quickTargetRepo);
       setSyncBranch(quickTargetBranch);
@@ -6114,9 +6261,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const handleSyncGitHub = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSyncGitHub = async (
+    e?: React.FormEvent,
+    options?: { skipWorkflows?: boolean },
+  ) => {
+    e?.preventDefault();
     setSyncError(null);
+    setSyncWorkflowBlocked(false);
     setSyncResult(null);
     setSyncingGitHub(true);
     const defaultSubject =
@@ -6140,6 +6291,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         targetDir: syncFolder.trim() || undefined,
         commitMessage: fullCommitMsg,
         enableGitHubPages,
+        skipWorkflows: options?.skipWorkflows,
         title: siteTitle.trim() || 'Workspace Site',
         htmlCode: derivedCode.htmlCode,
         cssCode: derivedCode.cssCode,
@@ -6162,18 +6314,23 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setSelectedRepo(res.repoFullName);
       setSyncBranch(res.branch);
       setCustomRepoInputMode(false);
+      const skippedNote =
+        res.skippedWorkflows && res.skippedWorkflows.length > 0
+          ? ` (skipped ${res.skippedWorkflows.length} workflow file(s))`
+          : '';
       onNotify(
         res.alreadyUpToDate
           ? `${res.repoFullName} is already up to date (${res.shortSha})`
           : res.pagesUrl
-            ? `Pushed to ${res.repoFullName} and enabled GitHub Pages`
-            : `Pushed to ${res.repoFullName} (${res.shortSha})`,
+            ? `Pushed to ${res.repoFullName} and enabled GitHub Pages${skippedNote}`
+            : `Pushed to ${res.repoFullName} (${res.shortSha})${skippedNote}`,
       );
       if (syncMode === 'new') {
         onRefreshGitHubRepos().catch(() => undefined);
       }
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'GitHub setup failed.');
+      setSyncWorkflowBlocked(err instanceof GitHubApiError && Boolean(err.workflowBlocked));
     } finally {
       setSyncingGitHub(false);
     }
@@ -9513,7 +9670,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     }}
                     focusLineRequest={
                       focusLineRequest && focusLineRequest.path === activeFile.path
-                        ? { line: focusLineRequest.line, nonce: focusLineRequest.nonce }
+                        ? {
+                            line: focusLineRequest.line,
+                            column: focusLineRequest.column,
+                            tone: focusLineRequest.tone,
+                            nonce: focusLineRequest.nonce,
+                          }
                         : null
                     }
                     searchMatches={
@@ -9639,6 +9801,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   onStopRunning={handleStopRunningCode}
                   scrollContainerRef={consoleScrollRef}
                   liveInputRef={liveStdinInputRef}
+                  workspaceFilePaths={workspaceFilePaths}
+                  onJumpToLocation={(file, line, column) =>
+                    handleJumpToCodeLocation(file, line, column, 'error')
+                  }
                 />
               )}
           </div>
@@ -9745,6 +9911,38 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     Bundling...
                   </span>
                 )}
+                {!isBundlingPreview && previewBundleErrors.length > 0 && (() => {
+                  const firstErr = previewBundleErrors[0];
+                  const canJump = Boolean(firstErr.file && firstErr.file !== 'bundler');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (canJump) {
+                          handleJumpToCodeLocation(firstErr.file, firstErr.line, firstErr.column, 'error');
+                        } else {
+                          lastBundleResultRef.current = null;
+                          setPreviewBundleErrors([]);
+                          setPreviewNonce((n) => n + 1);
+                        }
+                      }}
+                      title={
+                        canJump
+                          ? `Jump to ${firstErr.file}:${firstErr.line}:${firstErr.column}`
+                          : 'Retry preview build'
+                      }
+                      className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-500/15 text-[11px] font-mono font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>
+                        {previewBundleErrors.length === 1
+                          ? canJump
+                            ? `${firstErr.file.split('/').pop()}:${firstErr.line}`
+                            : 'Retry build'
+                          : `${previewBundleErrors.length} errors`}
+                      </span>
+                    </button>
+                  );
+                })()}
                 <div
                   className={`inline-flex items-center h-7 p-0.5 rounded-lg border shrink-0 ${
                     isBlackSurface
@@ -10223,6 +10421,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 onStopRunning={handleStopRunningCode}
                 scrollContainerRef={consoleScrollRef}
                 liveInputRef={liveStdinInputRef}
+                workspaceFilePaths={workspaceFilePaths}
+                onJumpToLocation={(file, line, column) =>
+                  handleJumpToCodeLocation(file, line, column, 'error')
+                }
               />
             )}
           </div>
@@ -10257,6 +10459,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             onStopRunning={handleStopRunningCode}
             scrollContainerRef={consoleScrollRef}
             liveInputRef={liveStdinInputRef}
+            workspaceFilePaths={workspaceFilePaths}
+            onJumpToLocation={(file, line, column) =>
+              handleJumpToCodeLocation(file, line, column, 'error')
+            }
           />
         )}
 
@@ -10266,7 +10472,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <CollabChatPanel
               isOpen={collabChatOpen}
               onClose={() => setCollabChatOpen(false)}
+              activeTab={collabDrawerTab}
+              onChangeTab={setCollabDrawerTab}
               messages={collabMessages}
+              unreadChatCount={unreadChatCount}
+              todos={workspaceTodos}
+              activeTodoCount={activeWorkspaceTodoCount}
+              notes={collabNotes}
+              isReadOnly={isCollabReadOnly}
               currentUserId={user?.uid || null}
               isRoomOwner={isCollabOwner}
               members={collabMembers}
@@ -10298,6 +10511,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   messageId,
                 });
               }}
+              onAddTodo={handleWorkspaceAddTodo}
+              onToggleTodo={handleWorkspaceToggleTodo}
+              onUpdateTodo={handleWorkspaceUpdateTodo}
+              onDeleteTodo={handleWorkspaceDeleteTodo}
+              onClearCompletedTodos={handleWorkspaceClearCompletedTodos}
+              onCreateNote={handleCollabCreateNote}
+              onUpdateNote={handleCollabUpdateNote}
+              onDeleteNote={handleCollabDeleteNote}
+              onNotify={onNotify}
               onOpenFile={(filePath) => {
                 handleOpenFile(filePath);
                 setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
@@ -10336,6 +10558,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           onStopRunning={handleStopRunningCode}
           scrollContainerRef={consoleScrollRef}
           liveInputRef={liveStdinInputRef}
+          workspaceFilePaths={workspaceFilePaths}
+          onJumpToLocation={(file, line, column) =>
+            handleJumpToCodeLocation(file, line, column, 'error')
+          }
         />
       )}
 
@@ -10921,12 +11147,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             syncingGitHub={syncingGitHub}
             syncError={syncError}
             setSyncError={setSyncError}
+            syncWorkflowBlocked={syncWorkflowBlocked}
             syncResult={syncResult}
             setSyncResult={setSyncResult}
             lastPushedCommitMessage={lastPushedCommitMessage || ''}
             onConnectGitHub={onConnectGitHub}
             onRefreshGitHubRepos={onRefreshGitHubRepos}
             onSubmitPush={handleSyncGitHub}
+            onPushWithoutWorkflows={() => void handleSyncGitHub(undefined, { skipWorkflows: true })}
             onApplyPulledFiles={handleApplyPulledGitHubFiles}
             onNotify={onNotify}
           />
@@ -11523,6 +11751,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             chatMessages={collabMessages}
             unreadChatCount={unreadChatCount}
             activeFilePath={activeFilePath}
+            todos={workspaceTodos}
+            activeTodoCount={activeWorkspaceTodoCount}
+            notes={collabNotes}
+            isReadOnly={isCollabReadOnly}
             onSendChatMessage={async (body, filePath) => {
               if (!activeCollabId || !user) return;
               await sendWorkspaceChatMessage({
@@ -11547,7 +11779,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 messageId,
               });
             }}
-            onOpenDockedChat={() => setCollabChatOpen(true)}
+            onAddTodo={handleWorkspaceAddTodo}
+            onToggleTodo={handleWorkspaceToggleTodo}
+            onUpdateTodo={handleWorkspaceUpdateTodo}
+            onDeleteTodo={handleWorkspaceDeleteTodo}
+            onClearCompletedTodos={handleWorkspaceClearCompletedTodos}
+            onCreateNote={handleCollabCreateNote}
+            onUpdateNote={handleCollabUpdateNote}
+            onDeleteNote={handleCollabDeleteNote}
+            onOpenDockedChat={(tab = 'chat') => {
+              setCollabDrawerTab(tab);
+              setCollabChatOpen(true);
+            }}
             onJumpToFile={(filePath) => {
               handleOpenFile(filePath);
               setViewMode((prev) => (prev === 'preview' ? 'code' : prev));
@@ -11646,6 +11889,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               setCollabPresence([]);
               setCollabJoinRequests([]);
               setCollabMessages([]);
+              setCollabNotes([]);
               setCollabChatOpen(false);
               setLiveDiffsByPath({});
               lastCloudContentRef.current = {};
@@ -11666,6 +11910,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               setCollabPresence([]);
               setCollabJoinRequests([]);
               setCollabMessages([]);
+              setCollabNotes([]);
               setCollabChatOpen(false);
               setLiveDiffsByPath({});
               lastCloudContentRef.current = {};
@@ -11894,7 +12139,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         ? 'Live Collaboration Changes'
                         : tab === 'chat'
                           ? 'Team Chat'
-                          : 'Collaboration Room';
+                          : tab === 'todos'
+                            ? 'Team To-Do List'
+                            : tab === 'notebook'
+                              ? 'Shared Notebook'
+                              : 'Collaboration Room';
                   return { ok: true, message: `Opened ${label}`, closeTerminal: true };
                 },
                 toggleChat: () => {

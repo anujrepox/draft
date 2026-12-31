@@ -47,7 +47,12 @@ interface CodeEditorProps {
   readOnly?: boolean;
   liveDiff?: FileLiveDiffState;
   onClearLiveDiff?: () => void;
-  focusLineRequest?: { line: number; nonce: number } | null;
+  focusLineRequest?: {
+    line: number;
+    column?: number;
+    tone?: 'diff' | 'error';
+    nonce: number;
+  } | null;
   searchMatches?: TextMatch[];
   activeSearchMatchIndex?: number;
   focusSearchRequest?: {
@@ -397,6 +402,7 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
   const [showLiveDiff, setShowLiveDiff] = React.useState(true);
   const [hoveredDiffTarget, setHoveredDiffTarget] = React.useState<number | null>(null);
   const [pinnedDiffTarget, setPinnedDiffTarget] = React.useState<number | null>(null);
+  const [focusedErrorLine, setFocusedErrorLine] = React.useState<number | null>(null);
   const [jumpCursorIdx, setJumpCursorIdx] = React.useState(0);
   const [autoSuggestEnabled, setAutoSuggestEnabled] = React.useState(true);
   const [completionState, setCompletionState] = React.useState<{
@@ -754,9 +760,43 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
 
   React.useEffect(() => {
     if (!focusLineRequest) return;
-    scrollToLine(focusLineRequest.line);
-    setPinnedDiffTarget(focusLineRequest.line);
+    const targetLine = Math.max(1, focusLineRequest.line);
+    const targetColIdx =
+      focusLineRequest.column && focusLineRequest.column > 1
+        ? focusLineRequest.column - 1
+        : 0;
+    const rafId = window.requestAnimationFrame(() => {
+      scrollToLine(targetLine, targetColIdx);
+      if (focusLineRequest.tone === 'error') {
+        setFocusedErrorLine(targetLine);
+        const ta = textareaRef.current;
+        if (ta && !readOnly) {
+          const allLines = value.split('\n');
+          const clampedLineIdx = Math.min(Math.max(0, targetLine - 1), Math.max(0, allLines.length - 1));
+          let offset = 0;
+          for (let i = 0; i < clampedLineIdx; i++) {
+            offset += (allLines[i]?.length ?? 0) + 1;
+          }
+          const lineLen = allLines[clampedLineIdx]?.length ?? 0;
+          const caretOffset = offset + Math.min(targetColIdx, lineLen);
+          try {
+            ta.setSelectionRange(caretOffset, caretOffset);
+            ta.focus({ preventScroll: true });
+          } catch {
+            // ignore selection errors
+          }
+        }
+      } else {
+        setFocusedErrorLine(null);
+        setPinnedDiffTarget(targetLine);
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [focusLineRequest?.nonce]);
+
+  React.useEffect(() => {
+    setFocusedErrorLine(null);
+  }, [fileName]);
 
   React.useEffect(() => {
     if (!focusSearchRequest) return;
@@ -1202,23 +1242,30 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
                           : undefined
                     }
                     style={
-                      dLine && isInspected
-                        ? { backgroundColor: `${dLine.color}22` }
-                        : dLine
-                          ? { backgroundColor: `${dLine.color}10` }
-                          : undefined
+                      focusedErrorLine === lineNum
+                        ? { backgroundColor: 'rgba(239, 68, 68, 0.16)' }
+                        : dLine && isInspected
+                          ? { backgroundColor: `${dLine.color}22` }
+                          : dLine
+                            ? { backgroundColor: `${dLine.color}10` }
+                            : undefined
                     }
                     className={`relative h-[22px] leading-[22px] pl-2 pr-2.5 flex items-center justify-end gap-1 ${
                       hasDiffMarker ? 'cursor-pointer' : ''
                     }`}
                   >
-                    {dLine && (
+                    {focusedErrorLine === lineNum ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-0 bottom-0 w-[3px] bg-red-500"
+                      />
+                    ) : dLine ? (
                       <span
                         aria-hidden="true"
                         style={{ backgroundColor: dLine.color }}
                         className="absolute left-0 top-0 bottom-0 w-[3px]"
                       />
-                    )}
+                    ) : null}
                     {dLine && (
                       <span
                         aria-hidden="true"
@@ -1229,7 +1276,13 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
                       </span>
                     )}
                     <span
-                      style={markerColor ? { color: markerColor, fontWeight: 600 } : undefined}
+                      style={
+                        focusedErrorLine === lineNum
+                          ? { color: '#ef4444', fontWeight: 700 }
+                          : markerColor
+                            ? { color: markerColor, fontWeight: 600 }
+                            : undefined
+                      }
                     >
                       {lineNum}
                     </span>
@@ -1255,6 +1308,14 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
                 pitchBlack ? 'bg-white dark:bg-black' : 'bg-white dark:bg-zinc-900'
               }`}
             >
+              {focusedErrorLine !== null && focusedErrorLine >= 1 && focusedErrorLine <= lineCount && (
+                <div
+                  aria-hidden="true"
+                  style={{ top: `${16 + (focusedErrorLine - 1) * 22}px` }}
+                  className="pointer-events-none absolute left-0 right-0 h-[22px] bg-red-500/[0.11] dark:bg-red-500/[0.16] border-y border-red-500/25 z-0"
+                />
+              )}
+
               {showLiveDiff && hasAnyLiveDiff && (
                 <div
                   aria-hidden="true"
@@ -1345,6 +1406,9 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
                     const nextVal = e.target.value;
                     const cursorIdx = e.target.selectionStart ?? nextVal.length;
                     const isInsertion = nextVal.length >= value.length;
+                    if (focusedErrorLine !== null) {
+                      setFocusedErrorLine(null);
+                    }
                     onChange(nextVal);
                     if (!isComposingRef.current && (isInsertion || completionState !== null)) {
                       refreshCompletions(nextVal, cursorIdx, false);
@@ -1357,6 +1421,9 @@ const CodeEditorInner: React.FC<CodeEditorProps> = ({
                 onMouseDown={(e) => {
                   if (completionState) {
                     setCompletionState(null);
+                  }
+                  if (focusedErrorLine !== null) {
+                    setFocusedErrorLine(null);
                   }
                   if (e.button === 0) {
                     dragScrollRef.current.dragging = true;

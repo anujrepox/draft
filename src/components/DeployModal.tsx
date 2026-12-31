@@ -76,6 +76,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
   const [provider, setProvider] = useState<DeployProvider>(initialProvider);
   const [error, setError] = useState<string | null>(null);
   const [deploying, setDeploying] = useState(false);
+  const [deployStage, setDeployStage] = useState<string | null>(null);
+  const [lastDeployFailed, setLastDeployFailed] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [result, setResult] = useState<DeployResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -121,6 +123,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     if (!isOpen || !project) return;
     setProvider(initialProvider);
     setError(null);
+    setLastDeployFailed(false);
     setResult(null);
     setCopiedUrl(false);
     const defaultSlug =
@@ -140,8 +143,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
       if (list.length > 0 && !nfSelectedSiteId) {
         setNfSelectedSiteId(list[0].id);
       }
-    } catch {
-      // handled gracefully in UI
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Netlify sites.');
     } finally {
       setNfLoadingSites(false);
     }
@@ -152,8 +155,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     try {
       const list = await fetchVercelProjects();
       setVcProjects(list);
-    } catch {
-      // handled gracefully
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Vercel projects.');
     } finally {
       setVcLoadingProjects(false);
     }
@@ -164,8 +167,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     try {
       const list = await fetchCloudflareProjects();
       setCfProjects(list);
-    } catch {
-      // handled gracefully
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Cloudflare Pages projects.');
     } finally {
       setCfLoadingProjects(false);
     }
@@ -179,8 +182,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({
       if (list.length > 0 && !fbSiteId) {
         setFbSiteId(list[0].siteId);
       }
-    } catch {
-      // handled gracefully
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Firebase Hosting sites.');
     } finally {
       setFbLoadingSites(false);
     }
@@ -348,10 +351,39 @@ export const DeployModal: React.FC<DeployModalProps> = ({
     }
   };
 
-  const handleDeploy = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runDeploy = async () => {
+    const providerLabel =
+      provider === 'netlify'
+        ? 'Netlify'
+        : provider === 'vercel'
+          ? 'Vercel'
+          : provider === 'cloudflare'
+            ? 'Cloudflare Pages'
+            : provider === 'firebase'
+              ? 'Firebase Hosting'
+              : 'Hostinger';
+
+    if (provider === 'netlify' && nfMode === 'existing' && !nfSelectedSiteId) {
+      setError('Select an existing Netlify site or switch to "Create New Site".');
+      return;
+    }
+    if (provider === 'vercel' && !vcProjectName.trim()) {
+      setError('Enter a Vercel project name before deploying.');
+      return;
+    }
+    if (provider === 'cloudflare' && !cfProjectName.trim()) {
+      setError('Enter a Cloudflare Pages project name before deploying.');
+      return;
+    }
+    if (provider === 'firebase' && !fbSiteId.trim()) {
+      setError('Enter or select a Firebase Hosting Site ID before deploying.');
+      return;
+    }
+
     setError(null);
+    setLastDeployFailed(false);
     setDeploying(true);
+    setDeployStage(`Preparing files for ${providerLabel}...`);
     try {
       const executeProviderDeploy = async (deployFiles?: WorkspaceFile[]): Promise<DeployResult> => {
         const sharedDomain = customDomain?.trim() || undefined;
@@ -416,6 +448,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
       const sharedFiles = files && files.length > 0 ? files : undefined;
       let deployed: DeployResult;
       try {
+        setDeployStage(`Uploading build to ${providerLabel}...`);
         deployed = await executeProviderDeploy(sharedFiles);
       } catch (firstErr) {
         if (
@@ -423,20 +456,31 @@ export const DeployModal: React.FC<DeployModalProps> = ({
           firstErr instanceof Error &&
           firstErr.message.includes('CLIENT_BUNDLE_REQUIRED')
         ) {
+          setDeployStage('Bundling TypeScript/React app...');
           const bundledFiles = await prebundleWorkspaceFilesForStaticDeploy(sharedFiles, htmlCode);
+          setDeployStage(`Uploading bundled app to ${providerLabel}...`);
           deployed = await executeProviderDeploy(bundledFiles);
         } else {
           throw firstErr;
         }
       }
+      setDeployStage('Finalizing live URL...');
       setResult(deployed);
+      setLastDeployFailed(false);
       onDeployed?.(deployed);
       await onRefreshStatus().catch(() => undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Deployment failed.');
+      setLastDeployFailed(true);
+      setError(err instanceof Error ? err.message : 'Deployment failed. Please retry.');
     } finally {
       setDeploying(false);
+      setDeployStage(null);
     }
+  };
+
+  const handleDeploy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runDeploy();
   };
 
   const handleCopyUrl = (url: string) => {
@@ -511,6 +555,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({
               onClick={() => {
                 setProvider(tab.id);
                 setError(null);
+                setLastDeployFailed(false);
                 setResult(null);
               }}
               className={`py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
@@ -533,8 +578,25 @@ export const DeployModal: React.FC<DeployModalProps> = ({
 
         <div className="p-5 space-y-4 overflow-y-auto">
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-              {error}
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 space-y-2">
+              <p className="leading-relaxed break-words">{error}</p>
+              {lastDeployFailed && (
+                <button
+                  type="button"
+                  disabled={deploying}
+                  onClick={() => void runDeploy()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-red-300 dark:border-red-800/80 bg-white/80 dark:bg-red-950/60 text-red-700 dark:text-red-200 hover:bg-red-100/70 dark:hover:bg-red-900/40 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${deploying ? 'animate-spin' : ''}`} />
+                  <span>Retry Deploy</span>
+                </button>
+              )}
+            </div>
+          )}
+          {deploying && deployStage && (
+            <div className="px-3 py-2 rounded-lg bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-zinc-500" />
+              <span>{deployStage}</span>
             </div>
           )}
 

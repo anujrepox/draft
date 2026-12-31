@@ -25,6 +25,7 @@ import {
   WorkspaceJoinRequestStatus,
   WorkspaceMemberRecord,
   WorkspaceMemberRole,
+  WorkspaceNote,
   WorkspacePresenceRecord,
 } from '../types';
 import { slugify } from './zipDownload';
@@ -1528,3 +1529,142 @@ export async function deleteWorkspaceChatMessage(params: {
   }
 }
 
+export function generateWorkspaceNoteId(): string {
+  return `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function subscribeToWorkspaceNotes(params: {
+  workspaceId: string;
+  onUpdate: (notes: WorkspaceNote[]) => void;
+}): () => void {
+  const { workspaceId, onUpdate } = params;
+  const path = `workspaces/${workspaceId}/notes`;
+  const notesQuery = query(
+    collection(db, 'workspaces', workspaceId, 'notes'),
+    where('workspaceId', '==', workspaceId),
+    limit(100),
+  );
+
+  return onSnapshot(
+    notesQuery,
+    (snapshot) => {
+      const list: WorkspaceNote[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const createdAtMs = data.createdAt?.toMillis?.() || Date.now();
+        const updatedAtMs = data.updatedAt?.toMillis?.() || createdAtMs;
+        return {
+          id: d.id,
+          workspaceId: typeof data.workspaceId === 'string' ? data.workspaceId : workspaceId,
+          title: typeof data.title === 'string' && data.title ? data.title : 'Untitled note',
+          body: typeof data.body === 'string' ? data.body : '',
+          pinned: Boolean(data.pinned),
+          createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+          createdByName:
+            typeof data.createdByName === 'string' && data.createdByName
+              ? data.createdByName
+              : 'Collaborator',
+          updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+          updatedByName:
+            typeof data.updatedByName === 'string' && data.updatedByName
+              ? data.updatedByName
+              : 'Collaborator',
+          createdAtMs,
+          updatedAtMs,
+        };
+      });
+      list.sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAtMs - a.updatedAtMs;
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      const code = (error as { code?: string })?.code || '';
+      if (code !== 'permission-denied') {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export async function createWorkspaceNote(params: {
+  workspaceId: string;
+  user: User;
+  title: string;
+  body?: string;
+  pinned?: boolean;
+}): Promise<string> {
+  const { workspaceId, user, title, body = '', pinned = false } = params;
+  const noteId = generateWorkspaceNoteId();
+  const path = `workspaces/${workspaceId}/notes/${noteId}`;
+  const cleanTitle = clampStr(title.trim() || 'Untitled note', 120);
+  const cleanBody = clampStr(body, 20000);
+  const actorName = sanitizeCollabDisplayName(user);
+
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'notes', noteId), {
+      workspaceId,
+      title: cleanTitle,
+      body: cleanBody,
+      pinned: Boolean(pinned),
+      createdByUid: user.uid,
+      createdByName: actorName,
+      updatedByUid: user.uid,
+      updatedByName: actorName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return noteId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateWorkspaceNote(params: {
+  workspaceId: string;
+  user: User;
+  noteId: string;
+  patch: Partial<{
+    title: string;
+    body: string;
+    pinned: boolean;
+  }>;
+}): Promise<void> {
+  const { workspaceId, user, noteId, patch } = params;
+  const path = `workspaces/${workspaceId}/notes/${noteId}`;
+  const actorName = sanitizeCollabDisplayName(user);
+  const payload: Record<string, unknown> = {
+    updatedByUid: user.uid,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof patch.title === 'string') {
+    payload.title = clampStr(patch.title.trim() || 'Untitled note', 120);
+  }
+  if (typeof patch.body === 'string') {
+    payload.body = clampStr(patch.body, 20000);
+  }
+  if (typeof patch.pinned === 'boolean') {
+    payload.pinned = patch.pinned;
+  }
+
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'notes', noteId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteWorkspaceNote(params: {
+  workspaceId: string;
+  noteId: string;
+}): Promise<void> {
+  const { workspaceId, noteId } = params;
+  const path = `workspaces/${workspaceId}/notes/${noteId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'notes', noteId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}

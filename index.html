@@ -6,20 +6,87 @@
     <link rel="icon" type="image/png" href="/assets/aistudio/logo_transparent_6108e36d.png" />
     <link rel="shortcut icon" type="image/png" href="/assets/aistudio/logo_transparent_6108e36d.png" />
     <link rel="apple-touch-icon" href="/assets/aistudio/logo_transparent_6108e36d.png" />
-    <title>LostAtom — Website Templates, Live Code Workbench & Custom Builds</title>
+    <title>LostAtom — Browser Code Editor, Live Preview &amp; Linux</title>
     <meta
       name="description"
-      content="Explore handcrafted website projects, modify HTML, CSS, and JavaScript live in your browser, download personal-use builds, or commission custom modifications."
+      content="Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser."
     />
-    <meta property="og:title" content="LostAtom — Website Templates, Live Code Workbench & Custom Builds" />
+    <meta name="robots" content="index, follow" />
+    <meta name="google-site-verification" content="TghBzZz0Vp36WhBW1iAvO52k4YVt_AyaWEYMV6lbw68" />
+    <meta property="og:site_name" content="LostAtom" />
+    <meta property="og:title" content="LostAtom — Browser Code Editor, Live Preview &amp; Linux" />
     <meta
       property="og:description"
-      content="Explore handcrafted website projects, modify HTML, CSS, and JavaScript live in your browser, download personal-use builds, or commission custom modifications."
+      content="Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser."
     />
     <meta property="og:image" content="/assets/aistudio/logo_transparent_6108e36d.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="LostAtom — Browser Code Editor, Live Preview &amp; Linux" />
+    <meta
+      name="twitter:description"
+      content="Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser."
+    />
     <meta name="twitter:image" content="/assets/aistudio/logo_transparent_6108e36d.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "LostAtom",
+            "alternateName": "Lost Atom",
+            "description": "Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser."
+          },
+          {
+            "@type": "WebApplication",
+            "name": "LostAtom",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "All",
+            "description": "Build, preview, and collaborate on multi-file web projects with LostAtom. Edit code live, map files visually, and run Linux in your browser.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "ItemList",
+            "name": "LostAtom Main Navigation",
+            "itemListElement": [
+              {
+                "@type": "SiteNavigationElement",
+                "position": 1,
+                "name": "Open Workspace",
+                "description": "Multi-file code editor with live split preview, 3D model viewer, and visual tree map.",
+                "url": "/workspace"
+              },
+              {
+                "@type": "SiteNavigationElement",
+                "position": 2,
+                "name": "Online Linux",
+                "description": "Boot an isolated Linux terminal and bash shell directly in your browser.",
+                "url": "/linux"
+              },
+              {
+                "@type": "SiteNavigationElement",
+                "position": 3,
+                "name": "Community",
+                "description": "Share builds, post code snippets, and ask questions with other developers.",
+                "url": "/community"
+              },
+              {
+                "@type": "SiteNavigationElement",
+                "position": 4,
+                "name": "About",
+                "description": "Explore LostAtom's core workflow, capabilities, and platform architecture.",
+                "url": "/about"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -30,6 +97,21 @@
     <script>
       (function () {
         try {
+          var pageUrl = window.location.origin + window.location.pathname;
+          var canonical = document.querySelector('link[rel="canonical"]');
+          if (!canonical) {
+            canonical = document.createElement('link');
+            canonical.setAttribute('rel', 'canonical');
+            document.head.appendChild(canonical);
+          }
+          canonical.setAttribute('href', pageUrl);
+          var ogUrl = document.querySelector('meta[property="og:url"]');
+          if (!ogUrl) {
+            ogUrl = document.createElement('meta');
+            ogUrl.setAttribute('property', 'og:url');
+            document.head.appendChild(ogUrl);
+          }
+          ogUrl.setAttribute('content', pageUrl);
           var saved = localStorage.getItem('draftline-theme');
           if (saved !== 'light') {
             document.documentElement.classList.add('dark');

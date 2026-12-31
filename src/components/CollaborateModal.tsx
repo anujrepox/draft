@@ -16,15 +16,19 @@ import {
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  CollabTab,
   FileLiveDiffState,
   PendingOutgoingCollabRequest,
   SharedWorkspaceDoc,
+  TodoItem,
+  TodoPriority,
   WorkspaceAccessMode,
   WorkspaceChatMessage,
   WorkspaceCollabRef,
   WorkspaceJoinRequestRecord,
   WorkspaceMemberRecord,
   WorkspaceMemberRole,
+  WorkspaceNote,
   WorkspacePresenceRecord,
 } from '../types';
 import { summarizeFileLiveDiff } from '../utils/lineDiff';
@@ -35,11 +39,13 @@ import {
   pickCollaboratorColor,
 } from '../utils/workspaceCollab';
 import { CollabChatView } from './CollabChatPanel';
+import { CollabTodoView } from './CollabTodoView';
+import { CollabNotebookView } from './CollabNotebookView';
 import { ChatSolidIcon } from './ProviderLogos';
 
 interface CollaborateModalProps {
   open: boolean;
-  initialTab?: 'share' | 'join' | 'changes' | 'chat';
+  initialTab?: CollabTab;
   onClose: () => void;
   user: User | null;
   onSignIn?: () => Promise<void>;
@@ -56,10 +62,28 @@ interface CollaborateModalProps {
   chatMessages: WorkspaceChatMessage[];
   unreadChatCount?: number;
   activeFilePath?: string | null;
+  todos: TodoItem[];
+  activeTodoCount?: number;
+  notes: WorkspaceNote[];
+  isReadOnly?: boolean;
   onSendChatMessage: (body: string, filePath?: string | null) => Promise<void>;
   onEditChatMessage: (messageId: string, body: string) => Promise<void>;
   onDeleteChatMessage: (messageId: string) => Promise<void>;
-  onOpenDockedChat?: () => void;
+  onAddTodo: (title: string, priority: TodoPriority) => Promise<void> | void;
+  onToggleTodo: (todo: TodoItem) => Promise<void> | void;
+  onUpdateTodo: (
+    todoId: string,
+    patch: { title?: string; priority?: TodoPriority },
+  ) => Promise<void> | void;
+  onDeleteTodo: (todoId: string) => Promise<void> | void;
+  onClearCompletedTodos: (completedIds: string[]) => Promise<void> | void;
+  onCreateNote: (title: string, body?: string) => Promise<string | void>;
+  onUpdateNote: (
+    noteId: string,
+    patch: { title?: string; body?: string; pinned?: boolean },
+  ) => Promise<void>;
+  onDeleteNote: (noteId: string) => Promise<void>;
+  onOpenDockedChat?: (tab?: 'chat' | 'todos' | 'notebook') => void;
   onJumpToFile?: (filePath: string) => void;
   prefillJoinInput?: string;
   onStartLiveCollab: (defaultAccess: WorkspaceAccessMode) => Promise<void>;
@@ -145,9 +169,21 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
   chatMessages,
   unreadChatCount = 0,
   activeFilePath = null,
+  todos,
+  activeTodoCount = 0,
+  notes,
+  isReadOnly = false,
   onSendChatMessage,
   onEditChatMessage,
   onDeleteChatMessage,
+  onAddTodo,
+  onToggleTodo,
+  onUpdateTodo,
+  onDeleteTodo,
+  onClearCompletedTodos,
+  onCreateNote,
+  onUpdateNote,
+  onDeleteNote,
   onOpenDockedChat,
   onJumpToFile,
   prefillJoinInput = '',
@@ -168,7 +204,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
   onClearAllDiffs,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<'share' | 'join' | 'changes' | 'chat'>(initialTab);
+  const [tab, setTab] = useState<CollabTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'link' | 'code' | null>(null);
@@ -310,7 +346,7 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-ui-pop w-full max-w-md bg-white dark:bg-[#111216] border border-zinc-200/90 dark:border-zinc-800/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+        className="animate-ui-pop w-full max-w-xl bg-white dark:bg-[#111216] border border-zinc-200/90 dark:border-zinc-800/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
       >
         {/* Clean Header */}
         <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
@@ -380,6 +416,50 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
               type="button"
               onClick={() => {
                 setError(null);
+                setTab('todos');
+              }}
+              className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                tab === 'todos'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>To-Do</span>
+              {activeTodoCount > 0 && (
+                <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+                  ({activeTodoCount})
+                </span>
+              )}
+            </button>
+          )}
+
+          {collabWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setTab('notebook');
+              }}
+              className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                tab === 'notebook'
+                  ? 'border-zinc-950 dark:border-white text-zinc-950 dark:text-white'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>Notebook</span>
+              {notes.length > 0 && (
+                <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+                  ({notes.length})
+                </span>
+              )}
+            </button>
+          )}
+
+          {collabWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
                 setTab('changes');
               }}
               className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -414,7 +494,9 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
         {/* Body */}
         <div
           className={`flex-1 min-h-0 ${
-            tab === 'chat' && collabWorkspace ? 'flex flex-col h-[430px] max-h-[65vh]' : 'overflow-y-auto'
+            (tab === 'chat' || tab === 'todos' || tab === 'notebook') && collabWorkspace
+              ? 'flex flex-col h-[460px] max-h-[68vh]'
+              : 'overflow-y-auto'
           }`}
         >
           {error && (
@@ -466,13 +548,13 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            onOpenDockedChat();
+                            onOpenDockedChat('chat');
                             onClose();
                           }}
                           className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
                         >
                           <ChatSolidIcon className="w-3 h-3" />
-                          <span>Open Team Chat</span>
+                          <span>Open Side Panel</span>
                         </button>
                       )}
                       <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -950,6 +1032,25 @@ export const CollaborateModal: React.FC<CollaborateModalProps> = ({
                 onJumpToFile?.(filePath);
                 onClose();
               }}
+            />
+          ) : tab === 'todos' && collabWorkspace ? (
+            <CollabTodoView
+              todos={todos}
+              isReadOnly={isReadOnly}
+              onAddTodo={onAddTodo}
+              onToggleTodo={onToggleTodo}
+              onUpdateTodo={onUpdateTodo}
+              onDeleteTodo={onDeleteTodo}
+              onClearCompleted={onClearCompletedTodos}
+            />
+          ) : tab === 'notebook' && collabWorkspace ? (
+            <CollabNotebookView
+              notes={notes}
+              isReadOnly={isReadOnly}
+              onCreateNote={onCreateNote}
+              onUpdateNote={onUpdateNote}
+              onDeleteNote={onDeleteNote}
+              onNotify={onNotify}
             />
           ) : tab === 'changes' && collabWorkspace ? (
             <div>

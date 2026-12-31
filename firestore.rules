@@ -363,6 +363,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation helper: WorkspaceNote (Shared Collaborative Notebook)
+    function isValidWorkspaceNote(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'title', 'body', 'pinned',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'title', 'body', 'pinned',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId is string && isValidId(data.workspaceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() <= 20000
+        && data.pinned is bool
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation helper: WorkspaceMessage (Real-Time Team Chat)
     function isValidWorkspaceMessage(data) {
       return data.keys().hasAll([
@@ -881,6 +905,45 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidId(workspaceId)
           && isValidId(todoId)
+          && canEditWorkspace(workspaceId);
+      }
+
+      // Shared Workspace Notebook
+      match /notes/{noteId} {
+        allow get: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(noteId)
+          && canReadWorkspace(workspaceId);
+        allow list: if isVerified()
+          && resource.data.workspaceId == workspaceId
+          && canReadWorkspace(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(noteId)
+          && isValidWorkspaceNote(incoming())
+          && incoming().workspaceId == workspaceId
+          && incoming().createdByUid == request.auth.uid
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && canEditWorkspace(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(noteId)
+          && isValidWorkspaceNote(incoming())
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'body', 'pinned', 'updatedByUid', 'updatedByName', 'updatedAt'
+          ])
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(noteId)
           && canEditWorkspace(workspaceId);
       }
 
