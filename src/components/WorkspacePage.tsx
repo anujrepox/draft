@@ -131,6 +131,7 @@ import {
 } from '../utils/githubApi';
 import {
   detectExecutableLanguage,
+  getRealPreviewStatusApi,
   LocalServerUnavailableError,
   registerVisionRuntimeHooks,
   resetTerminalWorkspaceSession,
@@ -140,7 +141,12 @@ import {
   serveWorkspaceLocally,
   shouldAutoStartLocalServerForFiles,
   startInteractiveRunSession,
+  startRealPreviewBuildApi,
   stopInteractiveRunSession,
+  stopRealPreviewApi,
+  workspaceHasPackageJson,
+  type RealPreviewBuildStatus,
+  type RealPreviewMode,
   type TerminalSyncPayload,
 } from '../utils/localRunApi';
 import {
@@ -997,6 +1003,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [isServingLocal, setIsServingLocal] = useState(false);
   const [localServerRetryNonce, setLocalServerRetryNonce] = useState(0);
   const [localServerSlow, setLocalServerSlow] = useState(false);
+  const [realBuildEnabled, setRealBuildEnabled] = useState(false);
+  const [realBuildMode, setRealBuildMode] = useState<RealPreviewMode>('auto');
+  const [realBuildStatus, setRealBuildStatus] = useState<RealPreviewBuildStatus | null>(null);
+  const [realBuildUrl, setRealBuildUrl] = useState<string | null>(null);
+  const [realBuildRetryNonce, setRealBuildRetryNonce] = useState(0);
+  const realBuildTokenRef = useRef<string | null>(null);
+  const realBuildLogEndRef = useRef<HTMLDivElement | null>(null);
+  const hasPackageJson = useMemo(() => workspaceHasPackageJson(files), [files]);
   const [isRunningNodeFile, setIsRunningNodeFile] = useState(false);
   const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
   const [liveStdinInput, setLiveStdinInput] = useState('');
@@ -2714,6 +2728,108 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }, 2500);
     return () => window.clearTimeout(timer);
   }, [localServerEnabled, hasFiles, localServerUrl]);
+
+  const prevRealBuildProjectIdRef = useRef<string | null>(activeProjectId);
+  useEffect(() => {
+    if (prevRealBuildProjectIdRef.current !== activeProjectId) {
+      prevRealBuildProjectIdRef.current = activeProjectId;
+      if (realBuildTokenRef.current) {
+        void stopRealPreviewApi(realBuildTokenRef.current);
+        realBuildTokenRef.current = null;
+      }
+      setRealBuildEnabled(false);
+      setRealBuildStatus(null);
+      setRealBuildUrl(null);
+    }
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!realBuildEnabled || !hasFiles || !hasPackageJson) {
+      return;
+    }
+    const abortController = new AbortController();
+    let pollTimer: number | null = null;
+    let stopped = false;
+
+    const runRealBuild = async () => {
+      try {
+        const res = await startRealPreviewBuildApi({
+          files: latestFilesRef.current,
+          token: realBuildTokenRef.current,
+          mode: realBuildMode,
+          signal: abortController.signal,
+        });
+        if (stopped || abortController.signal.aborted) return;
+        realBuildTokenRef.current = res.token;
+        setRealBuildStatus(res.status);
+        setRealBuildUrl(res.previewUrl);
+        if (res.status.phase === 'ready') {
+          setPreviewNonce((n) => n + 1);
+          return;
+        }
+        if (res.status.phase === 'error') {
+          return;
+        }
+        const poll = async () => {
+          if (stopped || abortController.signal.aborted) return;
+          try {
+            const next = await getRealPreviewStatusApi(res.token, abortController.signal);
+            if (stopped || abortController.signal.aborted) return;
+            setRealBuildStatus(next.status);
+            setRealBuildUrl(next.previewUrl);
+            if (next.status.phase === 'ready') {
+              setPreviewNonce((n) => n + 1);
+              return;
+            }
+            if (next.status.phase === 'error') {
+              return;
+            }
+            pollTimer = window.setTimeout(() => void poll(), 700);
+          } catch {
+            if (!stopped && !abortController.signal.aborted) {
+              pollTimer = window.setTimeout(() => void poll(), 1200);
+            }
+          }
+        };
+        pollTimer = window.setTimeout(() => void poll(), 600);
+      } catch (err) {
+        if (stopped || abortController.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : 'Unable to start Full Build.';
+        setRealBuildStatus({
+          token: realBuildTokenRef.current || '',
+          phase: 'error',
+          strategy: realBuildMode === 'dev' ? 'dev' : 'build',
+          framework: 'Project',
+          message: 'Full Build failed',
+          logs: [msg],
+          error: msg,
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+    };
+
+    void runRealBuild();
+    return () => {
+      stopped = true;
+      abortController.abort();
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [realBuildEnabled, realBuildMode, realBuildRetryNonce, hasFiles, hasPackageJson, activeProjectId]);
+
+  useEffect(() => {
+    if (realBuildLogEndRef.current) {
+      realBuildLogEndRef.current.scrollIntoView({ behavior: 'auto', block: 'end' });
+    }
+  }, [realBuildStatus?.logs?.length]);
+
+  useEffect(() => {
+    return () => {
+      if (realBuildTokenRef.current) {
+        void stopRealPreviewApi(realBuildTokenRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (manualLocalServerChoiceRef.current !== null) return;
@@ -10106,7 +10222,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       </span>
                     </button>
 
-                    {localServerEnabled && localServerUrl && (
+                    {localServerEnabled && localServerUrl && !realBuildEnabled && (
                       <a
                         href={localServerUrl}
                         target="_blank"
@@ -10119,6 +10235,44 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                       </a>
                     )}
                   </div>
+                )}
+
+                {hasFiles && hasPackageJson && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (realBuildEnabled) {
+                        setRealBuildEnabled(false);
+                        setRealBuildStatus(null);
+                        setRealBuildUrl(null);
+                      } else {
+                        setLocalServerEnabled(true);
+                        manualLocalServerChoiceRef.current = true;
+                        setRealBuildMode('auto');
+                        setRealBuildEnabled(true);
+                        setRealBuildRetryNonce((n) => n + 1);
+                      }
+                    }}
+                    title="Run real npm install and the project's actual Vite/Next/Astro/Svelte build or dev server"
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                      realBuildEnabled
+                        ? realBuildStatus?.phase === 'error'
+                          ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800/70 text-red-700 dark:text-red-300'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-zinc-100/90 dark:bg-zinc-900/90 border-zinc-200/80 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <Package className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">
+                      {realBuildEnabled && realBuildStatus && realBuildStatus.phase !== 'ready' && realBuildStatus.phase !== 'error'
+                        ? realBuildStatus.phase === 'installing'
+                          ? 'Installing...'
+                          : realBuildStatus.phase === 'building'
+                            ? 'Building...'
+                            : 'Starting...'
+                        : 'Full Build'}
+                    </span>
+                  </button>
                 )}
 
                 {hasFiles && (
@@ -10198,19 +10352,129 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               }`}
             >
               {hasFiles ? (() => {
-                const previewIframeElement = localServerEnabled ? (
-                  localServerUrl ? (
+                const showUpgradeBanner =
+                  !realBuildEnabled &&
+                  localServerEnabled &&
+                  hasPackageJson &&
+                  consoleLogs.some((l) => l.level === 'error');
+
+                const previewIframeElement = realBuildEnabled ? (
+                  realBuildStatus?.phase === 'ready' && realBuildUrl ? (
                     <iframe
-                      key={`local:${localServerTokenRef.current || 'pending'}`}
+                      key={`real:${realBuildStatus.token}:${realBuildStatus.durationMs || 0}`}
                       ref={previewIframeRef}
-                      title="Local Node.js server preview"
-                      src={previewNonce > 0 ? `${localServerUrl}?v=${previewNonce}` : localServerUrl}
+                      title="Full Build real runtime preview"
+                      src={previewNonce > 0 ? `${realBuildUrl}?v=${previewNonce}` : realBuildUrl}
                       allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
                       sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
-                      className="w-full h-full border-0 bg-white"
+                      className="block w-full h-full border-0 bg-white"
                     />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-white text-zinc-500 text-xs font-medium px-4 text-center">
+                    <div className="w-full h-full flex flex-col bg-zinc-950 text-zinc-200 p-5 overflow-hidden">
+                      <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {realBuildStatus?.phase === 'error' ? (
+                            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                          ) : (
+                            <Loader2 className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">
+                              {realBuildStatus?.framework || 'Project'} — Full Build ({realBuildStatus?.strategy === 'dev' ? 'Dev Server' : 'Production Build'})
+                            </div>
+                            <div className="text-[11px] text-zinc-400 truncate">
+                              {realBuildStatus?.error || realBuildStatus?.message || 'Preparing real npm workspace...'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {realBuildStatus?.phase === 'error' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRealBuildMode(realBuildStatus.strategy === 'dev' ? 'build' : 'dev');
+                                  setRealBuildRetryNonce((n) => n + 1);
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                              >
+                                Try {realBuildStatus.strategy === 'dev' ? 'Static Build' : 'Dev Server'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRealBuildRetryNonce((n) => n + 1)}
+                                className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                              >
+                                Retry
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRealBuildEnabled(false);
+                              setRealBuildStatus(null);
+                              setRealBuildUrl(null);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-white/5 hover:bg-white/15 text-zinc-300 cursor-pointer"
+                          >
+                            Use Instant
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex-1 min-h-0 mt-3 overflow-y-auto font-mono text-[11px] leading-relaxed text-zinc-300 space-y-0.5 pr-1">
+                        {(realBuildStatus?.logs || ['Starting real npm install & build...']).map((line, idx) => (
+                          <div key={idx} className="whitespace-pre-wrap break-words">
+                            {line}
+                          </div>
+                        ))}
+                        <div ref={realBuildLogEndRef} />
+                      </div>
+                    </div>
+                  )
+                ) : localServerEnabled ? (
+                  localServerUrl ? (
+                    showUpgradeBanner ? (
+                      <div className="w-full h-full flex flex-col">
+                        <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-zinc-900 text-zinc-200 border-b border-white/10 text-[11px] shrink-0">
+                          <span className="truncate">
+                            Runtime/build error in Instant preview. Switch to real npm build for full framework support.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRealBuildMode('auto');
+                              setRealBuildEnabled(true);
+                              setRealBuildRetryNonce((n) => n + 1);
+                            }}
+                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium shrink-0 cursor-pointer"
+                          >
+                            Run Full Build
+                          </button>
+                        </div>
+                        <iframe
+                          key={`local:${localServerTokenRef.current || 'pending'}`}
+                          ref={previewIframeRef}
+                          title="Local Node.js server preview"
+                          src={previewNonce > 0 ? `${localServerUrl}?v=${previewNonce}` : localServerUrl}
+                          allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
+                          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
+                          className="block w-full flex-1 min-h-0 border-0 bg-white"
+                        />
+                      </div>
+                    ) : (
+                      <iframe
+                        key={`local:${localServerTokenRef.current || 'pending'}`}
+                        ref={previewIframeRef}
+                        title="Local Node.js server preview"
+                        src={previewNonce > 0 ? `${localServerUrl}?v=${previewNonce}` : localServerUrl}
+                        allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
+                        className="block w-full h-full border-0 bg-white"
+                      />
+                    )
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-white dark:bg-zinc-950 text-zinc-500 text-xs font-medium px-4 text-center">
                       <span className="inline-flex items-center gap-2">
                         <RefreshCw className="w-3.5 h-3.5 animate-spin text-zinc-400" />
                         <span>Starting local server...</span>
@@ -10226,11 +10490,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                               setLocalServerSlow(false);
                               setLocalServerRetryNonce((n) => n + 1);
                             }}
-                            className="text-zinc-700 hover:text-zinc-950 underline underline-offset-2 cursor-pointer"
+                            className="text-zinc-700 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white underline underline-offset-2 cursor-pointer"
                           >
                             Retry
                           </button>
-                          <span className="text-zinc-300" aria-hidden="true">
+                          <span className="text-zinc-300 dark:text-zinc-600" aria-hidden="true">
                             ·
                           </span>
                           <button
@@ -10244,7 +10508,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                               setLocalServerUrl(null);
                               setLocalServerSlow(false);
                             }}
-                            className="text-zinc-500 hover:text-zinc-900 underline underline-offset-2 cursor-pointer"
+                            className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 cursor-pointer"
                           >
                             Use built-in preview
                           </button>
@@ -10260,7 +10524,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     srcDoc={debouncedDoc}
                     allow="camera; microphone; display-capture; fullscreen; clipboard-read; clipboard-write; geolocation; accelerometer; gyroscope; magnetometer; autoplay"
                     sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox"
-                    className="w-full h-full border-0 bg-white"
+                    className="block w-full h-full border-0 bg-white"
                   />
                 );
 
@@ -10288,6 +10552,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   : undefined;
                 const innerStyle: React.CSSProperties | undefined = isZoomed
                   ? {
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
                       width:
                         baseViewportPx !== null
                           ? `${baseViewportPx}px`
@@ -10301,9 +10568,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 return (
                   <div
                     style={outerStyle}
-                    className={`${
+                    className={`relative ${
                       isZoomed ? 'mx-auto shrink-0' : `${viewportWidthClass} mx-auto h-full`
-                    } bg-white overflow-hidden transition-all duration-150 ${
+                    } bg-white dark:bg-zinc-950 overflow-hidden transition-all duration-150 ${
                       previewFullscreen && viewport === 'desktop'
                         ? 'rounded-none border-0 shadow-none'
                         : 'rounded-xl border border-zinc-200/90 dark:border-zinc-800 shadow-xs'

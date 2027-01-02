@@ -138,14 +138,22 @@ const CODE_TRY_EXTENSIONS = [
   '.jsonc',
   '.css',
   '.scss',
+  '.sass',
   '.less',
   '.vue',
+  '.svelte',
+  '.astro',
+  '.mdx',
   '/index.tsx',
   '/index.ts',
   '/index.jsx',
   '/index.js',
   '/index.mts',
   '/index.mjs',
+  '/index.vue',
+  '/index.svelte',
+  '/index.astro',
+  '/index.mdx',
 ];
 
 const NODE_BUILTIN_MODULES = new Set([
@@ -194,12 +202,14 @@ const NEXT_SHIM_SPECIFIERS = new Set([
   'next/image',
   'next/navigation',
   'next/router',
+  'next/compat/router',
   'next/head',
   'next/script',
   'next/dynamic',
   'next/headers',
   'next/server',
   'next/cache',
+  'next/og',
   'next/font/google',
   'next/font/local',
   'server-only',
@@ -314,7 +324,7 @@ function collectNodeStubNamedExports(
 }
 
 const SERVER_OR_CONFIG_FILE_RE =
-  /(^|\/)(server|backend|vite\.config|tailwind\.config|postcss\.config|vitest\.config|playwright\.config|next\.config|eslint\.config|drizzle\.config|tailwind|postcss|playwright)\.(ts|tsx|js|jsx|mjs|cjs)$/i;
+  /(^|\/)(server|backend|vite\.config|tailwind\.config|postcss\.config|vitest\.config|playwright\.config|next\.config|astro\.config|svelte\.config|nuxt\.config|remix\.config|eslint\.config|drizzle\.config|tsup\.config|webpack\.config|rollup\.config|jest\.config|babel\.config|tailwind|postcss|playwright)\.(ts|tsx|js|jsx|mjs|cjs)$/i;
 
 interface PathAliasRule {
   prefix: string;
@@ -686,7 +696,7 @@ function sanitizeCssForEsbuild(
     detectedTailwind = true;
     return '';
   });
-  css = css.replace(/@(?:custom-variant|source|reference)\s+[^;]+;/gi, () => {
+  css = css.replace(/@(?:custom-variant|source|reference)\s+[^;{]+;/gi, () => {
     detectedTailwind = true;
     return '';
   });
@@ -694,7 +704,7 @@ function sanitizeCssForEsbuild(
     detectedTailwind = true;
     return ':root {';
   });
-  const strippedBlocks = stripBalancedAtRuleBlocks(css, ['utility', 'variant']);
+  const strippedBlocks = stripBalancedAtRuleBlocks(css, ['utility', 'variant', 'custom-variant']);
   if (strippedBlocks.matched) {
     detectedTailwind = true;
     css = strippedBlocks.css;
@@ -771,8 +781,19 @@ function transformCssModule(
       continue;
     }
     if (braceDepth === 0 && cleanCss.startsWith(':global(', i)) {
+      let pDepth = 1;
+      let j = i + 8;
+      while (j < len && pDepth > 0) {
+        if (cleanCss[j] === '(') pDepth++;
+        else if (cleanCss[j] === ')') pDepth--;
+        j++;
+      }
+      if (pDepth === 0) {
+        out += cleanCss.slice(i + 8, j - 1);
+        i = j;
+        continue;
+      }
       inGlobal = true;
-      out += ':global(';
       i += 8;
       continue;
     }
@@ -792,6 +813,238 @@ function transformCssModule(
   }
 
   return { css: out, exportsObj, detectedTailwind };
+}
+
+function stripBalancedGenericCall(
+  code: string,
+  fnName: string,
+  replacement: string,
+): string {
+  const re = new RegExp(`\\b${fnName}\\b`, 'g');
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    let i = re.lastIndex;
+    while (i < code.length && /\s/.test(code[i])) i++;
+    if (code[i] === '<') {
+      let angleDepth = 1;
+      i++;
+      while (i < code.length && angleDepth > 0) {
+        if (code[i] === '<') angleDepth++;
+        else if (code[i] === '>') angleDepth--;
+        i++;
+      }
+      while (i < code.length && /\s/.test(code[i])) i++;
+    }
+    if (code[i] === '(') {
+      let parenDepth = 1;
+      i++;
+      while (i < code.length && parenDepth > 0) {
+        const ch = code[i];
+        if (ch === '"' || ch === "'" || ch === '`') {
+          const q = ch;
+          i++;
+          while (i < code.length) {
+            if (code[i] === '\\') {
+              i += 2;
+              continue;
+            }
+            if (code[i] === q) {
+              i++;
+              break;
+            }
+            i++;
+          }
+          continue;
+        }
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth--;
+        i++;
+      }
+      out += code.slice(lastIdx, m.index) + replacement;
+      lastIdx = i;
+      re.lastIndex = i;
+    }
+  }
+  out += code.slice(lastIdx);
+  return out;
+}
+
+function escapePreviewHtml(input: string): string {
+  return String(input || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderSafeMarkdownToHtml(rawMd: string): string {
+  const safeHref = (url: string): string => {
+    const t = url.trim();
+    if (/^(?:https?:\/\/|mailto:|#|\/|\.)/i.test(t)) return escapePreviewHtml(t);
+    return '#';
+  };
+  const inline = (text: string): string => {
+    let s = escapePreviewHtml(text);
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt: string, src: string) => {
+      return `<img src="${safeHref(src)}" alt="${alt}" style="max-width:100%;border-radius:8px;" />`;
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, href: string) => {
+      return `<a href="${safeHref(href)}">${label}</a>`;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^\*])\*([^*]+)\*/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    return s;
+  };
+
+  const lines = String(rawMd || '').replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inCode = false;
+  let codeLang = '';
+  let codeBuf: string[] = [];
+  let listTag: 'ul' | 'ol' | null = null;
+  let inTable = false;
+
+  const closeList = () => {
+    if (listTag) {
+      out.push(`</${listTag}>`);
+      listTag = null;
+    }
+  };
+  const closeTable = () => {
+    if (inTable) {
+      out.push('</tbody></table>');
+      inTable = false;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = line.match(/^```([\w-]*)\s*$/);
+    if (fence) {
+      if (inCode) {
+        out.push(
+          `<pre><code${codeLang ? ` class="language-${escapePreviewHtml(codeLang)}"` : ''}>${escapePreviewHtml(codeBuf.join('\n'))}</code></pre>`,
+        );
+        inCode = false;
+        codeLang = '';
+        codeBuf = [];
+      } else {
+        closeList();
+        closeTable();
+        inCode = true;
+        codeLang = fence[1] || '';
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(line);
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) {
+      closeList();
+      closeTable();
+      continue;
+    }
+
+    // Markdown table
+    if (
+      /^\|?.+\|.+\|?$/.test(trimmed) &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]+\|?$/.test(lines[i + 1].trim()) &&
+      !inTable
+    ) {
+      closeList();
+      const splitRow = (row: string) =>
+        row
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+      const headers = splitRow(line);
+      out.push(
+        `<table><thead><tr>${headers.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead><tbody>`,
+      );
+      inTable = true;
+      i++;
+      continue;
+    }
+    if (inTable) {
+      if (/^\|?.+\|.+\|?$/.test(trimmed)) {
+        const cols = trimmed
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+        out.push(`<tr>${cols.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`);
+        continue;
+      }
+      closeTable();
+    }
+
+    if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) {
+      closeList();
+      out.push('<hr />');
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      closeList();
+      const lvl = heading[1].length;
+      out.push(`<h${lvl}>${inline(heading[2].trim())}</h${lvl}>`);
+      continue;
+    }
+
+    const bq = line.match(/^>\s?(.*)$/);
+    if (bq) {
+      closeList();
+      out.push(`<blockquote>${inline(bq[1])}</blockquote>`);
+      continue;
+    }
+
+    const ul = line.match(/^[-*+]\s+(.+)$/);
+    if (ul) {
+      if (listTag !== 'ul') {
+        closeList();
+        out.push('<ul>');
+        listTag = 'ul';
+      }
+      const itemBody = ul[1]
+        .replace(/^\[x\]\s+/i, '<input type="checkbox" checked disabled /> ')
+        .replace(/^\[ \]\s+/, '<input type="checkbox" disabled /> ');
+      out.push(`<li>${itemBody.startsWith('<input') ? itemBody.slice(0, itemBody.indexOf('/>') + 2) + inline(itemBody.slice(itemBody.indexOf('/>') + 2)) : inline(itemBody)}</li>`);
+      continue;
+    }
+
+    const ol = line.match(/^\d+\.\s+(.+)$/);
+    if (ol) {
+      if (listTag !== 'ol') {
+        closeList();
+        out.push('<ol>');
+        listTag = 'ol';
+      }
+      out.push(`<li>${inline(ol[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    out.push(`<p>${inline(trimmed)}</p>`);
+  }
+  closeList();
+  closeTable();
+  if (inCode && codeBuf.length > 0) {
+    out.push(`<pre><code>${escapePreviewHtml(codeBuf.join('\n'))}</code></pre>`);
+  }
+  return out.join('\n');
 }
 
 function compileVueSfcToModule(
@@ -814,45 +1067,55 @@ function compileVueSfcToModule(
 
   if (scriptSetupMatch) {
     const rawScript = (scriptSetupMatch[2] || '').trim();
-    const importLines: string[] = [];
-    const bodyLines: string[] = [];
+    const importBlocks: string[] = [];
     const exposedNames = new Set<string>();
 
-    for (const line of rawScript.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (/^import\s+/.test(trimmed)) {
-        importLines.push(line);
-        const defMatch = trimmed.match(/^import\s+([A-Za-z_$][\w$]*)/);
-        if (defMatch) exposedNames.add(defMatch[1]);
-        const namedMatch = trimmed.match(/\{([^}]+)\}/);
-        if (namedMatch) {
-          for (const part of namedMatch[1].split(',')) {
-            const asParts = part.trim().split(/\s+as\s+/);
-            const ident = (asParts[1] || asParts[0] || '').trim();
-            if (/^[A-Za-z_$][\w$]*$/.test(ident)) exposedNames.add(ident);
-          }
+    // Extract single-line and multi-line ES imports cleanly
+    const importRe = /(?:^|\n)[ \t]*import\s+(?:type\s+)?(?:[\s\S]*?\bfrom\s*)?['"][^'"]+['"];?/g;
+    let body = rawScript.replace(importRe, (full) => {
+      const trimmed = full.trim();
+      if (/^import\s+type\b/.test(trimmed)) return '';
+      importBlocks.push(trimmed);
+      const clause = trimmed.replace(/^import\s+/, '').replace(/\s*from\s*['"][^'"]+['"];?$/, '').trim();
+      const withoutNamed = clause.replace(/\{[\s\S]*?\}/, '');
+      const defMatch = withoutNamed.match(/^([A-Za-z_$][\w$]*)/);
+      if (defMatch && defMatch[1] !== 'from') exposedNames.add(defMatch[1]);
+      const nsMatch = clause.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
+      if (nsMatch) exposedNames.add(nsMatch[1]);
+      const namedMatch = clause.match(/\{([\s\S]*?)\}/);
+      if (namedMatch) {
+        for (const part of namedMatch[1].split(',')) {
+          const cleanPart = part.trim().replace(/^type\s+/, '');
+          if (!cleanPart) continue;
+          const asParts = cleanPart.split(/\s+as\s+/);
+          const ident = (asParts[1] || asParts[0] || '').trim();
+          if (/^[A-Za-z_$][\w$]*$/.test(ident)) exposedNames.add(ident);
         }
-      } else {
-        bodyLines.push(line);
-        const declMatch = trimmed.match(
-          /^(?:export\s+)?(?:const|let|var|async\s+function|function)\s+([A-Za-z_$][\w$]*)/,
-        );
-        if (declMatch) exposedNames.add(declMatch[1]);
       }
+      return '';
+    });
+
+    for (const line of body.split(/\r?\n/)) {
+      const declMatch = line
+        .trim()
+        .match(/^(?:export\s+)?(?:const|let|var|async\s+function|function)\s+([A-Za-z_$][\w$]*)/);
+      if (declMatch) exposedNames.add(declMatch[1]);
     }
 
-    const cleanBody = bodyLines
-      .join('\n')
-      .replace(/\bdefineProps\s*(?:<[^>]+>)?\s*\(([^)]*)\)/g, '(__props)')
-      .replace(/\bdefineEmits\s*(?:<[^>]+>)?\s*\(([^)]*)\)/g, '(() => __emit)');
+    body = stripBalancedGenericCall(body, 'withDefaults', '(__props)');
+    body = stripBalancedGenericCall(body, 'defineProps', '(__props)');
+    body = stripBalancedGenericCall(body, 'defineEmits', '(() => __emit)');
+    body = stripBalancedGenericCall(body, 'defineExpose', 'void 0');
+    body = stripBalancedGenericCall(body, 'defineOptions', 'void 0');
+    body = stripBalancedGenericCall(body, 'defineModel', '({ value: undefined })');
 
     const returnKeys = Array.from(exposedNames).join(', ');
     const code = `
-${importLines.join('\n')}
+${importBlocks.join('\n')}
 const __sfc_comp = {
   name: ${JSON.stringify(filePath.split('/').pop()?.replace(/\.vue$/i, '') || 'VueComponent')},
   setup(__props, { emit: __emit }) {
-    ${cleanBody}
+    ${body}
     return { ${returnKeys} };
   },
   template: ${JSON.stringify(templateHtml)},
@@ -888,6 +1151,388 @@ export default __sfc_default;
     code: `export default { template: ${JSON.stringify(templateHtml)} };`,
     cssChunks,
   };
+}
+
+function compileSvelteToModule(
+  filePath: string,
+  rawSvelte: string,
+): { code: string; cssChunks: string[] } {
+  const cssChunks: string[] = [];
+  let remainder = rawSvelte.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, body: string) => {
+    const trimmed = (body || '').trim();
+    if (trimmed) cssChunks.push(trimmed);
+    return '';
+  });
+
+  let scriptBody = '';
+  remainder = remainder.replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (_m, body: string) => {
+    scriptBody += `${(body || '').trim()}\n`;
+    return '';
+  });
+
+  const templateHtml = remainder.trim() || '<div></div>';
+  const importBlocks: string[] = [];
+  const stateNames = new Set<string>();
+
+  let logic = scriptBody.replace(
+    /(?:^|\n)[ \t]*import\s+(?:type\s+)?(?:[\s\S]*?\bfrom\s*)?['"][^'"]+['"];?/g,
+    (full) => {
+      const trimmed = full.trim();
+      if (!/^import\s+type\b/.test(trimmed)) importBlocks.push(trimmed);
+      return '';
+    },
+  );
+
+  // Convert Svelte `export let prop = default` into prop-backed local vars
+  logic = logic.replace(
+    /\bexport\s+let\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?(?:\s*=\s*([^;\n]+))?/g,
+    (_m, name: string, defVal?: string) => {
+      stateNames.add(name);
+      return `let ${name} = (__props && ${JSON.stringify(name)} in __props) ? __props[${JSON.stringify(name)}] : (${defVal ? defVal.trim() : 'undefined'});`;
+    },
+  );
+
+  // Convert Svelte reactive `$: x = expr;` to plain declaration/reassignment
+  logic = logic.replace(/^[ \t]*\$:\s*([A-Za-z_$][\w$]*)\s*=/gm, (_m, name: string) => {
+    stateNames.add(name);
+    return `let ${name} =`;
+  });
+  logic = logic.replace(/^[ \t]*\$:\s*/gm, '');
+
+  for (const line of logic.split(/\r?\n/)) {
+    const decl = line
+      .trim()
+      .match(/^(?:const|let|var|async\s+function|function)\s+([A-Za-z_$][\w$]*)/);
+    if (decl) stateNames.add(decl[1]);
+  }
+
+  const compName = filePath.split('/').pop()?.replace(/\.svelte$/i, '') || 'SvelteComponent';
+  const scopeEntries = Array.from(stateNames)
+    .map((n) => `get ${n}() { try { return ${n}; } catch { return undefined; } }`)
+    .join(', ');
+
+  const code = `
+${importBlocks.join('\n')}
+function __compileSvelteMarkup(rawHtml, scope, handlers) {
+  const esc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  let html = String(rawHtml || '');
+  html = html.replace(/\\{#each\\s+([\\s\\S]*?)\\s+as\\s+([A-Za-z_$][\\w$]*)(?:\\s*,\\s*[A-Za-z_$][\\w$]*)?\\s*\\}([\\s\\S]*?)\\{\\/each\\}/g, (_m, expr, itemVar, body) => {
+    let arr = [];
+    try { arr = Function('__s', 'with(__s){return (' + expr + ')}')(scope) || []; } catch { arr = []; }
+    if (!Array.isArray(arr)) return '';
+    return arr.map((it) => body.replace(/\\{\\s*([^}]+)\\s*\\}/g, (_im, inner) => {
+      try {
+        const sub = Object.assign({}, scope, { [itemVar]: it });
+        return esc(Function('__s', 'with(__s){return (' + inner + ')}')(sub));
+      } catch { return ''; }
+    })).join('');
+  });
+  html = html.replace(/\\{#if\\s+([\\s\\S]*?)\\}([\\s\\S]*?)\\{\\/if\\}/g, (_m, cond, body) => {
+    const parts = body.split(/\\{:else\\}/);
+    let ok = false;
+    try { ok = Boolean(Function('__s', 'with(__s){return (' + cond + ')}')(scope)); } catch { ok = false; }
+    return ok ? parts[0] : (parts[1] || '');
+  });
+  html = html.replace(/\\bon:([a-zA-Z]+)\\s*=\\s*\\{\\s*([^}]+)\\s*\\}/g, (_m, evt, expr) => {
+    const idx = handlers.length;
+    handlers.push({ evt, expr });
+    return 'data-sv-on="' + idx + '"';
+  });
+  html = html.replace(/\\{\\s*@html\\s+([^}]+)\\s*\\}/g, (_m, expr) => {
+    try { return String(Function('__s', 'with(__s){return (' + expr + ')}')(scope) || ''); } catch { return ''; }
+  });
+  html = html.replace(/\\{\\s*([^#/}:][^}]*)\\s*\\}/g, (_m, expr) => {
+    try {
+      const val = Function('__s', 'with(__s){return (' + expr + ')}')(scope);
+      return val && val.__isSvelteComponent ? '<div data-sv-child></div>' : esc(val);
+    } catch { return ''; }
+  });
+  return html;
+}
+function __mountSvelte(target, __props = {}) {
+  const root = target || document.body;
+  const __renderHandlers = [];
+  const __runUpdate = () => {
+    __renderHandlers.length = 0;
+    const __scope = { ${scopeEntries} };
+    root.innerHTML = __compileSvelteMarkup(${JSON.stringify(templateHtml)}, __scope, __renderHandlers);
+    for (let i = 0; i < __renderHandlers.length; i++) {
+      const h = __renderHandlers[i];
+      const el = root.querySelector('[data-sv-on="' + i + '"]');
+      if (!el) continue;
+      el.addEventListener(h.evt, (event) => {
+        try {
+          const fn = Function('__s', 'event', 'with(__s){const __r = (' + h.expr + '); if (typeof __r === "function") return __r(event); return __r;}');
+          fn(__scope, event);
+        } catch {}
+        __runUpdate();
+      });
+    }
+  };
+  ${logic}
+  __runUpdate();
+  return { $destroy() { root.innerHTML = ''; }, $set() { __runUpdate(); } };
+}
+function ${compName}(optionsOrTarget, props) {
+  if (optionsOrTarget && optionsOrTarget.target) {
+    return __mountSvelte(optionsOrTarget.target, optionsOrTarget.props || {});
+  }
+  return __mountSvelte(optionsOrTarget, props || {});
+}
+${compName}.__isSvelteComponent = true;
+${compName}.mount = __mountSvelte;
+export default ${compName};
+`;
+  return { code, cssChunks };
+}
+
+function compileAstroToModule(
+  filePath: string,
+  rawAstro: string,
+): { code: string; cssChunks: string[] } {
+  const cssChunks: string[] = [];
+  let src = rawAstro;
+  let frontmatter = '';
+  const fmMatch = src.match(/^\s*---\r?\n([\s\S]*?)\r?\n---\s*/);
+  if (fmMatch) {
+    frontmatter = fmMatch[1] || '';
+    src = src.slice(fmMatch[0].length);
+  }
+
+  src = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, body: string) => {
+    const trimmed = (body || '').trim();
+    if (trimmed) cssChunks.push(trimmed);
+    return '';
+  });
+
+  // Preserve inline client scripts to run after mount
+  const clientScripts: string[] = [];
+  src = src.replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (_m, body: string) => {
+    const trimmed = (body || '').trim();
+    if (trimmed) clientScripts.push(trimmed);
+    return '';
+  });
+
+  const cleanTemplate = src
+    .replace(/<slot\s*\/?>/gi, '')
+    .replace(/<\s*\/?\s*(?:Layout|BaseLayout|MainLayout|Fragment)\b[^>]*>/gi, '')
+    .trim();
+
+  const vars: string[] = [];
+  const fmCleaned = frontmatter
+    .replace(/(?:^|\n)[ \t]*import\s+(?:type\s+)?(?:[\s\S]*?\bfrom\s*)?['"][^'"]+['"];?/g, '')
+    .replace(/\binterface\s+[A-Za-z_$][\w$]*\s*\{[\s\S]*?\}/g, '')
+    .replace(/\btype\s+[A-Za-z_$][\w$]*\s*=[\s\S]*?;/g, '');
+  for (const line of fmCleaned.split(/\r?\n/)) {
+    const m = line.trim().match(/^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(.+?);?$/);
+    if (m && !/Astro\./.test(m[2])) {
+      vars.push(`const ${m[1]} = ${m[2]};`);
+    }
+  }
+
+  const compName =
+    (filePath.split('/').pop()?.replace(/\.astro$/i, '') || 'AstroPage').replace(/[^A-Za-z0-9_$]/g, '') ||
+    'AstroPage';
+
+  const code = `
+const Astro = { props: {}, url: new URL(typeof location !== 'undefined' ? location.href : 'http://localhost/') };
+const __astroVars = {};
+try {
+  ${vars.join('\n  ')}
+  ${vars.map((v) => { const nm = v.split(/\s+/)[1]; return nm ? `__astroVars[${JSON.stringify(nm)}] = ${nm};` : ''; }).join('\n  ')}
+} catch {}
+export function mount(target) {
+  const root = target || document.body;
+  const esc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let html = ${JSON.stringify(cleanTemplate)};
+  html = html.replace(/\\{\\s*([A-Za-z_$][\\w$.]*)\\s*\\}/g, (_m, expr) => {
+    try {
+      const val = Function('__s', 'with(__s){return (' + expr + ')}')(Object.assign({ Astro }, __astroVars));
+      return val == null ? '' : esc(val);
+    } catch { return ''; }
+  });
+  root.innerHTML = html;
+  ${clientScripts.map((sc) => `try { (function(){ ${sc} })(); } catch {}`).join('\n  ')}
+}
+const ${compName} = { __isAstroComponent: true, mount };
+export default ${compName};
+`;
+  return { code, cssChunks };
+}
+
+function compileMdxToReactModule(rawMdx: string): string {
+  const strippedFrontmatter = rawMdx.replace(/^\s*---\r?\n[\s\S]*?\r?\n---\s*/, '');
+  const withoutExports = strippedFrontmatter
+    .replace(/^[ \t]*import\s+[\s\S]*?from\s+['"][^'"]+['"];?[ \t]*$/gm, '')
+    .replace(/^[ \t]*export\s+const\s+[\s\S]*?;\s*$/gm, '');
+  const renderedHtml = renderSafeMarkdownToHtml(withoutExports);
+  return `
+import React from 'react';
+const __mdxHtml = ${JSON.stringify(renderedHtml)};
+export default function MDXContent(props) {
+  return React.createElement('article', {
+    className: 'lostatom-mdx-preview',
+    style: { maxWidth: '780px', margin: '0 auto', padding: '28px 20px', fontFamily: 'system-ui, -apple-system, sans-serif', lineHeight: 1.65, color: '#18181b' },
+    dangerouslySetInnerHTML: { __html: __mdxHtml },
+    ...(props || {}),
+  });
+}
+`;
+}
+
+function transformImportMetaGlob(
+  filePath: string,
+  code: string,
+  fileMap: Map<string, VirtualBundleFile>,
+): string {
+  if (!code.includes('import.meta.glob')) return code;
+
+  const dir = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '';
+  const resolveGlobBase = (pattern: string): string => {
+    const clean = pattern.replace(/^\.\//, '');
+    if (pattern.startsWith('/')) return sanitizeVirtualPath(pattern);
+    if (!dir) return sanitizeVirtualPath(clean);
+    const parts = `${dir}/${clean}`.split('/');
+    const out: string[] = [];
+    for (const p of parts) {
+      if (!p || p === '.') continue;
+      if (p === '..') out.pop();
+      else out.push(p);
+    }
+    return out.join('/');
+  };
+
+  const toRelativeGlobKey = (targetPath: string, patternPrefixIsRoot: boolean): string => {
+    if (patternPrefixIsRoot) return `/${targetPath}`;
+    const fromParts = dir ? dir.split('/').filter(Boolean) : [];
+    const toParts = targetPath.split('/').filter(Boolean);
+    let idx = 0;
+    while (idx < fromParts.length && idx < toParts.length && fromParts[idx] === toParts[idx]) {
+      idx++;
+    }
+    const up = fromParts.slice(idx).map(() => '..');
+    const down = toParts.slice(idx);
+    const rel = [...up, ...down].join('/');
+    return rel.startsWith('.') ? rel : `./${rel}`;
+  };
+
+  const expandGlobBraces = (pattern: string): string[] => {
+    const start = pattern.indexOf('{');
+    if (start === -1) return [pattern];
+    let depth = 0;
+    let end = -1;
+    const parts: string[] = [];
+    let partStart = start + 1;
+    for (let i = start; i < pattern.length; i++) {
+      const ch = pattern[i];
+      if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          parts.push(pattern.slice(partStart, i));
+          end = i;
+          break;
+        }
+      } else if (ch === ',' && depth === 1) {
+        parts.push(pattern.slice(partStart, i));
+        partStart = i + 1;
+      }
+    }
+    if (end === -1) return [pattern];
+    const prefix = pattern.slice(0, start);
+    const suffix = pattern.slice(end + 1);
+    const results: string[] = [];
+    for (const part of parts) {
+      for (const expanded of expandGlobBraces(`${prefix}${part}${suffix}`)) {
+        results.push(expanded);
+      }
+    }
+    return results;
+  };
+
+  const globToRegex = (glob: string): RegExp => {
+    let re = '^';
+    for (let i = 0; i < glob.length; i++) {
+      const ch = glob[i];
+      if (ch === '*' && glob[i + 1] === '*') {
+        re += '.*';
+        i++;
+        if (glob[i + 1] === '/') i++;
+      } else if (ch === '*') {
+        re += '[^/]*';
+      } else if (ch === '?') {
+        re += '[^/]';
+      } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+        re += '\\' + ch;
+      } else {
+        re += ch;
+      }
+    }
+    return new RegExp(`${re}$`, 'i');
+  };
+
+  return code.replace(
+    /import\.meta\.glob(?:<[^>]+>)?\s*\(\s*(\[[^\]]+\]|['"][^'"]+['"])(?:\s*,\s*(\{[\s\S]*?\}))?\s*\)/g,
+    (_full, rawPatterns: string, rawOpts?: string) => {
+      const patterns = Array.from(rawPatterns.matchAll(/['"]([^'"]+)['"]/g)).map((m) => m[1]);
+      const isEager = Boolean(rawOpts && /\beager\s*:\s*true\b/.test(rawOpts));
+      const isRaw = Boolean(rawOpts && /\b(?:as\s*:\s*['"]raw['"]|query\s*:\s*['"]\?raw['"])/.test(rawOpts));
+      const isUrl = Boolean(rawOpts && /\b(?:as\s*:\s*['"]url['"]|query\s*:\s*['"]\?url['"])/.test(rawOpts));
+      const defaultOnly = Boolean(rawOpts && /\bimport\s*:\s*['"]default['"]/.test(rawOpts));
+      const usesRootKeys = patterns.some((p) => !p.startsWith('!') && p.startsWith('/'));
+
+      const includeRegexes: RegExp[] = [];
+      const excludeRegexes: RegExp[] = [];
+      for (const p of patterns) {
+        const neg = p.startsWith('!');
+        const norm = resolveGlobBase(neg ? p.slice(1) : p);
+        for (const exp of expandGlobBraces(norm)) {
+          if (neg) excludeRegexes.push(globToRegex(exp));
+          else includeRegexes.push(globToRegex(exp));
+        }
+      }
+
+      const matchedPaths: string[] = [];
+      for (const candidate of fileMap.keys()) {
+        if (candidate === filePath) continue;
+        if (includeRegexes.some((rx) => rx.test(candidate)) && !excludeRegexes.some((rx) => rx.test(candidate))) {
+          matchedPaths.push(candidate);
+        }
+      }
+      matchedPaths.sort();
+
+      const suffix = isRaw ? '?raw' : isUrl ? '?url' : '';
+      if (isEager) {
+        if (matchedPaths.length === 0) return '({})';
+        return `(${JSON.stringify(
+          Object.fromEntries(
+            matchedPaths.map((p) => {
+              const key = toRelativeGlobKey(p, usesRootKeys);
+              const f = fileMap.get(p);
+              if (isRaw) return [key, f?.content || ''];
+              if (isUrl) return [key, f?.dataUrl || `/${p}`];
+              if (p.endsWith('.json') && f?.content) {
+                try {
+                  return [key, JSON.parse(f.content)];
+                } catch {
+                  return [key, {}];
+                }
+              }
+              return [key, defaultOnly ? null : { default: null }];
+            }),
+          ),
+        )})`;
+      }
+
+      const entries = matchedPaths.map((p) => {
+        const key = toRelativeGlobKey(p, usesRootKeys);
+        const impSpec = `/${p}${suffix}`;
+        return `${JSON.stringify(key)}: () => import(${JSON.stringify(impSpec)})`;
+      });
+      return `({ ${entries.join(', ')} })`;
+    },
+  );
 }
 
 function hoistCssAtImports(rawCss: string): string {
@@ -1043,7 +1688,7 @@ function pickHtmlEntry(
     if (match) return match;
   }
 
-  if (requestedEntryPath && /\.(tsx?|jsx|mts|cts|mjs|js|vue)$/i.test(requestedEntryPath)) {
+  if (requestedEntryPath && /\.(tsx?|jsx|mts|cts|mjs|js|vue|svelte|astro|mdx)$/i.test(requestedEntryPath)) {
     return (
       htmlFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
       htmlFiles.find((f) => f.path.toLowerCase() === 'public/index.html')
@@ -1100,16 +1745,17 @@ function pickCodeEntry(
     return false;
   };
 
-  if (requestedEntryPath && /\.(tsx?|jsx|mts|cts|mjs|js|vue)$/i.test(requestedEntryPath)) {
+  if (requestedEntryPath && /\.(tsx?|jsx|mts|cts|mjs|js|vue|svelte|astro|mdx)$/i.test(requestedEntryPath)) {
     const reqClean = sanitizeVirtualPath(requestedEntryPath);
     const reqHit =
       fileMap.get(reqClean) || fileMap.get(lowerMap.get(reqClean.toLowerCase()) || '');
     if (reqHit && !reqHit.isBinary) {
       const isMainStyle = /(^|\/)(?:main|index)\.(tsx?|jsx|mts|mjs|js)$/i.test(reqHit.path);
+      const wrapSfc = /\.(?:svelte|astro|mdx)$/i.test(reqHit.path);
       return {
         entryFile: reqHit,
         extraEntryFiles: [],
-        wrapAsAppDefault: !isMainStyle && shouldWrapFileAsAppDefault(reqHit),
+        wrapAsAppDefault: wrapSfc || (!isMainStyle && shouldWrapFileAsAppDefault(reqHit)),
         htmlScriptSrcs,
       };
     }
@@ -1248,14 +1894,23 @@ function pickCodeEntry(
     'App.jsx',
     'src/App.vue',
     'App.vue',
+    'src/App.svelte',
+    'App.svelte',
+    'src/routes/+page.svelte',
+    'src/pages/index.astro',
+    'pages/index.astro',
     'src/app/page.tsx',
     'app/page.tsx',
     'src/app/page.jsx',
     'app/page.jsx',
+    'src/app/page.mdx',
+    'app/page.mdx',
     'src/pages/index.tsx',
     'pages/index.tsx',
     'src/pages/index.jsx',
     'pages/index.jsx',
+    'src/pages/index.mdx',
+    'pages/index.mdx',
   ];
   for (const p of appCandidates) {
     const exact = fileMap.get(p) || fileMap.get(lowerMap.get(p.toLowerCase()) || '');
@@ -1301,7 +1956,7 @@ function pickCodeEntry(
     !/(?:^|\/)(?:server|backend|api|scripts)\//i.test(f.path);
 
   const firstTsxOrJsx = Array.from(fileMap.values()).find(
-    (f) => isClientCandidate(f) && /\.(tsx|jsx|vue)$/i.test(f.path),
+    (f) => isClientCandidate(f) && /\.(tsx|jsx|vue|svelte|astro|mdx)$/i.test(f.path),
   );
   if (firstTsxOrJsx) {
     return {
@@ -1364,7 +2019,7 @@ export async function bundleWorkspaceWithEsbuild(
           file: 'workspace',
           line: 1,
           column: 1,
-          text: 'Could not find a .tsx, .ts, .jsx, .js, or .vue entry file (e.g. index.tsx, src/main.tsx, or App.tsx).',
+          text: 'Could not find a .tsx, .ts, .jsx, .js, .vue, .svelte, .astro, or .mdx entry file.',
         },
       ],
     };
@@ -1536,7 +2191,7 @@ export async function bundleWorkspaceWithEsbuild(
     react: `https://esm.sh/react@${reactVer}`,
     'react/': `https://esm.sh/react@${reactVer}/`,
     'react-dom': `https://esm.sh/react-dom@${reactDomVer}?deps=react@${reactVer}`,
-    'react-dom/': `https://esm.sh/react-dom@${reactDomVer}/?deps=react@${reactVer}`,
+    'react-dom/': `https://esm.sh/react-dom@${reactDomVer}/`,
     'react-dom/client': `https://esm.sh/react-dom@${reactDomVer}/client?deps=react@${reactVer}`,
   });
 
@@ -1569,13 +2224,39 @@ export async function bundleWorkspaceWithEsbuild(
     };
   }
 
-  const bareSpecifiers = new Set<string>([
-    'react',
-    'react/jsx-runtime',
-    'react/jsx-dev-runtime',
-    'react-dom',
-    'react-dom/client',
-  ]);
+  const isVueEntry = /\.vue$/i.test(entryFile.path) || Boolean(pkgDeps.vue);
+  const isSvelteEntry = /\.svelte$/i.test(entryFile.path);
+  const isAstroEntry = /\.astro$/i.test(entryFile.path);
+  const hasSvelteFiles = Array.from(fileMap.values()).some((f) => !f.isBinary && /\.svelte$/i.test(f.path));
+  const isPreactApp = Boolean(pkgDeps.preact && !pkgDeps.react);
+  const isSolidApp = Boolean(pkgDeps['solid-js'] && !pkgDeps.react);
+  const hasReact =
+    !isPreactApp &&
+    !isSolidApp &&
+    !isVueEntry &&
+    !isSvelteEntry &&
+    !isAstroEntry &&
+    (Boolean(pkgDeps.react || pkgDeps['react-dom']) ||
+      Array.from(fileMap.values()).some(
+        (f) => !f.isBinary && /\.(tsx|jsx|mdx)$/i.test(f.path),
+      ));
+
+  const bareSpecifiers = new Set<string>();
+  if (hasReact) {
+    bareSpecifiers.add('react');
+    bareSpecifiers.add('react/jsx-runtime');
+    bareSpecifiers.add('react/jsx-dev-runtime');
+    bareSpecifiers.add('react-dom');
+    bareSpecifiers.add('react-dom/client');
+  } else if (isPreactApp) {
+    bareSpecifiers.add('preact');
+    bareSpecifiers.add('preact/jsx-runtime');
+    bareSpecifiers.add('preact/jsx-dev-runtime');
+  } else if (isSolidApp) {
+    bareSpecifiers.add('solid-js');
+    bareSpecifiers.add('solid-js/web');
+    bareSpecifiers.add('solid-js/h');
+  }
   const stubbedNodeWarnings = new Set<string>();
   const extraCssChunks: string[] = [];
 
@@ -1583,7 +2264,6 @@ export async function bundleWorkspaceWithEsbuild(
   const VIRTUAL_INLINE_ENTRY_PATH = '__draftline_inline_html_module__.tsx';
   const nodeStubNamedExports = collectNodeStubNamedExports(fileMap);
 
-  const isVueEntry = /\.vue$/i.test(entryFile.path) || Boolean(pkgDeps.vue);
   if (isVueEntry) {
     bareSpecifiers.add('vue');
   }
@@ -1692,7 +2372,10 @@ export async function bundleWorkspaceWithEsbuild(
           if (SAFE_NPM_SPEC_RE.test(cleanSpec)) {
             const rootPkg = getPackageRootName(cleanSpec);
             const ver = pkgDeps[rootPkg];
-            const subPath = cleanSpec.slice(rootPkg.length);
+            let subPath = cleanSpec.slice(rootPkg.length);
+            if (/^@fontsource(?:-variable)?\//i.test(rootPkg) && !subPath) {
+              subPath = '/index.css';
+            }
             const pinnedPkg = ver ? `${rootPkg}@${ver}` : rootPkg;
             const querySuffix = queryStr ? `?${queryStr}` : '';
             return {
@@ -1703,11 +2386,26 @@ export async function bundleWorkspaceWithEsbuild(
           return { path: trimmedPath, external: true };
         }
 
-        if (cleanSpec.startsWith('node:') || NODE_BUILTIN_MODULES.has(cleanSpec)) {
+        if (cleanSpec.startsWith('virtual:')) {
           stubbedNodeWarnings.add(
-            `Node module "${args.path}" imported in browser preview (${importerPath || entryFile.path}) was stubbed.`,
+            `Vite virtual module "${cleanSpec}" was shimmed for browser preview.`,
+          );
+          return { path: cleanSpec, namespace: 'virtual-vite-module' };
+        }
+
+        if (
+          cleanSpec.startsWith('node:') ||
+          cleanSpec.startsWith('bun:') ||
+          NODE_BUILTIN_MODULES.has(cleanSpec)
+        ) {
+          stubbedNodeWarnings.add(
+            `Runtime module "${args.path}" imported in browser preview (${importerPath || entryFile.path}) was stubbed.`,
           );
           return { path: cleanSpec, namespace: 'virtual-node-stub' };
+        }
+
+        if (hasSvelteFiles && (cleanSpec === 'svelte' || cleanSpec === 'svelte/store')) {
+          return { path: cleanSpec, namespace: 'virtual-svelte-shim' };
         }
 
         if (NEXT_SHIM_SPECIFIERS.has(cleanSpec)) {
@@ -1736,13 +2434,141 @@ export async function bundleWorkspaceWithEsbuild(
         if (
           /\.(css|scss|less)$/i.test(cleanSpec) ||
           /^swiper\/css(?:\/|$)/i.test(cleanSpec) ||
-          /^animate\.css$/i.test(cleanSpec)
+          /^@fontsource(?:-variable)?\//i.test(cleanSpec) ||
+          /^(?:animate\.css|normalize\.css|modern-normalize|sanitize\.css|reset-css|water\.css|mvp\.css|tachyons|@picocss\/pico|sakura\.css|simpledotcss|chota|bulma|milligram|purecss|basscss|open-props)(?:\/|$)/i.test(
+            cleanSpec,
+          )
         ) {
           return { path: cleanSpec, namespace: 'virtual-npm-css' };
         }
 
         bareSpecifiers.add(cleanSpec);
         return { path: cleanSpec, external: true };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'virtual-vite-module' }, (args) => {
+        const modId = args.path;
+        // CSS-only Vite virtual modules (e.g., virtual:uno.css, virtual:windi.css)
+        if (/\.css$/i.test(modId)) {
+          return { contents: 'export default {};', loader: 'js' };
+        }
+        // PWA register virtual module shims
+        if (/^virtual:pwa-register/i.test(modId)) {
+          return {
+            contents: `
+export function registerSW() { return async function() {}; }
+export function useRegisterSW() {
+  return {
+    needRefresh: [false, () => {}],
+    offlineReady: [false, () => {}],
+    updateServiceWorker: async () => {},
+  };
+}
+export default { registerSW, useRegisterSW };
+`,
+            loader: 'js',
+          };
+        }
+        // Synthesize virtual:rooms directly from public/levels/*/level.json (safe JSON parsing only)
+        if (modId === 'virtual:rooms') {
+          let firstSlug = '';
+          const viteCfg =
+            fileMap.get('vite.config.ts') ||
+            fileMap.get('vite.config.js') ||
+            fileMap.get('vite.config.mjs');
+          if (viteCfg && !viteCfg.isBinary) {
+            const fm = viteCfg.content.match(/\bFIRST\s*=\s*['"]([a-z0-9_-]+)['"]/i);
+            if (fm) firstSlug = fm[1];
+          }
+          const rooms: Array<Record<string, unknown>> = [];
+          for (const [fPath, fObj] of fileMap.entries()) {
+            if (fObj.isBinary) continue;
+            const m = fPath.match(/^(?:public\/)?levels\/([^/]+)\/level\.json$/i);
+            if (!m) continue;
+            const slug = m[1];
+            try {
+              const l = JSON.parse(fObj.content) as {
+                title?: string;
+                description?: string;
+                author?: string;
+                difficulty?: string;
+                estimatedMinutes?: number;
+                cover?: string;
+                views?: Array<{ layers?: Array<{ src?: string }> }>;
+              };
+              const rawCover = l.cover || l.views?.[0]?.layers?.[0]?.src || '';
+              const cover = rawCover
+                ? rawCover.startsWith('/') || /^(?:data:|https?:)/i.test(rawCover)
+                  ? rawCover
+                  : `/levels/${slug}/${rawCover}`
+                : '';
+              rooms.push({
+                slug,
+                title: l.title || slug,
+                description: l.description || '',
+                author: l.author || '',
+                difficulty: l.difficulty || 'medium',
+                minutes: typeof l.estimatedMinutes === 'number' ? l.estimatedMinutes : 10,
+                cover,
+              });
+            } catch {
+              // Skip malformed level.json
+            }
+          }
+          rooms.sort((a, b) => {
+            const aFirst = a.slug === firstSlug ? 1 : 0;
+            const bFirst = b.slug === firstSlug ? 1 : 0;
+            if (aFirst !== bFirst) return bFirst - aFirst;
+            return String(a.title || '').localeCompare(String(b.title || ''));
+          });
+          return {
+            contents: `export const small = [];\nexport default ${JSON.stringify(rooms)};\n`,
+            loader: 'js',
+          };
+        }
+
+        // Generic fallback for any other Vite virtual:* module: scan fileMap for named imports
+        const namedSet = new Set<string>();
+        const calledSet = new Set<string>();
+        const escMod = modId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const impRe = new RegExp(
+          `import\\s+(?:[A-Za-z_$][\\w$]*\\s*,\\s*)?\\{([^}]+)\\}\\s+from\\s*['"]${escMod}['"]`,
+          'g',
+        );
+        for (const fObj of fileMap.values()) {
+          if (fObj.isBinary || !/\.(?:tsx?|jsx?|mts|mjs|js|vue|svelte)$/i.test(fObj.path)) continue;
+          let mm: RegExpExecArray | null;
+          impRe.lastIndex = 0;
+          while ((mm = impRe.exec(fObj.content)) !== null) {
+            for (const part of mm[1].split(',')) {
+              const cleaned = part.trim().replace(/^type\s+/, '');
+              if (!cleaned) continue;
+              const [origRaw, aliasRaw] = cleaned.split(/\s+as\s+/);
+              const orig = origRaw?.trim() || '';
+              const local = aliasRaw?.trim() || orig;
+              if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(orig) && orig !== 'default') {
+                namedSet.add(orig);
+                if (
+                  /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(local) &&
+                  new RegExp(`\\b${local}\\s*\\(`).test(fObj.content)
+                ) {
+                  calledSet.add(orig);
+                }
+              }
+            }
+          }
+        }
+        const namedExports = Array.from(namedSet)
+          .map((id) =>
+            calledSet.has(id)
+              ? `export function ${id}() { return undefined; }`
+              : `export const ${id} = [];`,
+          )
+          .join('\n');
+        return {
+          contents: `${namedExports}\nexport default [];\n`,
+          loader: 'js',
+        };
       });
 
       build.onLoad({ filter: /.*/, namespace: 'virtual-node-stub' }, (args) => {
@@ -1884,7 +2710,24 @@ export default function Image({ src, alt = '', width, height, fill, priority, qu
             loader: 'js',
           };
         }
-        if (args.path === 'next/navigation' || args.path === 'next/router') {
+        if (args.path === 'next/og') {
+          return {
+            contents: `
+export class ImageResponse extends Response {
+  constructor(_jsx, init) {
+    super('', { status: 200, headers: { 'content-type': 'image/png', ...((init && init.headers) || {}) } });
+  }
+}
+export default { ImageResponse };
+`,
+            loader: 'js',
+          };
+        }
+        if (
+          args.path === 'next/navigation' ||
+          args.path === 'next/router' ||
+          args.path === 'next/compat/router'
+        ) {
           return {
             contents: `
 export function useRouter() {
@@ -2032,6 +2875,62 @@ export const Orbitron = fontProxy.Orbitron;
         };
       });
 
+      build.onLoad({ filter: /.*/, namespace: 'virtual-svelte-shim' }, (args) => {
+        if (args.path === 'svelte/store') {
+          return {
+            contents: `
+export function writable(initial) {
+  let value = initial;
+  const subs = new Set();
+  const notify = () => subs.forEach((fn) => { try { fn(value); } catch {} });
+  return {
+    subscribe(fn) { fn(value); subs.add(fn); return () => subs.delete(fn); },
+    set(v) { value = v; notify(); },
+    update(updater) { value = updater(value); notify(); },
+  };
+}
+export function readable(initial, start) {
+  const store = writable(initial);
+  if (typeof start === 'function') { try { start(store.set); } catch {} }
+  return { subscribe: store.subscribe };
+}
+export function derived(stores, fn) {
+  const list = Array.isArray(stores) ? stores : [stores];
+  return readable(undefined, (set) => {
+    const vals = new Array(list.length);
+    const update = () => set(Array.isArray(stores) ? fn(vals) : fn(vals[0]));
+    list.forEach((s, i) => { if (s && s.subscribe) s.subscribe((v) => { vals[i] = v; update(); }); });
+  });
+}
+export function get(store) {
+  let val;
+  if (store && store.subscribe) { const unsub = store.subscribe((v) => { val = v; }); if (typeof unsub === 'function') unsub(); }
+  return val;
+}
+`,
+            loader: 'js',
+          };
+        }
+        return {
+          contents: `
+const __ctx = new Map();
+export function onMount(fn) { if (typeof fn === 'function') Promise.resolve().then(() => { try { fn(); } catch {} }); }
+export function onDestroy() {}
+export function beforeUpdate() {}
+export function afterUpdate() {}
+export async function tick() { await Promise.resolve(); }
+export function createEventDispatcher() { return () => {}; }
+export function setContext(k, v) { __ctx.set(k, v); return v; }
+export function getContext(k) { return __ctx.get(k); }
+export function hasContext(k) { return __ctx.has(k); }
+export function mount(Comp, opts) { if (Comp && Comp.mount) return Comp.mount(opts && opts.target, opts && opts.props); return null; }
+export function unmount(inst) { if (inst && inst.$destroy) inst.$destroy(); }
+export default {};
+`,
+          loader: 'js',
+        };
+      });
+
       build.onLoad({ filter: /.*/, namespace: 'virtual-rrdom-proxy' }, (args) => {
         const rootPkg = args.path;
         const ver = pkgDeps[rootPkg];
@@ -2124,6 +3023,8 @@ export default class VirtualNpmWorker extends Worker {
         } else if (rootPkg === 'swiper' && /^\/css\/([a-z0-9-]+)$/i.test(subPath)) {
           const mod = subPath.slice('/css/'.length);
           subPath = `/modules/${mod}.min.css`;
+        } else if (/^@fontsource(?:-variable)?\//i.test(rootPkg) && !subPath) {
+          subPath = '/index.css';
         } else if (!subPath && !/\.(css|scss|less)$/i.test(rootPkg)) {
           subPath = '';
         }
@@ -2226,11 +3127,64 @@ if (RootComp && mountNode) {
 `;
           return { contents: code, loader: 'js' };
         }
+        if (/\.svelte$/i.test(entryFile.path) || /\.astro$/i.test(entryFile.path)) {
+          const code = `
+import * as EntryMod from ${JSON.stringify(importTarget)};
+const RootComp = EntryMod.default || EntryMod;
+const mountNode = document.getElementById('app') || document.getElementById('root') || document.body.appendChild(document.createElement('div'));
+if (RootComp && typeof RootComp.mount === 'function' && mountNode) {
+  RootComp.mount(mountNode);
+} else if (typeof RootComp === 'function' && mountNode) {
+  RootComp({ target: mountNode });
+}
+`;
+          return { contents: code, loader: 'js' };
+        }
+        if (isPreactApp) {
+          const code = `
+import { render, h } from 'preact';
+import * as EntryMod from ${JSON.stringify(importTarget)};
+const RootComp = EntryMod.default || EntryMod.App || EntryMod;
+const mountNode = document.getElementById('app') || document.getElementById('root') || document.body.appendChild(document.createElement('div'));
+if (typeof RootComp === 'function' && mountNode && !mountNode.hasChildNodes()) {
+  render(h(RootComp, null), mountNode);
+}
+`;
+          return { contents: code, loader: 'js' };
+        }
+        if (isSolidApp) {
+          const code = `
+import { render } from 'solid-js/web';
+import * as EntryMod from ${JSON.stringify(importTarget)};
+const RootComp = EntryMod.default || EntryMod.App || EntryMod;
+const mountNode = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(document.createElement('div'));
+if (typeof RootComp === 'function' && mountNode && !mountNode.hasChildNodes()) {
+  render(() => RootComp({}), mountNode);
+}
+`;
+          return { contents: code, loader: 'js' };
+        }
+        // Detect sibling Next.js App Router layout.tsx so global CSS & theme wrappers render
+        let nextLayoutImport = '';
+        let nextLayoutWrapStart = '';
+        let nextLayoutWrapEnd = '';
+        if (/(?:^|\/)app\/page\.(?:tsx|jsx|mdx)$/i.test(entryFile.path)) {
+          const dirPrefix = entryFile.path.slice(0, entryFile.path.lastIndexOf('/') + 1);
+          const layoutCandidate =
+            fileMap.get(`${dirPrefix}layout.tsx`) ||
+            fileMap.get(`${dirPrefix}layout.jsx`);
+          if (layoutCandidate && !layoutCandidate.isBinary) {
+            nextLayoutImport = `import * as NextLayoutMod from ${JSON.stringify(`./${layoutCandidate.path}`)};\n`;
+            nextLayoutWrapStart = `NextLayoutMod.default ? React.createElement(NextLayoutMod.default, null, `;
+            nextLayoutWrapEnd = `) : `;
+          }
+        }
         const code = `
 import React from 'react';
 import * as ReactDOMClient from 'react-dom/client';
 import * as ReactDOMLegacy from 'react-dom';
 import * as EntryMod from ${JSON.stringify(importTarget)};
+${nextLayoutImport}
 
 class PreviewErrorBoundary extends React.Component {
   constructor(props) {
@@ -2284,7 +3238,9 @@ const findExportedComponent = (mod) => {
 const RootComponent = findExportedComponent(EntryMod);
 const mountNode = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(document.createElement('div'));
 if (RootComponent && mountNode && !mountNode.hasChildNodes()) {
-  const el = React.createElement(PreviewErrorBoundary, null, React.createElement(RootComponent));
+  const inner = React.createElement(RootComponent);
+  const appNode = ${nextLayoutImport ? `${nextLayoutWrapStart}inner${nextLayoutWrapEnd}inner` : 'inner'};
+  const el = React.createElement(PreviewErrorBoundary, null, appNode);
   if (typeof ReactDOMClient.createRoot === 'function') {
     ReactDOMClient.createRoot(mountNode).render(el);
   } else if (typeof ReactDOMLegacy.render === 'function') {
@@ -2370,7 +3326,34 @@ export default svgUri;
             if (sanitized.detectedTailwind) usesTailwind = true;
             if (sanitized.css.trim()) extraCssChunks.push(sanitized.css);
           }
+          return {
+            contents: transformImportMetaGlob(file.path, compiled.code, fileMap),
+            loader: 'ts',
+          };
+        }
+        if (lower.endsWith('.svelte')) {
+          const compiled = compileSvelteToModule(file.path, file.content);
+          for (const cssBody of compiled.cssChunks) {
+            const sanitized = sanitizeCssForEsbuild(cssBody);
+            if (sanitized.detectedTailwind) usesTailwind = true;
+            if (sanitized.css.trim()) extraCssChunks.push(sanitized.css);
+          }
+          return {
+            contents: transformImportMetaGlob(file.path, compiled.code, fileMap),
+            loader: 'ts',
+          };
+        }
+        if (lower.endsWith('.astro')) {
+          const compiled = compileAstroToModule(file.path, file.content);
+          for (const cssBody of compiled.cssChunks) {
+            const sanitized = sanitizeCssForEsbuild(cssBody);
+            if (sanitized.detectedTailwind) usesTailwind = true;
+            if (sanitized.css.trim()) extraCssChunks.push(sanitized.css);
+          }
           return { contents: compiled.code, loader: 'ts' };
+        }
+        if (lower.endsWith('.mdx')) {
+          return { contents: compileMdxToReactModule(file.content), loader: 'js' };
         }
         if (lower.endsWith('.json') || lower.endsWith('.gltf')) {
           return { contents: file.content, loader: 'json' };
@@ -2382,27 +3365,25 @@ export default svgUri;
           };
         }
         if (lower.endsWith('.tsx')) {
-          return { contents: file.content, loader: 'tsx' };
+          return { contents: transformImportMetaGlob(file.path, file.content, fileMap), loader: 'tsx' };
         }
         if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
-          return { contents: file.content, loader: 'ts' };
+          return { contents: transformImportMetaGlob(file.path, file.content, fileMap), loader: 'ts' };
         }
         if (lower.endsWith('.jsx')) {
-          return { contents: file.content, loader: 'jsx' };
+          return { contents: transformImportMetaGlob(file.path, file.content, fileMap), loader: 'jsx' };
         }
         if (
-          lower.endsWith('.md') ||
-          lower.endsWith('.txt') ||
-          lower.endsWith('.obj') ||
-          lower.endsWith('.mtl') ||
-          lower.endsWith('.dae')
+          /\.(?:md|txt|obj|mtl|dae|csv|xml|ya?ml|toml|sql|graphql|gql|glsl|vert|frag|wgsl|html?)$/i.test(
+            lower,
+          )
         ) {
           return {
             contents: `export default ${JSON.stringify(file.content)};`,
             loader: 'js',
           };
         }
-        return { contents: file.content, loader: 'js' };
+        return { contents: transformImportMetaGlob(file.path, file.content, fileMap), loader: 'js' };
       });
     },
   };
@@ -2429,7 +3410,7 @@ export default svgUri;
       ...envVars,
     };
 
-    const result = await esbuild.build({
+    const buildOptions: Record<string, unknown> = {
       entryPoints: [esbuildEntry],
       bundle: true,
       write: false,
@@ -2445,7 +3426,14 @@ export default svgUri;
       },
       plugins: [virtualPlugin],
       logLevel: 'silent',
-    });
+    };
+    if (isPreactApp) {
+      buildOptions.jsxImportSource = 'preact';
+    } else if (isSolidApp) {
+      buildOptions.jsxImportSource = 'solid-js';
+    }
+
+    const result = await esbuild.build(buildOptions);
 
     const jsOutput = result.outputFiles.find((f) => f.path.endsWith('.js'));
     const cssOutputs = result.outputFiles.filter((f) => f.path.endsWith('.css'));
@@ -2454,16 +3442,20 @@ export default svgUri;
       [...cssOutputs.map((f) => f.text), ...extraCssChunks].filter(Boolean).join('\n'),
     );
 
-    const importMap: Record<string, string> = buildBaseImportMap();
+    const importMap: Record<string, string> = hasReact ? buildBaseImportMap() : {};
 
-    const sharedDepsQuery = `deps=react@${reactVer},react-dom@${reactDomVer}`;
+    const sharedDepsQuery = hasReact ? `deps=react@${reactVer},react-dom@${reactDomVer}` : '';
+    const appendDeps = (url: string) =>
+      sharedDepsQuery ? `${url}${url.includes('?') ? '&' : '?'}${sharedDepsQuery}` : url;
+
     for (const spec of bareSpecifiers) {
       if (
-        spec === 'react' ||
-        spec === 'react-dom' ||
-        spec === 'react-dom/client' ||
-        spec.startsWith('react/') ||
-        spec.startsWith('react-dom/')
+        hasReact &&
+        (spec === 'react' ||
+          spec === 'react-dom' ||
+          spec === 'react-dom/client' ||
+          spec.startsWith('react/') ||
+          spec.startsWith('react-dom/'))
       ) {
         continue;
       }
@@ -2473,13 +3465,27 @@ export default svgUri;
         importMap['vue/'] = `https://esm.sh/vue@${vueVer}/`;
         continue;
       }
+      if (spec === 'preact' || spec.startsWith('preact/')) {
+        const pVer = pkgDeps.preact || '10';
+        const sub = spec.slice('preact'.length);
+        importMap[spec] = `https://esm.sh/preact@${pVer}${sub}`;
+        importMap['preact/'] = `https://esm.sh/preact@${pVer}/`;
+        continue;
+      }
+      if (spec === 'solid-js' || spec.startsWith('solid-js/')) {
+        const sVer = pkgDeps['solid-js'] || '1';
+        const sub = spec.slice('solid-js'.length);
+        importMap[spec] = `https://esm.sh/solid-js@${sVer}${sub}`;
+        importMap['solid-js/'] = `https://esm.sh/solid-js@${sVer}/`;
+        continue;
+      }
       const rootPkg = getPackageRootName(spec);
       const ver = pkgDeps[rootPkg];
       const subPath = spec.slice(rootPkg.length);
       const pinnedPkg = ver ? `${rootPkg}@${ver}` : rootPkg;
-      importMap[spec] = `https://esm.sh/${pinnedPkg}${subPath}?${sharedDepsQuery}`;
+      importMap[spec] = appendDeps(`https://esm.sh/${pinnedPkg}${subPath}`);
       if (!importMap[`${rootPkg}/`]) {
-        importMap[`${rootPkg}/`] = `https://esm.sh/${pinnedPkg}/?${sharedDepsQuery}`;
+        importMap[`${rootPkg}/`] = `https://esm.sh/${pinnedPkg}/`;
       }
     }
 

@@ -3,6 +3,7 @@ import {
   buildTailwindCdnTag,
   bundleWorkspaceWithEsbuild,
   detectTailwindDarkMode,
+  renderSafeMarkdownToHtml,
   type PreviewBundleError,
   type PreviewBundleFailure,
   type PreviewBundleResult,
@@ -15,6 +16,7 @@ import {
 export {
   buildTailwindCdnTag,
   detectTailwindDarkMode,
+  renderSafeMarkdownToHtml,
 };
 
 export type {
@@ -26,7 +28,7 @@ export type {
   VirtualBundleFile,
 };
 
-const MAX_BUNDLE_CACHE_ENTRIES = 24;
+const MAX_BUNDLE_CACHE_ENTRIES = 48;
 const bundleCache = new Map<string, PreviewBundleResult>();
 const inFlightBuilds = new Map<string, Promise<PreviewBundleResult>>();
 
@@ -110,18 +112,12 @@ export async function bundleWorkspaceForPreview(
 
 export function warmUpServerBundler(): void {
   void getEsbuild()
-    .then((esbuildMod) => {
-      const candidate = esbuildMod as unknown as {
-        transform?: (input: string, opts?: Record<string, unknown>) => Promise<unknown>;
-      };
-      if (typeof candidate.transform === 'function') {
-        return candidate.transform('export const __warm = 1;', { loader: 'js' });
-      }
-      return bundleWorkspaceWithEsbuild(esbuildMod, [
-        { path: 'index.html', content: '<script type="module" src="/main.js"></script>' },
-        { path: 'main.js', content: 'export const __warm = 1;' },
-      ]);
-    })
+    .then((esbuildMod) =>
+      bundleWorkspaceWithEsbuild(esbuildMod, [
+        { path: 'index.html', content: '<script type="module" src="/main.tsx"></script>' },
+        { path: 'main.tsx', content: 'export const __warm = 1;' },
+      ]),
+    )
     .catch(() => {});
 }
 

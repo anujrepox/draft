@@ -418,13 +418,13 @@ runpy.run_path(__dl_entry_path, run_name='__main__')
   }
 }
 
-const INITIAL_INLINE_BINARY_THRESHOLD = 48_000;
+const INITIAL_INLINE_BINARY_THRESHOLD = 128_000;
 const REPEAT_INLINE_BINARY_THRESHOLD = 2_048;
 const CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024;
-const MAX_CONCURRENT_ASSET_UPLOADS = 4;
-const LOCAL_SERVE_TIMEOUT_MS = 10_000;
+const MAX_CONCURRENT_ASSET_UPLOADS = 8;
+const LOCAL_SERVE_TIMEOUT_MS = 30_000;
 const CHUNK_UPLOAD_TIMEOUT_MS = 20_000;
-const EARLY_READY_WAIT_MS = 150;
+const EARLY_READY_WAIT_MS = 40;
 
 const WEB_RENDERABLE_BINARY_RE =
   /\.(png|jpe?g|gif|webp|svg|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|ogg|mov|mp3|wav|m4a|aac|flac|glb|gltf|bin|hdr|exr|wasm)$/i;
@@ -536,7 +536,20 @@ export async function serveWorkspaceLocally(params: {
     ? REPEAT_INLINE_BINARY_THRESHOLD
     : INITIAL_INLINE_BINARY_THRESHOLD;
 
-  const payloadFiles = params.files.map((f) => {
+  const filteredFiles = params.files.filter((f) => {
+    const low = f.path.replace(/\\/g, '/').toLowerCase();
+    return !(
+      low.startsWith('node_modules/') ||
+      low.includes('/node_modules/') ||
+      low.startsWith('.git/') ||
+      low.includes('/.git/') ||
+      low.startsWith('__macosx/') ||
+      low === '.ds_store' ||
+      low.endsWith('/.ds_store')
+    );
+  });
+
+  const payloadFiles = filteredFiles.map((f) => {
     const key = f.path.toLowerCase();
     if (f.isBinary) {
       if (f.dataUrl) {
@@ -1645,3 +1658,122 @@ export async function resetTerminalWorkspaceSession(workspaceId: string): Promis
   }).catch(() => {});
 }
 
+export type RealPreviewPhase =
+  | 'idle'
+  | 'writing'
+  | 'installing'
+  | 'building'
+  | 'starting'
+  | 'ready'
+  | 'error';
+
+export type RealPreviewMode = 'auto' | 'build' | 'dev';
+
+export interface RealPreviewBuildStatus {
+  token: string;
+  phase: RealPreviewPhase;
+  strategy: 'build' | 'dev';
+  framework: string;
+  message: string;
+  logs: string[];
+  error?: string;
+  outputDir?: string;
+  devPort?: number;
+  updatedAt: number;
+  startedAt: number;
+  durationMs?: number;
+}
+
+export interface RealPreviewApiResponse {
+  token: string;
+  previewUrl: string;
+  status: RealPreviewBuildStatus;
+}
+
+export function workspaceHasPackageJson(files: WorkspaceFile[]): boolean {
+  return files.some(
+    (f) => !f.isBinary && f.path.replace(/\\/g, '/').toLowerCase() === 'package.json',
+  );
+}
+
+export async function startRealPreviewBuildApi(params: {
+  files: WorkspaceFile[];
+  token?: string | null;
+  mode?: RealPreviewMode;
+  signal?: AbortSignal;
+}): Promise<RealPreviewApiResponse> {
+  const filtered = params.files.filter((f) => {
+    const low = f.path.replace(/\\/g, '/').toLowerCase();
+    return !(
+      low.startsWith('node_modules/') ||
+      low.includes('/node_modules/') ||
+      low.startsWith('.git/') ||
+      low.includes('/.git/') ||
+      low.startsWith('__macosx/') ||
+      low === '.ds_store' ||
+      low.endsWith('/.ds_store')
+    );
+  });
+
+  const res = await fetch('/api/local-run/real-build/start', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Draftline',
+    },
+    body: JSON.stringify({
+      token: params.token || undefined,
+      mode: params.mode || 'auto',
+      files: filtered.slice(0, 400).map((f) => ({
+        path: f.path,
+        content: f.isBinary ? '' : f.content,
+        isBinary: Boolean(f.isBinary),
+        dataUrl: f.isBinary ? f.dataUrl : undefined,
+      })),
+    }),
+    signal: params.signal,
+  });
+
+  if (res.status === 404 || res.status === 405) {
+    throw new LocalServerUnavailableError();
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let msg = `Full Build failed to start (HTTP ${res.status}).`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      // keep default
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as RealPreviewApiResponse;
+}
+
+export async function getRealPreviewStatusApi(
+  token: string,
+  signal?: AbortSignal,
+): Promise<RealPreviewApiResponse> {
+  const res = await fetch(`/api/local-run/real-build/status/${encodeURIComponent(token)}`, {
+    method: 'GET',
+    headers: { 'X-Requested-With': 'Draftline' },
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to read build status (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as RealPreviewApiResponse;
+}
+
+export async function stopRealPreviewApi(token: string): Promise<void> {
+  if (!token) return;
+  await fetch('/api/local-run/real-build/stop', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Draftline',
+    },
+    body: JSON.stringify({ token }),
+  }).catch(() => {});
+}

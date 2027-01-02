@@ -20,6 +20,7 @@ import {
   buildTailwindCdnTag,
   bundleWorkspaceForPreview,
   detectTailwindDarkMode,
+  renderSafeMarkdownToHtml,
   warmUpServerBundler,
   type TailwindDarkModeStrategy,
 } from './serverPreviewBundler.ts';
@@ -37,6 +38,16 @@ import {
 } from './serverTerminal.ts';
 import { AuditHttpError, runWorkspaceAiAudit, runWorkspacePreScan } from './serverAudit.ts';
 import { registerOtpRoutes } from './serverOtp.ts';
+import {
+  getRealPreviewStatus,
+  getRealPreviewWorkspaceInfo,
+  proxyToRealDevServer,
+  resolveRealStaticFile,
+  startRealPreviewBuild,
+  stopRealPreview,
+  type RealPreviewFileInput,
+  type RealPreviewMode,
+} from './serverRealPreview.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -532,10 +543,10 @@ function needsServerDeployBundle(files: IncomingDeployFile[]): boolean {
   if (
     nonBinary.some(
       (f) =>
-        (/\.(tsx|jsx|vue|mts|cts|scss|less)$/i.test(f.path) ||
+        (/\.(tsx|jsx|vue|svelte|astro|mdx|mts|cts|scss|sass|less)$/i.test(f.path) ||
           (/\.ts$/i.test(f.path) &&
             !/\.d\.ts$/i.test(f.path) &&
-            !/(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|eslint|drizzle|jest|webpack|rollup|babel|tsup)\.config\.ts$/i.test(
+            !/(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|astro|svelte|nuxt|remix|eslint|drizzle|jest|webpack|rollup|babel|tsup)\.config\.ts$/i.test(
               f.path,
             ))),
     )
@@ -545,11 +556,11 @@ function needsServerDeployBundle(files: IncomingDeployFile[]): boolean {
   const hasPkgFramework = nonBinary.some(
     (f) =>
       /(^|\/)package\.json$/i.test(f.path) &&
-      /"(?:react|react-dom|vue|vite|next|@vitejs\/plugin-react|@vitejs\/plugin-vue|preact|solid-js|svelte|tailwindcss)"\s*:/i.test(
+      /"(?:react|react-dom|vue|vite|next|nuxt|astro|gatsby|@remix-run\/react|remix|@sveltejs\/kit|@vitejs\/plugin-react|@vitejs\/plugin-vue|preact|solid-js|svelte|tailwindcss)"\s*:/i.test(
         f.content,
       ),
   );
-  if (hasPkgFramework && nonBinary.some((f) => /\.(m?js|jsx?|tsx?|vue)$/i.test(f.path))) {
+  if (hasPkgFramework && nonBinary.some((f) => /\.(m?js|jsx?|tsx?|vue|svelte|astro|mdx)$/i.test(f.path))) {
     return true;
   }
   const jsNeedsBundling = nonBinary.some((f) => {
@@ -677,7 +688,12 @@ function buildProductionHtmlFromBundle(
 
   const headInject = [importMapTag, tailwindTag, cssTag].filter(Boolean).join('\n  ');
   if (headInject) {
-    doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${headInject}`);
+    const charsetRe = /<meta\b[^>]*\bcharset\s*=\s*[^>]*>/i;
+    if (charsetRe.test(doc)) {
+      doc = doc.replace(charsetRe, (m) => `${m}\n  ${headInject}`);
+    } else {
+      doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${headInject}`);
+    }
   }
 
   if (jsAssetPath) {
@@ -1779,6 +1795,9 @@ async function startServer() {
     textContents: Map<string, string>;
     textSignatures: Map<string, string>;
     pendingChunks: Map<string, Buffer[]>;
+    lazyHtmlPages: Map<string, string>;
+    rawBundleFiles?: IncomingDeployFile[];
+    secondaryBundleCounter: number;
     entryHtmlPath: string;
     updatedAt: number;
   }
@@ -1892,6 +1911,8 @@ async function startServer() {
       const fileMap = new Map<string, LocalPreviewFileEntry>();
       const nextSignatures = new Map<string, string>();
       const missingBinaryPaths: string[] = [];
+      const lazyHtmlPages = new Map<string, string>();
+      let hasSecondaryLazyBundles = false;
       let entryHtmlPath = 'index.html';
 
       let buildError: string | undefined;
@@ -1977,6 +1998,7 @@ async function startServer() {
           });
         } else {
           const targetHtmlKey = (bundleRes.bundledFromHtml || 'index.html').toLowerCase();
+          entryHtmlPath = targetHtmlKey;
           const htmlSource =
             incomingList.find(
               (f) => !f.isBinary && f.path.toLowerCase() === targetHtmlKey,
@@ -2017,12 +2039,11 @@ async function startServer() {
           }
 
           const extraCssFiles = incomingList.filter((f) => !f.isBinary && /\.css$/i.test(f.path));
-          let secondaryPageIdx = 0;
 
           for (const f of incomingList) {
             if (f.path.toLowerCase() === targetHtmlKey) continue;
             if (
-              /\.(tsx?|jsx|mts|cts|vue|scss|sass|less)$/i.test(f.path) ||
+              /\.(tsx?|jsx|mts|cts|vue|svelte|astro|mdx|scss|sass|less)$/i.test(f.path) ||
               f.path.toLowerCase() === 'package.json'
             ) {
               continue;
@@ -2038,7 +2059,7 @@ async function startServer() {
                   const body = m[2] || '';
                   const srcM = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']|\bsrc\s*=\s*([^\s>]+)/i);
                   const src = (srcM?.[1] || srcM?.[2] || '').trim();
-                  if (src && /\.(?:tsx?|jsx|mts|vue)$/i.test(src)) return true;
+                  if (src && /\.(?:tsx?|jsx|mts|vue|svelte|astro|mdx)$/i.test(src)) return true;
                   if (
                     /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) &&
                     ((src && !/^(?:https?:)?\/\//i.test(src)) ||
@@ -2057,48 +2078,14 @@ async function startServer() {
                 return false;
               })();
 
-              let handledSecondary = false;
+              // Defer secondary HTML page bundling until the user actually navigates to that page
+              // so large multi-page repos start in under a second instead of timing out.
               if (pageNeedsOwnBundle) {
-                const subRes = await bundleWorkspaceForPreview(incomingList, f.path);
-                if (subRes.ok) {
-                  secondaryPageIdx += 1;
-                  const subHasJs = Boolean(subRes.jsCode.trim());
-                  const subHasCss = Boolean(subRes.cssCode.trim());
-                  const subJsPath = subHasJs ? `assets/page-${secondaryPageIdx}.bundle.js` : null;
-                  const subCssPath = subHasCss ? `assets/page-${secondaryPageIdx}.bundle.css` : null;
-                  const subProdHtml = buildProductionHtmlFromBundle(
-                    pageHtml,
-                    subRes,
-                    subCssPath ? `/${subCssPath}` : null,
-                    subJsPath ? `/${subJsPath}` : null,
-                  );
-                  const subHtmlBuf = Buffer.from(subProdHtml, 'utf8');
-                  fileMap.set(f.path.toLowerCase(), {
-                    buffer: subHtmlBuf,
-                    contentType: 'text/html; charset=utf-8',
-                    etag: makeLocalAssetEtag(subHtmlBuf),
-                  });
-                  if (subHasJs && subJsPath) {
-                    const subJsBuf = Buffer.from(subRes.jsCode, 'utf8');
-                    fileMap.set(subJsPath, {
-                      buffer: subJsBuf,
-                      contentType: 'application/javascript; charset=utf-8',
-                      etag: makeLocalAssetEtag(subJsBuf),
-                    });
-                  }
-                  if (subHasCss && subCssPath) {
-                    const subCssBuf = Buffer.from(subRes.cssCode, 'utf8');
-                    fileMap.set(subCssPath, {
-                      buffer: subCssBuf,
-                      contentType: 'text/css; charset=utf-8',
-                      etag: makeLocalAssetEtag(subCssBuf),
-                    });
-                  }
-                  handledSecondary = true;
-                }
+                lazyHtmlPages.set(f.path.toLowerCase(), f.path);
+                hasSecondaryLazyBundles = true;
               }
 
-              if (!handledSecondary) {
+              {
                 let updatedPage = pageHtml;
                 if (hasCss && cssPath) {
                   updatedPage = updatedPage.replace(
@@ -2254,11 +2241,40 @@ async function startServer() {
             });
             entryHtmlPath = 'index.html';
           } else {
+            const escHtml = (s: string) =>
+              String(s || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+            const readmeFile =
+              incomingList.find((f) => !f.isBinary && /^readme\.mdx?$/i.test(f.path)) ||
+              incomingList.find((f) => !f.isBinary && /\/readme\.mdx?$/i.test(f.path)) ||
+              incomingList.find((f) => !f.isBinary && /\.mdx?$/i.test(f.path));
+            const readmeSection = readmeFile
+              ? `<section class="card doc">${renderSafeMarkdownToHtml(readmeFile.content)}</section>`
+              : '';
+            const imageFiles = incomingList.filter((f) =>
+              /\.(?:png|jpe?g|gif|webp|svg|avif)$/i.test(f.path),
+            );
+            const gallerySection =
+              imageFiles.length > 0
+                ? `<section class="card"><h3>Media Assets (${imageFiles.length})</h3><div class="grid">${imageFiles
+                    .slice(0, 12)
+                    .map(
+                      (f) =>
+                        `<a class="thumb" href="./${encodeURI(f.path)}"><img src="./${encodeURI(f.path)}" alt="${escHtml(f.path)}" loading="lazy" /><span>${escHtml(f.path.split('/').pop() || f.path)}</span></a>`,
+                    )
+                    .join('')}</div></section>`
+                : '';
             const summaryItems = incomingList
-              .slice(0, 40)
-              .map((f) => `<li><a href="./${encodeURI(f.path)}">${f.path.replace(/</g, '&lt;')}</a></li>`)
+              .slice(0, 80)
+              .map(
+                (f) =>
+                  `<li><a href="./${encodeURI(f.path)}">${escHtml(f.path)}</a></li>`,
+              )
               .join('');
-            const indexDoc = `<!doctype html><html><head><meta charset="utf-8" /><title>Local Node.js Files</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#18181b}a{color:#1d4ed8}</style></head><body><h2>Local Node.js File Server</h2><p>Files served over HTTP:</p><ul>${summaryItems}</ul></body></html>`;
+            const indexDoc = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>${readmeFile ? escHtml(readmeFile.path) : 'Workspace Files'}</title><style>:root{color-scheme:light dark;--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--link:#2563eb;--code:#f1f5f9}@media(prefers-color-scheme:dark){:root{--bg:#09090b;--card:#18181b;--fg:#f4f4f5;--muted:#a1a1aa;--border:#27272a;--link:#60a5fa;--code:#27272a}}*{box-sizing:border-box}body{margin:0;padding:28px 18px;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6}.wrap{max-width:860px;margin:0 auto;display:grid;gap:18px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:22px 24px}.card h3{margin:0 0 12px;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}.doc h1,.doc h2,.doc h3{margin-top:1.2em;line-height:1.3}.doc h1:first-child{margin-top:0}.doc pre{background:var(--code);padding:12px 14px;border-radius:8px;overflow:auto;font-size:13px}.doc code{background:var(--code);padding:2px 5px;border-radius:5px;font-size:.9em}.doc pre code{background:none;padding:0}.doc blockquote{margin:12px 0;padding:6px 14px;border-left:3px solid var(--border);color:var(--muted)}.doc table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}.doc th,.doc td{border:1px solid var(--border);padding:7px 10px;text-align:left}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}.thumb{display:flex;flex-direction:column;gap:6px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--bg);font-size:12px;color:var(--muted)}.thumb img{width:100%;height:90px;object-fit:cover;border-radius:6px}.thumb span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}ul.files{margin:0;padding-left:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px 16px;font-size:13px}</style></head><body><main class="wrap">${readmeSection}${gallerySection}<section class="card"><h3>Workspace Files (${incomingList.length})</h3><ul class="files">${summaryItems}</ul></section></main></body></html>`;
             const idxBuf = Buffer.from(indexDoc, 'utf8');
             fileMap.set('index.html', {
               buffer: idxBuf,
@@ -2292,6 +2308,15 @@ async function startServer() {
         textContents: nextTextContents,
         textSignatures: nextTextSignatures,
         pendingChunks: new Map(),
+        lazyHtmlPages,
+        rawBundleFiles: hasSecondaryLazyBundles
+          ? incomingList.map((f) =>
+              f.isBinary
+                ? { path: f.path, content: '', isBinary: true }
+                : { path: f.path, content: f.content, isBinary: false },
+            )
+          : undefined,
+        secondaryBundleCounter: 0,
         entryHtmlPath,
         updatedAt: Date.now(),
       });
@@ -2387,11 +2412,61 @@ async function startServer() {
     },
   );
 
-  const serveLocalPreviewAsset = (req: express.Request, res: express.Response) => {
+  const serveLocalPreviewAsset = async (req: express.Request, res: express.Response) => {
     const token = typeof req.params.token === 'string' ? req.params.token : '';
     if (!/^[a-f0-9]{24}$/.test(token)) {
       res.status(404).send('Local preview session not found.');
       return;
+    }
+
+    let rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
+    try {
+      rawRel = decodeURIComponent(rawRel);
+    } catch {
+      // keep rawRel if malformed percent encoding
+    }
+
+    const realInfo = getRealPreviewWorkspaceInfo(token);
+    if (realInfo && realInfo.phase === 'ready') {
+      if (realInfo.devPort) {
+        proxyToRealDevServer(token, rawRel, req, res);
+        return;
+      }
+      if (realInfo.outputDir) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.status(405).type('text/plain').send('Method not allowed on static build.');
+          return;
+        }
+        const realHit = resolveRealStaticFile(token, rawRel);
+        if (!realHit) {
+          res.status(404).type('text/plain').send('Asset not found in real build output.');
+          return;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        if (realHit.contentType.startsWith('text/html')) {
+          res.setHeader('Cache-Control', 'no-store');
+          const prefix = `/local-preview/${token}/`;
+          const realBridge = `<script>(function(){var pre="/local-preview/"+${JSON.stringify(token)};function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}function rwHist(u){try{if(typeof u==="string"){if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}if(/^https?:\\/\\//i.test(u)){var p=new URL(u);if(p.origin===window.location.origin&&p.pathname.indexOf("/local-preview/")!==0&&p.pathname.indexOf("/api/")!==0){return pre+p.pathname+p.search+p.hash}}}else if(u&&typeof u.pathname==="string"&&u.origin===window.location.origin&&u.pathname.indexOf("/local-preview/")!==0&&u.pathname.indexOf("/api/")!==0){return pre+u.pathname+u.search+u.hash}}catch(e){}return u}if(window.history){["pushState","replaceState"].forEach(function(fn){var orig=window.history[fn];if(typeof orig==="function"){window.history[fn]=function(s,t,u){try{if(arguments.length>=3&&u!==undefined&&u!==null){return orig.call(this,s,t,rwHist(u))}}catch(e){}return orig.apply(this,arguments)}}})}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(window.parent&&window.parent!==window){var post=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;if(x&&typeof x==="object"&&typeof x.message==="string"){return(x.name?x.name+": ":"")+x.message+(x.stack?"\\n"+String(x.stack).split("\\n").slice(0,4).join("\\n"):"")}try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");if(m)window.parent.postMessage({type:"draftline-preview-console",level:l,message:m.slice(0,1800)},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){post(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){if(ev&&ev.error){post("error",[ev.error]);return}if(ev&&ev.message){post("error",[ev.message+(ev.filename?" ("+ev.filename+":"+ev.lineno+")":"")])}},true);window.addEventListener("unhandledrejection",function(ev){post("error",[ev&&ev.reason?ev.reason:"Unhandled promise rejection"])})}})();</script>`;
+          let html = fs
+            .readFileSync(realHit.filePath, 'utf8')
+            .replace(/<base\b[^>]*>/gi, '')
+            .replace(
+              /(\b(?:href|src|action|poster|data-src)\s*=\s*["'])\/(?!\/|local-preview\/)([^"']*)(["'])/gi,
+              `$1${prefix}$2$3`,
+            );
+          if (/<head\b[^>]*>/i.test(html)) {
+            html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${realBridge}`);
+          } else {
+            html = `${realBridge}\n${html}`;
+          }
+          res.type(realHit.contentType).send(html);
+          return;
+        }
+        res.setHeader('Cache-Control', 'private, max-age=60');
+        res.type(realHit.contentType).sendFile(realHit.filePath);
+        return;
+      }
     }
 
     const session = localPreviewSessions.get(token);
@@ -2400,13 +2475,6 @@ async function startServer() {
       return;
     }
     session.updatedAt = Date.now();
-
-    let rawRel = typeof req.params[0] === 'string' ? req.params[0] : '';
-    try {
-      rawRel = decodeURIComponent(rawRel);
-    } catch {
-      // keep rawRel if malformed percent encoding
-    }
     const cleanRel = sanitizeDeployRelativePath(rawRel).toLowerCase();
     const entryDir = session.entryHtmlPath.includes('/')
       ? session.entryHtmlPath.slice(0, session.entryHtmlPath.lastIndexOf('/') + 1)
@@ -2475,10 +2543,12 @@ async function startServer() {
     }
 
     let matched: LocalPreviewFileEntry | undefined;
+    let matchedKey: string | null = null;
     for (const candidate of candidates) {
       const hit = session.files.get(candidate);
       if (hit) {
         matched = hit;
+        matchedKey = candidate;
         break;
       }
     }
@@ -2497,6 +2567,7 @@ async function startServer() {
           for (const [fileKey, fileVal] of session.files.entries()) {
             if (fileKey === suffix || fileKey.endsWith(dotSlashSuffix)) {
               matched = fileVal;
+              matchedKey = fileKey;
               break;
             }
           }
@@ -2510,13 +2581,69 @@ async function startServer() {
     if (!matched && cleanRel && !cleanRel.split('/').pop()?.includes('.')) {
       const accept = req.get('accept') || '';
       if (!accept || accept.includes('text/html') || accept.includes('*/*')) {
-        matched = session.files.get(session.entryHtmlPath) || session.files.get('index.html');
+        if (session.files.has(session.entryHtmlPath)) {
+          matched = session.files.get(session.entryHtmlPath);
+          matchedKey = session.entryHtmlPath;
+        } else if (session.files.has('index.html')) {
+          matched = session.files.get('index.html');
+          matchedKey = 'index.html';
+        }
       }
     }
 
     if (!matched) {
       res.status(404).type('text/plain').send('File not found in local workspace.');
       return;
+    }
+
+    // Lazily bundle secondary HTML pages on first visit so initial Local Server startup stays fast
+    if (matchedKey && session.lazyHtmlPages.has(matchedKey) && session.rawBundleFiles) {
+      const origHtmlPath = session.lazyHtmlPages.get(matchedKey)!;
+      session.lazyHtmlPages.delete(matchedKey);
+      const rawHtml = session.textContents.get(matchedKey) || '';
+      try {
+        const subRes = await bundleWorkspaceForPreview(session.rawBundleFiles, origHtmlPath);
+        if (subRes.ok) {
+          session.secondaryBundleCounter += 1;
+          const idx = session.secondaryBundleCounter;
+          const subHasJs = Boolean(subRes.jsCode.trim());
+          const subHasCss = Boolean(subRes.cssCode.trim());
+          const subJsPath = subHasJs ? `assets/page-${idx}.bundle.js` : null;
+          const subCssPath = subHasCss ? `assets/page-${idx}.bundle.css` : null;
+          const subProdHtml = buildProductionHtmlFromBundle(
+            rawHtml,
+            subRes,
+            subCssPath ? `/${subCssPath}` : null,
+            subJsPath ? `/${subJsPath}` : null,
+          );
+          const subHtmlBuf = Buffer.from(subProdHtml, 'utf8');
+          const subHtmlEntry: LocalPreviewFileEntry = {
+            buffer: subHtmlBuf,
+            contentType: 'text/html; charset=utf-8',
+            etag: makeLocalAssetEtag(subHtmlBuf),
+          };
+          session.files.set(matchedKey, subHtmlEntry);
+          matched = subHtmlEntry;
+          if (subHasJs && subJsPath) {
+            const subJsBuf = Buffer.from(subRes.jsCode, 'utf8');
+            session.files.set(subJsPath, {
+              buffer: subJsBuf,
+              contentType: 'application/javascript; charset=utf-8',
+              etag: makeLocalAssetEtag(subJsBuf),
+            });
+          }
+          if (subHasCss && subCssPath) {
+            const subCssBuf = Buffer.from(subRes.cssCode, 'utf8');
+            session.files.set(subCssPath, {
+              buffer: subCssBuf,
+              contentType: 'text/css; charset=utf-8',
+              etag: makeLocalAssetEtag(subCssBuf),
+            });
+          }
+        }
+      } catch {
+        // Keep the pre-stored HTML entry if lazy bundling fails
+      }
     }
 
     const previewPrefix = `/local-preview/${token}/`;
@@ -2531,7 +2658,7 @@ async function startServer() {
     if (matched.contentType.startsWith('text/html')) {
       res.setHeader('Cache-Control', 'no-store');
       const bridgeScript =
-        `<script>(function(){var tok=${JSON.stringify(token)};var pre="/local-preview/"+tok;function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"){var a=[].slice.call(arguments);a[1]=rw(u);return origOpen.apply(this,a)}}catch(e){}return origOpen.apply(this,arguments)}}if(typeof HTMLImageElement!=="undefined"&&HTMLImageElement.prototype){var imgDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");if(imgDesc&&imgDesc.set&&imgDesc.get){Object.defineProperty(HTMLImageElement.prototype,"src",{configurable:true,enumerable:true,get:function(){return imgDesc.get.call(this)},set:function(v){imgDesc.set.call(this,typeof v==="string"?rw(v):v)}})}}function patchEl(el){if(!el||el.nodeType!==1||!el.getAttribute)return;var tag=el.tagName?el.tagName.toUpperCase():"";if(tag==="IMG"||tag==="VIDEO"||tag==="AUDIO"||tag==="SOURCE"||tag==="SCRIPT"||tag==="IFRAME"){var s=el.getAttribute("src");var ns=rw(s);if(ns!==s)el.setAttribute("src",ns)}if(tag==="VIDEO"){var p=el.getAttribute("poster");var np=rw(p);if(np!==p)el.setAttribute("poster",np)}if(tag==="LINK"||tag==="A"){var h=el.getAttribute("href");var nh=rw(h);if(nh!==h)el.setAttribute("href",nh)}if(tag==="FORM"){var act=el.getAttribute("action");var nact=rw(act);if(nact!==act)el.setAttribute("action",nact)}}function walk(n){if(!n||n.nodeType!==1)return;patchEl(n);if(n.querySelectorAll){var q=n.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src],script[src],iframe[src],link[href],a[href],form[action]");for(var i=0;i<q.length;i++)patchEl(q[i])}}if(typeof MutationObserver!=="undefined"){var startObs=function(){walk(document.documentElement);try{var obs=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.type==="attributes"){patchEl(m.target)}else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++)walk(m.addedNodes[j])}}});obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","poster","href","action"]})}catch(e){}};if(document.readyState==="loading"){window.addEventListener("DOMContentLoaded",startObs)}else{startObs()}}window.addEventListener("click",function(e){if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;var n=e.target;var el=n&&n.nodeType===1?n:(n&&n.parentElement?n.parentElement:null);if(!el||!el.closest)return;var a=el.closest("a[href]");if(!a||a.hasAttribute("download"))return;var href=(a.getAttribute("href")||"").trim();if(href.charAt(0)==="/"&&href.charAt(1)!=="/"&&href.indexOf("/local-preview/")!==0&&href.indexOf("/api/")!==0){e.preventDefault();window.location.assign(pre+href)}},false);window.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;if(!f||!f.getAttribute)return;var act=(f.getAttribute("action")||"").trim();if(act.charAt(0)==="/"&&act.charAt(1)!=="/"&&act.indexOf("/local-preview/")!==0&&act.indexOf("/api/")!==0){f.setAttribute("action",pre+act)}},false);if(!window.parent||window.parent===window)return;var s=function(l,a){try{var m=[].slice.call(a).map(function(x){if(typeof x==="string")return x;try{return JSON.stringify(x)}catch(e){return String(x)}}).join(" ");window.parent.postMessage({type:"draftline-preview-console",level:l,message:m},"*")}catch(e){}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){s("error",[ev.message||(ev.error&&ev.error.message)||"Runtime error"])});window.addEventListener("unhandledrejection",function(ev){s("error",[ev.reason&&ev.reason.message?ev.reason.message:String(ev.reason)])})})();</script>`;
+        `<script>(function(){var tok=${JSON.stringify(token)};var pre="/local-preview/"+tok;function rw(u){if(typeof u!=="string")return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}return u}function rwHist(u){try{if(typeof u==="string"){if(u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf("/local-preview/")!==0&&u.indexOf("/api/")!==0){return pre+u}if(/^https?:\\/\\//i.test(u)){var parsed=new URL(u);if(parsed.origin===window.location.origin&&parsed.pathname.indexOf("/local-preview/")!==0&&parsed.pathname.indexOf("/api/")!==0){return pre+parsed.pathname+parsed.search+parsed.hash}}}else if(u&&typeof u.pathname==="string"&&u.origin===window.location.origin&&u.pathname.indexOf("/local-preview/")!==0&&u.pathname.indexOf("/api/")!==0){return pre+u.pathname+u.search+u.hash}}catch(e){}return u}if(window.history){["pushState","replaceState"].forEach(function(fn){var orig=window.history[fn];if(typeof orig==="function"){window.history[fn]=function(state,title,url){try{if(arguments.length>=3&&url!==undefined&&url!==null){return orig.call(this,state,title,rwHist(url))}}catch(e){}return orig.apply(this,arguments)}}})}if(typeof window.fetch==="function"){var origF=window.fetch.bind(window);window.fetch=function(input,init){try{if(typeof input==="string"){input=rw(input)}else if(typeof Request!=="undefined"&&input instanceof Request){var nu=rw(input.url);if(nu!==input.url){input=new Request(nu,input)}}}catch(e){}return origF(input,init)}}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"){var a=[].slice.call(arguments);a[1]=rw(u);return origOpen.apply(this,a)}}catch(e){}return origOpen.apply(this,arguments)}}if(typeof HTMLImageElement!=="undefined"&&HTMLImageElement.prototype){var imgDesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");if(imgDesc&&imgDesc.set&&imgDesc.get){Object.defineProperty(HTMLImageElement.prototype,"src",{configurable:true,enumerable:true,get:function(){return imgDesc.get.call(this)},set:function(v){imgDesc.set.call(this,typeof v==="string"?rw(v):v)}})}}function patchEl(el){if(!el||el.nodeType!==1||!el.getAttribute)return;var tag=el.tagName?el.tagName.toUpperCase():"";if(tag==="IMG"||tag==="VIDEO"||tag==="AUDIO"||tag==="SOURCE"||tag==="SCRIPT"||tag==="IFRAME"){var s=el.getAttribute("src");var ns=rw(s);if(ns!==s)el.setAttribute("src",ns)}if(tag==="VIDEO"){var p=el.getAttribute("poster");var np=rw(p);if(np!==p)el.setAttribute("poster",np)}if(tag==="LINK"||tag==="A"){var h=el.getAttribute("href");var nh=rw(h);if(nh!==h)el.setAttribute("href",nh)}if(tag==="FORM"){var act=el.getAttribute("action");var nact=rw(act);if(nact!==act)el.setAttribute("action",nact)}}function walk(n){if(!n||n.nodeType!==1)return;patchEl(n);if(n.querySelectorAll){var q=n.querySelectorAll("img[src],video[src],video[poster],audio[src],source[src],script[src],iframe[src],link[href],a[href],form[action]");for(var i=0;i<q.length;i++)patchEl(q[i])}}if(typeof MutationObserver!=="undefined"){var startObs=function(){walk(document.documentElement);try{var obs=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.type==="attributes"){patchEl(m.target)}else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++)walk(m.addedNodes[j])}}});obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","poster","href","action"]})}catch(e){}};if(document.readyState==="loading"){window.addEventListener("DOMContentLoaded",startObs)}else{startObs()}}window.addEventListener("click",function(e){if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;var n=e.target;var el=n&&n.nodeType===1?n:(n&&n.parentElement?n.parentElement:null);if(!el||!el.closest)return;var a=el.closest("a[href]");if(!a||a.hasAttribute("download"))return;var href=(a.getAttribute("href")||"").trim();if(href.charAt(0)==="/"&&href.charAt(1)!=="/"&&href.indexOf("/local-preview/")!==0&&href.indexOf("/api/")!==0){e.preventDefault();window.location.assign(pre+href)}},false);window.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;if(!f||!f.getAttribute)return;var act=(f.getAttribute("action")||"").trim();if(act.charAt(0)==="/"&&act.charAt(1)!=="/"&&act.indexOf("/local-preview/")!==0&&act.indexOf("/api/")!==0){f.setAttribute("action",pre+act)}},false);if(!window.parent||window.parent===window)return;var getSrcSnippet=function(stk){try{if(!stk||!document.querySelectorAll)return"";var re=new RegExp(pre.replace(/[.*+?^\\$\\{\\}()|[\\]\\\\]/g,"\\\\$&")+"(?:/[^?:\\\\s]*)?(?:\\\\?[^#:\\\\s]*)?(?:#[^:\\\\s]*)?:(\\\\d+):(\\\\d+)","g");var scs=document.querySelectorAll("script[data-line-offset]");var m;while((m=re.exec(stk))!==null){var lineNo=parseInt(m[1],10);var colNo=parseInt(m[2],10);if(!(lineNo>0))continue;for(var i=0;i<scs.length;i++){var off=parseInt(scs[i].getAttribute("data-line-offset")||"0",10);var ls=(scs[i].textContent||"").split("\\n");if(off>0&&lineNo>=off&&lineNo<off+ls.length){var idx=lineNo-off;var out=[];for(var k=Math.max(0,idx-1);k<=Math.min(ls.length-1,idx+1);k++){var start=(k===idx&&colNo>160)?Math.max(0,colNo-100):0;var text=(ls[k]||"").replace(/\\r$/,"").slice(start,start+220);var ln=(k===idx?"> ":"  ")+(off+k)+" | "+text;out.push(ln);if(k===idx&&colNo>0){var cp=colNo-1-start;if(cp>=0&&cp<=220){out.push(" ".repeat(String(off+k).length+5+cp)+"^")}}}return"\\n"+out.join("\\n")}}}}catch(e){}return""};var fmtErr=function(err){try{if(!err)return"Error";var head=(err.name?err.name+": ":"")+(err.message||String(err));var stkLines=err.stack?String(err.stack).split("\\n").slice(0,5):[];var snip=getSrcSnippet(err.stack||"");if(stkLines.length&&stkLines[0].indexOf(err.message||"")!==-1){return([stkLines[0]+snip].concat(stkLines.slice(1))).join("\\n").slice(0,1500)}return(head+snip+(stkLines.length?"\\n"+stkLines.join("\\n"):"")).slice(0,1500)}catch(e){return String(err)}};var fmtArg=function(x){if(typeof x==="string")return x;if(x&&typeof x==="object"&&(x instanceof Error||(typeof x.message==="string"&&typeof x.stack==="string")))return fmtErr(x);try{var js=JSON.stringify(x);if(js==="{}"&&x&&typeof x.toString==="function"){var ts=x.toString();if(ts&&ts!=="[object Object]")return ts}return js}catch(e){return String(x)}};var s=function(l,a){try{var m=[].slice.call(a).map(fmtArg).join(" ");if(m)window.parent.postMessage({type:"draftline-preview-console",level:l,message:m.slice(0,1800)},"*")}catch(e){}};var diagScript=function(el){try{var label=el.getAttribute("data-local-bundle")||"inline module";var src=el.getAttribute("src");var fn=window.fetch;if(typeof fn!=="function"){s("error",["Failed to load script: "+(src||label)]);return}if(src){fn(src,{credentials:"same-origin"}).then(function(r){var ct=(r.headers.get("content-type")||"");s("error",["Failed to load script: "+src+" (HTTP "+r.status+(ct?", "+ct:"")+")"])}).catch(function(e){s("error",["Failed to load script: "+src+" ("+(e&&e.message?e.message:"network/CORS error")+")"])});return}var imap={};try{var imEl=document.querySelector('script[type="importmap"]');if(imEl)imap=(JSON.parse(imEl.textContent||"{}").imports)||{}}catch(e){}var resolveSpec=function(sp){if(imap[sp])return imap[sp];var best="";for(var k in imap){if(k.charAt(k.length-1)==="/"&&sp.indexOf(k)===0&&k.length>best.length)best=k}if(best)return imap[best]+sp.slice(best.length);return sp};var code=el.textContent||"";var re=/(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\bimport\\s+)["']([^"'\\n\\r]+)["']/g;var seen={};var specs=[];var m;while((m=re.exec(code))&&specs.length<25){var sp=m[1];if(!sp||seen[sp])continue;seen[sp]=1;specs.push(sp)}if(!specs.length){s("error",["Failed to execute "+label+" (no imports found; check browser console)"]);return}var checks=specs.map(function(sp){var url=resolveSpec(sp);var isAbs=/^https?:\\/\\//i.test(url);if(!isAbs&&url.charAt(0)!=="/")return Promise.resolve({sp:sp,url:url,bad:true,why:"unmapped bare specifier"});var opts={credentials:isAbs?"omit":"same-origin"};return fn(url,opts).then(function(r){var ct=(r.headers.get("content-type")||"").toLowerCase();var badMime=ct.indexOf("text/html")>=0||ct.indexOf("text/css")>=0;if(!r.ok||badMime)return{sp:sp,url:url,bad:true,why:"HTTP "+r.status+(ct?", "+ct:"")};return{sp:sp,url:url,bad:false}}).catch(function(e){return{sp:sp,url:url,bad:true,why:(e&&e.message?e.message:"network/CORS error")}})});Promise.all(checks).then(function(res){var bad=res.filter(function(x){return x.bad});if(bad.length){bad.forEach(function(b){s("error",["Module import failed ("+label+"): "+b.sp+" -> "+b.url+" ("+b.why+")"])})}else{s("error",["Failed to load "+label+" (checked "+res.length+" imports OK; likely parse/MIME/CDN sub-import error)"])}})}catch(e){s("error",["Failed to load script: "+(el.src||el.getAttribute("data-local-bundle")||"unknown resource")])}};["log","info","warn","error"].forEach(function(l){var o=console[l];if(typeof o==="function")console[l]=function(){s(l,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(ev){var t=ev&&ev.target;if(t&&t!==window&&t.tagName){var tag=String(t.tagName).toUpperCase();if(tag==="SCRIPT"){diagScript(t)}else if(tag==="LINK"){s("error",["Failed to load link: "+(t.href||"unknown resource")])}return}var loc=ev.lineno?" ("+(ev.filename||"inline")+":"+ev.lineno+(ev.colno?":"+ev.colno:"")+")":"";if(ev.error){var em=fmtErr(ev.error);s("error",[loc&&em.indexOf(ev.filename||"")<0?em+loc:em]);return}s("error",[(ev.message||"Runtime error")+loc])},true);window.addEventListener("unhandledrejection",function(ev){var r=ev&&ev.reason;s("error",[r&&typeof r==="object"&&(r instanceof Error||(typeof r.message==="string"&&typeof r.stack==="string"))?fmtErr(r):(r&&r.message?r.message:String(r))])})})();</script>`;
       let htmlStr = matched.buffer
         .toString('utf8')
         .replace(/<base\b[^>]*>/gi, '')
@@ -2561,12 +2688,181 @@ async function startServer() {
           `url($1/local-preview/${token}/$2$1)`,
         );
       htmlStr = rewriteRootRelativeLocation(htmlStr);
+
+      const rewriteLocalJs = (rawJs: string): string =>
+        rewriteRootRelativeLocation(
+          rawJs.replace(
+            /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])\/(?!\/|local-preview\/)([^'"]+)\2/g,
+            `$1$2/local-preview/${token}/$3$2`,
+          ),
+        );
+      const rewriteLocalCss = (rawCss: string): string =>
+        rawCss.replace(
+          /url\(\s*(['"]?)\/(?!\/|local-preview\/)([^)'"]*)\1\s*\)/gi,
+          `url($1/local-preview/${token}/$2$1)`,
+        );
+
+      // Inline generated bundle CSS & JS directly into the served HTML document so auth-gated
+      // preview proxies (and Firefox partitioned cookies inside nested iframes) cannot 302-redirect
+      // <script type="module" src=".../assets/app.bundle.js"> to an HTML cookie-check page.
+      const escapedPrefix = previewPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const inlineCssRe = new RegExp(
+        `<link\\b[^>]*\\bhref\\s*=\\s*["']${escapedPrefix}(assets/(?:app|page-\\d+)\\.bundle\\.css)(?:\\?[^"']*)?["'][^>]*>`,
+        'gi',
+      );
+      htmlStr = htmlStr.replace(inlineCssRe, (full, assetRel: string) => {
+        const assetEntry = session.files.get(assetRel.toLowerCase());
+        if (!assetEntry || assetEntry.buffer.byteLength > 2_000_000) return full;
+        const safeCss = rewriteLocalCss(assetEntry.buffer.toString('utf8')).replace(
+          /<\/style/gi,
+          '<\\/style',
+        );
+        return `<style data-local-bundle="${assetRel}">\n${safeCss}\n</style>`;
+      });
+
+      const inlineJsRe = new RegExp(
+        `<script\\b([^>]*)\\bsrc\\s*=\\s*["']${escapedPrefix}(assets/(?:app|page-\\d+)\\.bundle\\.js)(?:\\?[^"']*)?["']([^>]*)>\\s*<\\/script>`,
+        'gi',
+      );
+      htmlStr = htmlStr.replace(inlineJsRe, (full, _pre: string, assetRel: string) => {
+        const assetEntry = session.files.get(assetRel.toLowerCase());
+        if (!assetEntry || assetEntry.buffer.byteLength > 6_000_000) return full;
+        const safeJs = rewriteLocalJs(assetEntry.buffer.toString('utf8')).replace(
+          /<\/script/gi,
+          '<\\/script',
+        );
+        return `<script type="module" data-local-bundle="${assetRel}">\n${safeJs}\n</script>`;
+      });
+
+      // Also inline small non-bundled local CSS & JS (vanilla multi-file HTML/CSS/JS websites)
+      // so auth-gated preview proxies cannot 302-redirect them to /__cookie_check.html.
+      const htmlDir =
+        matchedKey && matchedKey.includes('/')
+          ? matchedKey.slice(0, matchedKey.lastIndexOf('/') + 1)
+          : '';
+      const lookupLocalSessionFile = (rawHref: string): { key: string; entry: LocalPreviewFileEntry } | null => {
+        const trimmed = (rawHref || '').trim();
+        if (
+          !trimmed ||
+          /^(?:https?:)?\/\//i.test(trimmed) ||
+          /^(?:data|blob|mailto|tel|#):/i.test(trimmed) ||
+          trimmed.startsWith('#')
+        ) {
+          return null;
+        }
+        const withoutQuery = trimmed.split(/[?#]/)[0];
+        let dec = withoutQuery;
+        try {
+          dec = decodeURIComponent(withoutQuery);
+        } catch {
+          // keep raw
+        }
+        const isPreviewPrefixed = dec.startsWith(previewPrefix);
+        let rel = isPreviewPrefixed ? dec.slice(previewPrefix.length) : dec;
+        if (rel.startsWith('/')) {
+          if (rel.startsWith('/api/')) return null;
+          rel = rel.slice(1);
+        } else if (!isPreviewPrefixed && htmlDir) {
+          rel = path.posix.normalize(`${htmlDir}${rel}`);
+        } else {
+          rel = path.posix.normalize(rel);
+        }
+        const cleaned = sanitizeDeployRelativePath(rel).toLowerCase();
+        if (!cleaned) return null;
+        const direct = session.files.get(cleaned);
+        if (direct) return { key: cleaned, entry: direct };
+        const baseFallback = sanitizeDeployRelativePath(dec.replace(/^\/+/, '')).toLowerCase();
+        if (baseFallback && baseFallback !== cleaned) {
+          const hit = session.files.get(baseFallback);
+          if (hit) return { key: baseFallback, entry: hit };
+        }
+        const pub = session.files.get(`public/${cleaned}`);
+        if (pub) return { key: `public/${cleaned}`, entry: pub };
+        return null;
+      };
+
+      const localLinkCssRe = /<link\b([^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*)>/gi;
+      htmlStr = htmlStr.replace(localLinkCssRe, (full, attrs: string, rawHref: string) => {
+        if (/\bdata-local-bundle\b/i.test(attrs)) return full;
+        if (!/\brel\s*=\s*(?:["'][^"']*\bstylesheet\b[^"']*["']|stylesheet\b)/i.test(attrs)) {
+          return full;
+        }
+        const hit = lookupLocalSessionFile(rawHref);
+        if (!hit || !hit.entry.contentType.startsWith('text/css') || hit.entry.buffer.byteLength > 500_000) {
+          return full;
+        }
+        const safeCss = rewriteLocalCss(hit.entry.buffer.toString('utf8')).replace(
+          /<\/style/gi,
+          '<\\/style',
+        );
+        return `<style data-local-inline="${hit.key.replace(/"/g, '&quot;')}">\n${safeCss}\n</style>`;
+      });
+
+      const localScriptRe = /<script\b([^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*)>\s*<\/script>/gi;
+      htmlStr = htmlStr.replace(localScriptRe, (full, attrs: string, rawSrc: string) => {
+        if (/\bdata-local-bundle\b/i.test(attrs) || /\bnomodule\b/i.test(attrs)) return full;
+        const hit = lookupLocalSessionFile(rawSrc);
+        if (
+          !hit ||
+          (!hit.entry.contentType.includes('javascript') && !/\.(?:m?js|cjs)$/i.test(hit.key)) ||
+          hit.entry.buffer.byteLength > 1_500_000
+        ) {
+          return full;
+        }
+        const isMod =
+          /\btype\s*=\s*(?:["']module["']|module\b)/i.test(attrs) || hit.key.endsWith('.mjs');
+        const safeJs = rewriteLocalJs(hit.entry.buffer.toString('utf8')).replace(
+          /<\/script/gi,
+          '<\\/script',
+        );
+        const typeAttr = isMod ? ' type="module"' : '';
+        return `<script${typeAttr} data-local-inline="${hit.key.replace(/"/g, '&quot;')}">\n${safeJs}\n</script>`;
+      });
+
+      // Ensure any remaining local-preview module scripts send session cookies inside nested iframes
+      const localModuleScriptRe = new RegExp(
+        `(<script\\b(?![^>]*\\bcrossorigin\\b)[^>]*\\btype\\s*=\\s*["']module["'][^>]*\\bsrc\\s*=\\s*["']${escapedPrefix}[^"']*["'][^>]*)(>)`,
+        'gi',
+      );
+      htmlStr = htmlStr.replace(localModuleScriptRe, '$1 crossorigin="use-credentials"$2');
+      const localModuleScriptAltRe = new RegExp(
+        `(<script\\b(?![^>]*\\bcrossorigin\\b)[^>]*\\bsrc\\s*=\\s*["']${escapedPrefix}[^"']*["'][^>]*\\btype\\s*=\\s*["']module["'][^>]*)(>)`,
+        'gi',
+      );
+      htmlStr = htmlStr.replace(localModuleScriptAltRe, '$1 crossorigin="use-credentials"$2');
+
       if (/<head\b[^>]*>/i.test(htmlStr)) {
-        htmlStr = htmlStr.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridgeScript}`);
+        const importMapRe = /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>[\s\S]*?<\/script>/i;
+        const charsetRe = /<meta\b[^>]*\bcharset\s*=\s*[^>]*>/i;
+        if (importMapRe.test(htmlStr)) {
+          htmlStr = htmlStr.replace(importMapRe, (m) => `${m}\n${bridgeScript}`);
+        } else if (charsetRe.test(htmlStr)) {
+          htmlStr = htmlStr.replace(charsetRe, (m) => `${m}\n${bridgeScript}`);
+        } else {
+          htmlStr = htmlStr.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridgeScript}`);
+        }
       } else {
         htmlStr = `<!doctype html><html lang="en"><head><meta charset="utf-8" />${bridgeScript}</head><body>${htmlStr}</body></html>`;
       }
-      res.type(matched.contentType).send(htmlStr);
+      htmlStr = htmlStr.replace(
+        /<script\b([^>]*\bdata-local-(?:bundle|inline)="[^"]*")([^>]*)>/gi,
+        (_full, a: string, b: string, offset: number) => {
+          const lineStart = htmlStr.slice(0, offset).split('\n').length;
+          return `<script${a} data-line-offset="${lineStart}"${b}>`;
+        },
+      );
+      const htmlBuf = Buffer.from(htmlStr, 'utf8');
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      if (htmlBuf.byteLength >= 16_384 && /\bgzip\b/i.test(acceptEnc)) {
+        const gz = zlib.gzipSync(htmlBuf, { level: 1 });
+        res.setHeader('Content-Type', matched.contentType);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.end(gz);
+        return;
+      }
+      res.setHeader('Content-Type', matched.contentType);
+      res.end(htmlBuf);
       return;
     }
 
@@ -2611,9 +2907,90 @@ async function startServer() {
       res.redirect(302, `/local-preview/${encodeURIComponent(token)}/${qs}`);
       return;
     }
-    serveLocalPreviewAsset(req, res);
+    serveLocalPreviewAsset(req, res).catch((err) => {
+      if (!res.headersSent) {
+        res.status(500).type('text/plain').send(err instanceof Error ? err.message : 'Preview error.');
+      }
+    });
   });
-  app.get('/local-preview/:token/*', serveLocalPreviewAsset);
+  app.all('/local-preview/:token/*', (req, res) => {
+    serveLocalPreviewAsset(req, res).catch((err) => {
+      if (!res.headersSent) {
+        res.status(500).type('text/plain').send(err instanceof Error ? err.message : 'Preview error.');
+      }
+    });
+  });
+
+  app.post('/api/local-run/real-build/start', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : null;
+    if (!rawFiles || rawFiles.length === 0) {
+      res.status(400).json({ error: 'Workspace files are required for Full Build.' });
+      return;
+    }
+    if (rawFiles.length > 400) {
+      res.status(400).json({ error: 'Too many files (max 400).' });
+      return;
+    }
+    const token =
+      typeof req.body?.token === 'string' && /^[a-f0-9]{24}$/.test(req.body.token)
+        ? req.body.token
+        : undefined;
+    const rawMode = req.body?.mode;
+    const mode: RealPreviewMode =
+      rawMode === 'build' || rawMode === 'dev' || rawMode === 'auto' ? rawMode : 'auto';
+    const files: RealPreviewFileInput[] = rawFiles
+      .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item: Record<string, unknown>) => ({
+        path: typeof item.path === 'string' ? item.path : '',
+        content: typeof item.content === 'string' ? item.content.slice(0, 1_500_000) : '',
+        isBinary: Boolean(item.isBinary),
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl.slice(0, 210_000_000) : undefined,
+      }));
+    const status = startRealPreviewBuild({ token, files, mode });
+    res.json({
+      token: status.token,
+      previewUrl: `/local-preview/${status.token}/`,
+      status,
+    });
+  });
+
+  app.get('/api/local-run/real-build/status/:token', (req, res) => {
+    const token = typeof req.params.token === 'string' ? req.params.token : '';
+    if (!/^[a-f0-9]{24}$/.test(token)) {
+      res.status(400).json({ error: 'Invalid preview token.' });
+      return;
+    }
+    const status = getRealPreviewStatus(token);
+    if (!status) {
+      res.status(404).json({ error: 'Real build session not found.' });
+      return;
+    }
+    res.json({
+      token: status.token,
+      previewUrl: `/local-preview/${status.token}/`,
+      status,
+    });
+  });
+
+  app.post('/api/local-run/real-build/stop', (req, res) => {
+    if (!validateMutationOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const token =
+      typeof req.body?.token === 'string' && /^[a-f0-9]{24}$/.test(req.body.token)
+        ? req.body.token
+        : '';
+    if (!token) {
+      res.status(400).json({ error: 'Valid token is required.' });
+      return;
+    }
+    res.json({ ok: stopRealPreview(token) });
+  });
 
   interface JavaToolchain {
     javacPath: string;

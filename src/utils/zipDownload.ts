@@ -2283,11 +2283,11 @@ export interface PreviewBundleSuccessPayload {
 export function needsPreviewBundle(files: WorkspaceFile[]): boolean {
   const textFiles = files.filter((f) => !f.isBinary);
   const hasCompiledSource = textFiles.some((f) => {
-    if (/\.(tsx|jsx|vue|mts|cts|scss|less)$/i.test(f.path)) return true;
+    if (/\.(tsx|jsx|vue|svelte|astro|mdx|mts|cts|scss|sass|less)$/i.test(f.path)) return true;
     if (
       /\.ts$/i.test(f.path) &&
       !/\.d\.ts$/i.test(f.path) &&
-      !/(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|eslint|drizzle|jest|webpack|rollup|babel|tsup)\.config\.ts$/i.test(
+      !/(^|\/)(?:vite|tailwind|postcss|vitest|playwright|next|astro|svelte|nuxt|remix|eslint|drizzle|jest|webpack|rollup|babel|tsup)\.config\.ts$/i.test(
         f.path,
       )
     ) {
@@ -2299,11 +2299,11 @@ export function needsPreviewBundle(files: WorkspaceFile[]): boolean {
 
   const hasPackageFramework = textFiles.some((f) => {
     if (!/(^|\/)package\.json$/i.test(f.path)) return false;
-    return /"(?:react|react-dom|vue|vite|next|@vitejs\/plugin-react|@vitejs\/plugin-vue|preact|solid-js|svelte|tailwindcss)"\s*:/i.test(
+    return /"(?:react|react-dom|vue|vite|next|nuxt|astro|gatsby|@remix-run\/react|remix|@sveltejs\/kit|@vitejs\/plugin-react|@vitejs\/plugin-vue|preact|solid-js|svelte|tailwindcss)"\s*:/i.test(
       f.content,
     );
   });
-  if (hasPackageFramework && textFiles.some((f) => /\.(m?js|jsx?|tsx?|vue)$/i.test(f.path))) {
+  if (hasPackageFramework && textFiles.some((f) => /\.(m?js|jsx?|tsx?|vue|svelte|astro|mdx)$/i.test(f.path))) {
     return true;
   }
 
