@@ -281,7 +281,44 @@ LostAtom also includes a complete creator showcase and community platform (`src/
 
 ## 🏗️ Architecture
 
-### High-Level System Architecture
+### Overview Flowchart
+
+```mermaid
+flowchart LR
+  subgraph Client["Browser Client (React 19 + Vite 8)"]
+    IDE["Workspace IDE\nEditor · Tree Map · Diff · Terminal"]
+    Preview["Responsive Preview Frame\nDesktop · Tablet · Mobile · Zoom"]
+    Linux["In-Browser Linux\nv86 + xterm.js"]
+    Collab["Collab & Community\nChat · Notebook · To-Do · Templates"]
+  end
+
+  subgraph Server["Node.js + Express Backend (server.ts)"]
+    Instant["Instant Bundler\nserverPreviewBundler.ts (esbuild)"]
+    FullBuild["Full Build Sandbox\nserverRealPreview.ts (npm / dev proxy)"]
+    Shell["Workspace Terminal\nserverTerminal.ts"]
+    Audit["Site Audit & OTP\nserverAudit.ts · serverOtp.ts"]
+    Integrations["OAuth & Deploy APIs\nGitHub · npm · Netlify · Cloudflare · Vercel · Firebase · Hostinger"]
+  end
+
+  subgraph Services["External Services"]
+    Firebase["Firebase\nAuth & Firestore"]
+    GitHub["GitHub API"]
+    Clouds["Hosting Providers"]
+  end
+
+  IDE --> Instant
+  IDE --> FullBuild
+  IDE --> Shell
+  IDE --> Audit
+  IDE --> Integrations
+  Instant --> Preview
+  FullBuild --> Preview
+  Collab <--> Firebase
+  Integrations <--> GitHub
+  Integrations <--> Clouds
+```
+
+### Detailed System Architecture
 
 ```mermaid
 flowchart TB
